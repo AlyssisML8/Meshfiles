@@ -1,0 +1,649 @@
+package com.example.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.contracts.AppSettings
+import com.example.data.contracts.CacheSummary
+import com.example.data.contracts.CacheTier
+import com.example.data.contracts.FileItem
+import com.example.data.contracts.MediaCategory
+import com.example.data.contracts.MeshNode
+import com.example.data.contracts.PinnedFolder
+import com.example.data.contracts.PinnedShortcut
+import com.example.data.contracts.PreloadState
+import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SearchRequest
+import com.example.data.contracts.SearchResultState
+import com.example.data.contracts.SearchScope
+import com.example.data.contracts.ServerStatus
+import com.example.data.contracts.SharedRootConfig
+import com.example.data.contracts.SortField
+import com.example.data.contracts.StartupMode
+import com.example.data.mock.DemoMeshFixtures
+import com.example.di.AppContainer
+import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class AppTab { HOME, BROWSE, OFFLINE }
+
+data class BrowseUiState(
+    val activeNodeId: String = "local",
+    val currentPath: String = "",
+    val entries: List<FileItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val gridView: Boolean = false,
+    val sortField: SortField = SortField.NAME,
+    val sortAscending: Boolean = true,
+    val selectedKeys: Set<String> = emptySet(),
+    val commandBarOpen: Boolean = false,
+    val recentPaths: List<String> = emptyList(),
+) {
+    val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
+}
+
+data class SearchUiState(
+    val open: Boolean = false,
+    val query: String = "",
+    val mode: SearchMode = SearchMode.FUZZY,
+    val caseSensitive: Boolean = false,
+    val scope: SearchScope = SearchScope.ALL,
+    val category: MediaCategory? = null,
+    val result: SearchResultState = SearchResultState(),
+)
+
+data class GalleryUiState(
+    val open: Boolean = false,
+    val nodeId: String = "local",
+    val items: List<FileItem> = emptyList(),
+    val initialIndex: Int = 0,
+    val activeIndex: Int = 0,
+)
+
+class MeshViewModel(private val container: AppContainer) : ViewModel() {
+    private val _activeTab = MutableStateFlow(AppTab.HOME)
+    val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
+
+    private val _settingsOpen = MutableStateFlow(false)
+    val settingsOpen: StateFlow<Boolean> = _settingsOpen.asStateFlow()
+
+    private val _snackbar = MutableStateFlow<String?>(null)
+    val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
+
+    val settings: StateFlow<AppSettings> = container.settings
+    val sharedRoots: StateFlow<List<SharedRootConfig>> = container.sharedRoots
+    val shortcuts: StateFlow<List<PinnedShortcut>> = container.shortcuts
+    val cacheSummary: StateFlow<CacheSummary> = container.prefetcher.cacheSummary
+    val preloadState: StateFlow<PreloadState> = container.prefetcher.preloadState
+    val slotStates: StateFlow<Map<String, CacheTier>> = container.prefetcher.slotStates
+    val pinnedFolders: StateFlow<List<PinnedFolder>> = container.prefetcher.pinnedFolders
+    val serverStatus: StateFlow<ServerStatus> = container.serverController.status
+
+    val nodes: StateFlow<List<MeshNode>> = combine(
+        container.nodeDiscovery.nodes,
+        container.settings,
+    ) { realNodes, st ->
+        if (st.useMockDemo) realNodes + DemoMeshFixtures.demoPeers else realNodes
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, container.nodeDiscovery.nodes.value)
+
+    private val _browse = MutableStateFlow(BrowseUiState(recentPaths = container.prefs.loadRecentPaths()))
+    val browse: StateFlow<BrowseUiState> = _browse.asStateFlow()
+
+    private val _search = MutableStateFlow(SearchUiState())
+    val search: StateFlow<SearchUiState> = _search.asStateFlow()
+
+    private val _gallery = MutableStateFlow(GalleryUiState())
+    val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
+
+    private var searchJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            container.searchEngine.rebuildLocalIndex()
+            container.nodeDiscovery.refreshAll()
+            loadDirectory("local", "")
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _activeTab.value = tab
+    }
+
+    fun setSettingsOpen(open: Boolean) {
+        _settingsOpen.value = open
+    }
+
+    fun clearSnackbar() {
+        _snackbar.value = null
+    }
+
+    fun showMessage(msg: String) {
+        _snackbar.value = msg
+    }
+
+    fun nodeById(id: String): MeshNode? = nodes.value.firstOrNull { it.id == id }
+
+    fun activeNode(): MeshNode? = nodeById(_browse.value.activeNodeId) ?: nodes.value.firstOrNull()
+
+    fun refreshPeers() {
+        viewModelScope.launch {
+            container.nodeDiscovery.refreshAll()
+            showMessage("Mesh status refreshed")
+        }
+    }
+
+    suspend fun testPeer(address: String, port: Int, token: String): Result<MeshNode> =
+        container.nodeDiscovery.testPeer(address, port, token)
+
+    fun upsertPeer(node: MeshNode) {
+        viewModelScope.launch {
+            container.nodeDiscovery.upsertPeer(node)
+            showMessage("Saved ${node.alias}")
+        }
+    }
+
+    fun removePeer(nodeId: String) {
+        viewModelScope.launch {
+            container.nodeDiscovery.removePeer(nodeId)
+            if (_browse.value.activeNodeId == nodeId) {
+                openFolder("local", "")
+            }
+            showMessage("Peer removed")
+        }
+    }
+
+    fun openFolder(nodeId: String, path: String) {
+        _activeTab.value = AppTab.BROWSE
+        _browse.update { it.copy(selectedKeys = emptySet(), commandBarOpen = false) }
+        viewModelScope.launch { loadDirectory(nodeId, path) }
+    }
+
+    fun reloadCurrentFolder() {
+        val b = _browse.value
+        viewModelScope.launch { loadDirectory(b.activeNodeId, b.currentPath) }
+    }
+
+    private suspend fun loadDirectory(nodeId: String, path: String) {
+        val node = nodeById(nodeId) ?: return
+        val clean = path.trim('/')
+        _browse.update { it.copy(activeNodeId = nodeId, currentPath = clean, isLoading = true, error = null) }
+        if (clean.isNotEmpty()) {
+            container.prefs.addRecentPath("${node.prefix}:/$clean")
+        }
+
+        val res = if (node.id.startsWith("demo_")) {
+            Result.success(DemoMeshFixtures.demoEntries(node, clean, settings.value.showHiddenFiles))
+        } else {
+            container.storageEngine.listDirectory(node, clean, settings.value.showHiddenFiles)
+        }
+
+        res.onSuccess { list ->
+            _browse.update {
+                it.copy(
+                    entries = applySort(list, it.sortField, it.sortAscending),
+                    isLoading = false,
+                    recentPaths = container.prefs.loadRecentPaths(),
+                )
+            }
+        }.onFailure { err ->
+            _browse.update {
+                it.copy(entries = emptyList(), isLoading = false, error = err.message ?: "Unable to load folder")
+            }
+        }
+    }
+
+    fun navigateUp(): Boolean {
+        val b = _browse.value
+        if (b.isSelecting) {
+            clearSelection()
+            return true
+        }
+        if (b.commandBarOpen) {
+            setCommandBarOpen(false)
+            return true
+        }
+        if (b.currentPath.isEmpty()) return false
+        val parent = b.currentPath.substringBeforeLast('/', "")
+        openFolder(b.activeNodeId, parent)
+        return true
+    }
+
+    fun toggleGridView() {
+        _browse.update { it.copy(gridView = !it.gridView) }
+    }
+
+    fun setSort(field: SortField) {
+        _browse.update { b ->
+            val asc = if (b.sortField == field) !b.sortAscending else true
+            b.copy(sortField = field, sortAscending = asc, entries = applySort(b.entries, field, asc))
+        }
+    }
+
+    fun setCommandBarOpen(open: Boolean) {
+        _browse.update { it.copy(commandBarOpen = open) }
+    }
+
+    fun executeGoTo(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            setCommandBarOpen(false)
+            return
+        }
+        val colonIdx = trimmed.indexOf(":/")
+        if (colonIdx > 0) {
+            val prefix = trimmed.substring(0, colonIdx).lowercase()
+            val rel = trimmed.substring(colonIdx + 2).trim('/')
+            val targetNode = nodes.value.firstOrNull {
+                it.prefix.lowercase() == prefix || it.alias.lowercase() == prefix
+            }
+            if (targetNode != null) {
+                openFolder(targetNode.id, rel)
+                return
+            }
+        }
+        openFolder(_browse.value.activeNodeId, trimmed.trim('/'))
+    }
+
+    fun toggleSelection(item: FileItem) {
+        _browse.update { b ->
+            val next = if (b.selectedKeys.contains(item.key)) b.selectedKeys - item.key else b.selectedKeys + item.key
+            b.copy(selectedKeys = next)
+        }
+    }
+
+    fun selectAll() {
+        _browse.update { b -> b.copy(selectedKeys = b.entries.map { it.key }.toSet()) }
+    }
+
+    fun clearSelection() {
+        _browse.update { it.copy(selectedKeys = emptySet()) }
+    }
+
+    fun selectedItems(): List<FileItem> =
+        _browse.value.entries.filter { _browse.value.selectedKeys.contains(it.key) }
+
+    fun createFolder(name: String) {
+        val node = activeNode() ?: return
+        val parent = _browse.value.currentPath
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.createFolder(node, parent, name)
+                .onSuccess {
+                    showMessage("Created folder $name")
+                    loadDirectory(node.id, parent)
+                }
+                .onFailure { showMessage(it.message ?: "Failed to create folder") }
+        }
+    }
+
+    fun renameItem(item: FileItem, newName: String) {
+        val node = nodeById(item.nodeId) ?: return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.renameEntry(node, item, newName)
+                .onSuccess {
+                    clearSelection()
+                    showMessage("Renamed to $newName")
+                    reloadCurrentFolder()
+                }
+                .onFailure { showMessage(it.message ?: "Rename failed") }
+        }
+    }
+
+    fun deleteSelected() {
+        val items = selectedItems()
+        if (items.isEmpty()) return
+        val node = activeNode() ?: return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.deleteEntries(node, items)
+                .onSuccess {
+                    clearSelection()
+                    showMessage("Deleted ${FormatUtils.plural(items.size, "item")}")
+                    reloadCurrentFolder()
+                }
+                .onFailure { showMessage(it.message ?: "Delete failed") }
+        }
+    }
+
+    fun saveSelectedToDownloads() {
+        val items = selectedItems()
+        val node = activeNode() ?: return
+        if (node.isLocal || items.isEmpty()) return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Preview mode: configure a real peer to download")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.saveToDownloads(node, items)
+                .onSuccess { count ->
+                    clearSelection()
+                    showMessage("Saved ${FormatUtils.plural(count, "file")} to Downloads")
+                }
+                .onFailure { showMessage(it.message ?: "Save failed") }
+        }
+    }
+
+    fun preloadCurrentFolder() {
+        val node = activeNode() ?: return
+        if (node.isLocal) return
+        val path = _browse.value.currentPath
+        val items = _browse.value.entries
+        if (node.id.startsWith("demo_")) {
+            showMessage("Preview mode: preload tracks real remote peers")
+            return
+        }
+        viewModelScope.launch {
+            container.prefetcher.preloadFolder(node, path, items)
+        }
+    }
+
+    fun preloadSelected(pin: Boolean) {
+        val node = activeNode() ?: return
+        val items = selectedItems()
+        if (node.isLocal || items.isEmpty()) return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Preview mode: connect a live peer to cache files")
+            return
+        }
+        viewModelScope.launch {
+            container.prefetcher.preloadItems(node, items, pin = pin)
+            clearSelection()
+            showMessage(if (pin) "Pinned offline" else "Preloaded to temp cache")
+        }
+    }
+
+    fun togglePinItem(item: FileItem) {
+        val node = nodeById(item.nodeId) ?: return
+        if (node.isLocal) return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Preview mode: pin requires a live peer")
+            return
+        }
+        viewModelScope.launch {
+            val tier = container.prefetcher.togglePin(node, item)
+            showMessage(if (tier == CacheTier.PINNED) "Pinned offline" else "Unpinned")
+        }
+    }
+
+    fun cancelPreload() {
+        viewModelScope.launch { container.prefetcher.cancelPreload() }
+    }
+
+    fun unpinFolder(folder: PinnedFolder) {
+        viewModelScope.launch {
+            container.prefetcher.unpinFolder(folder)
+            showMessage("Removed ${folder.label} from offline folders")
+        }
+    }
+
+    fun refreshPinnedFolder(folder: PinnedFolder) {
+        val node = nodeById(folder.nodeId) ?: return
+        viewModelScope.launch { container.prefetcher.refreshPinnedFolder(node, folder) }
+    }
+
+    fun clearTempCache() {
+        viewModelScope.launch {
+            container.prefetcher.clearTemp()
+            showMessage("Temporary cache cleared")
+        }
+    }
+
+    fun clearAllCache() {
+        viewModelScope.launch {
+            container.prefetcher.clearAll()
+            showMessage("All cached and pinned items cleared")
+        }
+    }
+
+    fun addShortcutForCurrentFolder() {
+        val node = activeNode() ?: return
+        val path = _browse.value.currentPath
+        val label = path.substringAfterLast('/').ifBlank { node.alias }
+        container.addShortcut(
+            PinnedShortcut(
+                id = "sc_${node.id}_${path.hashCode()}",
+                nodeId = node.id,
+                nodeAlias = node.alias,
+                label = label,
+                path = path,
+            )
+        )
+        showMessage("Added shortcut $label")
+    }
+
+    fun removeShortcut(id: String) = container.removeShortcut(id)
+
+    // --- Search ---
+    fun openSearch(defaultScope: SearchScope) {
+        _search.value = SearchUiState(open = true, scope = defaultScope)
+        runSearch()
+    }
+
+    fun closeSearch() {
+        searchJob?.cancel()
+        _search.update { it.copy(open = false) }
+    }
+
+    fun updateSearchQuery(q: String) {
+        _search.update { it.copy(query = q) }
+        runSearch()
+    }
+
+    fun setSearchMode(mode: SearchMode) {
+        _search.update { it.copy(mode = mode) }
+        runSearch()
+    }
+
+    fun toggleSearchCase() {
+        _search.update { it.copy(caseSensitive = !it.caseSensitive) }
+        runSearch()
+    }
+
+    fun setSearchScope(scope: SearchScope) {
+        _search.update { it.copy(scope = scope) }
+        runSearch()
+    }
+
+    fun toggleSearchCategory(cat: MediaCategory) {
+        _search.update { it.copy(category = if (it.category == cat) null else cat) }
+        runSearch()
+    }
+
+    private fun runSearch() {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            delay(80)
+            val s = _search.value
+            val node = activeNode()
+            val req = SearchRequest(
+                query = s.query,
+                mode = s.mode,
+                caseSensitive = s.caseSensitive,
+                scope = s.scope,
+                nodeId = node?.id,
+                folderPrefix = _browse.value.currentPath,
+                category = s.category,
+                includeHidden = settings.value.showHiddenFiles,
+            )
+            _search.update { it.copy(result = it.result.copy(isSearching = true)) }
+            val result = if (settings.value.useMockDemo && node?.id?.startsWith("demo_") == true) {
+                DemoMeshFixtures.demoSearch(req)
+            } else {
+                container.searchEngine.search(req, node, _browse.value.currentPath)
+            }
+            _search.update { it.copy(result = result.copy(isSearching = false)) }
+        }
+    }
+
+    // --- Gallery ---
+    fun openMediaInGallery(item: FileItem, fromList: List<FileItem>) {
+        val mediaItems = fromList.filter {
+            !it.isDirectory && (it.category == MediaCategory.Images || it.category == MediaCategory.Videos)
+        }
+        val list = if (mediaItems.isEmpty()) listOf(item) else mediaItems
+        val idx = list.indexOfFirst { it.key == item.key }.coerceAtLeast(0)
+        _gallery.value = GalleryUiState(
+            open = true,
+            nodeId = item.nodeId,
+            items = list,
+            initialIndex = idx,
+            activeIndex = idx,
+        )
+        onGalleryPageChanged(idx)
+    }
+
+    fun closeGallery() {
+        _gallery.update { it.copy(open = false) }
+    }
+
+    fun onGalleryPageChanged(index: Int) {
+        val g = _gallery.value
+        if (index !in g.items.indices) return
+        _gallery.update { it.copy(activeIndex = index) }
+        val node = nodeById(g.nodeId) ?: return
+        if (!node.isLocal && !node.id.startsWith("demo_")) {
+            viewModelScope.launch {
+                container.prefetcher.prefetchWindow(node, g.items, index, settings.value.prefetchWindow)
+            }
+        }
+    }
+
+    fun resolveMediaUrl(item: FileItem): String {
+        val node = nodeById(item.nodeId) ?: return ""
+        return container.storageEngine.resolveMediaUrl(node, item)
+    }
+
+    fun resolveAuthHeaders(item: FileItem): Map<String, String> {
+        val node = nodeById(item.nodeId) ?: return emptyMap()
+        return container.storageEngine.resolveAuthHeaders(node)
+    }
+
+    fun shareItemExternally(context: Context, item: FileItem) {
+        val file: File? = if (item.isLocal) {
+            item.absoluteLocalPath?.let { File(it) } ?: container.localStorageEngine.resolveLocalFile(item.path)
+        } else {
+            container.prefetcher.cachedFileFor(item.key)
+        }
+        if (file == null || !file.exists()) {
+            showMessage("Download or cache the file first to open externally")
+            return
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Open ${item.name}"))
+        }.onFailure {
+            showMessage("No app available to open this file")
+        }
+    }
+
+    // --- Settings & Server ---
+    fun toggleLocalServer(enabled: Boolean) {
+        if (enabled) container.serverController.start() else container.serverController.stop()
+        container.updateSettings { it.copy(serverEnabled = enabled) }
+    }
+
+    fun regenerateServerToken() {
+        val token = container.serverController.regenerateToken()
+        container.updateSettings { it.copy(serverToken = token) }
+        showMessage("Generated new auth token")
+    }
+
+    fun copyToken(context: Context, token: String) {
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText("MeshFiles Token", token))
+        showMessage("Auth token copied")
+    }
+
+    fun setPrefetchWindow(radius: Int) {
+        container.updateSettings { it.copy(prefetchWindow = radius.coerceIn(1, 5)) }
+    }
+
+    fun setCacheLimitGb(gb: Float) {
+        container.updateSettings { it.copy(cacheLimitGb = gb) }
+        viewModelScope.launch {
+            container.prefetcher.setLimitBytes((gb * 1024f * 1024f * 1024f).toLong())
+        }
+    }
+
+    fun setStartupMode(mode: StartupMode) {
+        container.updateSettings { it.copy(startupMode = mode) }
+    }
+
+    fun setCompactDensity(enabled: Boolean) = container.updateSettings { it.copy(compactDensity = enabled) }
+
+    fun setShowHiddenFiles(enabled: Boolean) {
+        container.updateSettings { it.copy(showHiddenFiles = enabled) }
+        reloadCurrentFolder()
+    }
+
+    fun setDynamicColor(enabled: Boolean) = container.updateSettings { it.copy(dynamicColor = enabled) }
+
+    fun setUseMockDemo(enabled: Boolean) {
+        container.updateSettings { it.copy(useMockDemo = enabled) }
+        if (!enabled && _browse.value.activeNodeId.startsWith("demo_")) {
+            openFolder("local", "")
+        }
+    }
+
+    fun toggleSharedRoot(id: String) {
+        val next = sharedRoots.value.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+        container.updateSharedRoots(next)
+        viewModelScope.launch { container.searchEngine.rebuildLocalIndex() }
+    }
+
+    fun addSharedRoot(label: String, path: String) {
+        val cleanLabel = label.trim()
+        val cleanPath = path.trim()
+        if (cleanLabel.isEmpty() || cleanPath.isEmpty()) return
+        val id = cleanLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "root" }
+        container.updateSharedRoots(sharedRoots.value + SharedRootConfig(id, cleanLabel, cleanPath, true))
+        viewModelScope.launch { container.searchEngine.rebuildLocalIndex() }
+        showMessage("Added shared folder $cleanLabel")
+    }
+
+    private fun applySort(items: List<FileItem>, field: SortField, asc: Boolean): List<FileItem> {
+        val cmp = when (field) {
+            SortField.NAME -> compareBy<FileItem> { it.name.lowercase() }
+            SortField.MODIFIED -> compareBy { it.modifiedEpochMs }
+            SortField.SIZE -> compareBy { it.sizeBytes }
+        }
+        val ordered = if (asc) items.sortedWith(cmp) else items.sortedWith(cmp.reversed())
+        return ordered.sortedByDescending { it.isDirectory }
+    }
+
+    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            MeshViewModel(container) as T
+    }
+}

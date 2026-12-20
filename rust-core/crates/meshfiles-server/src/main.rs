@@ -1,0 +1,164 @@
+use std::fs;
+use std::path::PathBuf;
+
+use clap::Parser;
+use meshfiles_core::start_server;
+use meshfiles_core::types::{ServerConfig, SharedRoot};
+use serde::Deserialize;
+
+#[derive(Debug, Parser)]
+#[command(name = "meshfiles-server", about = "Standalone MeshFiles Tailscale file & search daemon")]
+struct Args {
+    /// Optional TOML or JSON configuration file path
+    #[arg(long)]
+    config: Option<PathBuf>,
+
+    #[arg(long, default_value = "0.0.0.0")]
+    bind: String,
+
+    #[arg(long, default_value_t = 8440)]
+    port: u16,
+
+    /// Shared authentication token (also via MESHFILES_TOKEN env var)
+    #[arg(long, env = "MESHFILES_TOKEN")]
+    token: Option<String>,
+
+    #[arg(long, default_value = "mesh-node")]
+    alias: String,
+
+    #[arg(long, default_value = "")]
+    address: String,
+
+    /// Repeatable shared root directory (format: path or id=label=path)
+    #[arg(long = "root")]
+    roots: Vec<String>,
+
+    #[arg(long, default_value = "./meshfiles-state")]
+    state_dir: String,
+
+    #[arg(long, default_value_t = false)]
+    rooted: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct FileConfig {
+    bind_addr: Option<String>,
+    port: Option<u16>,
+    auth_token: Option<String>,
+    device_alias: Option<String>,
+    advertised_address: Option<String>,
+    shared_roots: Option<Vec<SharedRoot>>,
+    state_dir: Option<String>,
+    is_rooted: Option<bool>,
+}
+
+fn parse_root(spec: &str, idx: usize) -> SharedRoot {
+    let parts: Vec<&str> = spec.splitn(3, '=').collect();
+    if parts.len() == 3 {
+        SharedRoot {
+            id: parts[0].to_string(),
+            label: parts[1].to_string(),
+            path: parts[2].to_string(),
+        }
+    } else {
+        let p = PathBuf::from(spec);
+        let label = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| format!("Root {idx}"));
+        SharedRoot {
+            id: format!("root{idx}"),
+            label,
+            path: spec.to_string(),
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "meshfiles_server=info,meshfiles_core=info".into()),
+        )
+        .init();
+
+    let args = Args::parse();
+    let file_cfg: Option<FileConfig> = if let Some(cfg_path) = &args.config {
+        let raw = fs::read_to_string(cfg_path)?;
+        if cfg_path.extension().and_then(|e| e.to_str()) == Some("json") {
+            Some(serde_json::from_str(&raw)?)
+        } else {
+            Some(toml::from_str(&raw)?)
+        }
+    } else {
+        None
+    };
+
+    let bind_addr = file_cfg
+        .as_ref()
+        .and_then(|c| c.bind_addr.clone())
+        .unwrap_or(args.bind);
+    let port = file_cfg.as_ref().and_then(|c| c.port).unwrap_or(args.port);
+    let auth_token = args
+        .token
+        .or_else(|| file_cfg.as_ref().and_then(|c| c.auth_token.clone()))
+        .unwrap_or_default();
+    if auth_token.is_empty() {
+        return Err("missing auth token: pass --token, set MESHFILES_TOKEN, or set auth_token in config".into());
+    }
+
+    let device_alias = file_cfg
+        .as_ref()
+        .and_then(|c| c.device_alias.clone())
+        .unwrap_or(args.alias);
+    let advertised_address = file_cfg
+        .as_ref()
+        .and_then(|c| c.advertised_address.clone())
+        .unwrap_or(args.address);
+    let state_dir = file_cfg
+        .as_ref()
+        .and_then(|c| c.state_dir.clone())
+        .unwrap_or(args.state_dir);
+    let is_rooted = file_cfg
+        .as_ref()
+        .and_then(|c| c.is_rooted)
+        .unwrap_or(args.rooted);
+
+    let shared_roots = if !args.roots.is_empty() {
+        args.roots
+            .iter()
+            .enumerate()
+            .map(|(i, s)| parse_root(s, i))
+            .collect()
+    } else if let Some(roots) = file_cfg.and_then(|c| c.shared_roots) {
+        roots
+    } else {
+        return Err("at least one --root directory or shared_roots config entry is required".into());
+    };
+
+    fs::create_dir_all(&state_dir)?;
+
+    let cfg = ServerConfig {
+        bind_addr,
+        port,
+        auth_token,
+        device_alias: device_alias.clone(),
+        advertised_address,
+        shared_roots,
+        state_dir,
+        is_rooted,
+    };
+
+    let mut running = start_server(cfg).await?;
+    tracing::info!(
+        alias = %device_alias,
+        addr = %running.local_addr(),
+        "meshfiles-server listening"
+    );
+
+    tokio::signal::ctrl_c().await?;
+    tracing::info!("shutting down meshfiles-server");
+    running.stop();
+    Ok(())
+}

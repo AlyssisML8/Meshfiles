@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">MeshFiles</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_browse">Browse</string>
+    <string name="nav_offline">Offline</string>
+    <string name="fgs_channel_name">MeshFiles Server</string>
+    <string name="fgs_channel_desc">Keeps your device reachable over your Tailscale mesh</string>
+    <string name="fgs_notification_title">MeshFiles server active</string>
+    <string name="fgs_notification_stop">Stop</string>
+    <string name="special_use_fgs_subtype">User-initiated local HTTP file and search server restricted to the personal Tailscale mesh VPN so paired devices can browse, search, and stream files while the app is in the background.</string>
+</resources>

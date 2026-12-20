@@ -1,0 +1,13 @@
+# Copy to /data/local/tmp/meshfiles/config.toml and run: chmod 600 config.toml
+bind_addr = "0.0.0.0"
+port = 8440
+auth_token = "CHANGE_ME_TO_A_STRONG_RANDOM_TOKEN"
+device_alias = "moto-e7-plus"
+advertised_address = "moto-e7-plus.tailnet.ts.net"
+state_dir = "/data/local/tmp/meshfiles/state"
+is_rooted = true
+
+[[shared_roots]]
+id = "internal"
+label = "Internal Storage"
+path = "/storage/emulated/0"

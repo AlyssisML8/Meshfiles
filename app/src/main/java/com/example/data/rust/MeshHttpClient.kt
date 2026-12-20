@@ -1,0 +1,250 @@
+package com.example.data.rust
+
+import com.example.data.contracts.CacheTier
+import com.example.data.contracts.FileItem
+import com.example.data.contracts.HighlightRange
+import com.example.data.contracts.MediaCategory
+import com.example.data.contracts.MeshNode
+import com.example.data.contracts.SearchHitItem
+import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SearchRequest
+import com.example.data.contracts.SearchResultState
+import com.example.data.contracts.SearchScope
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+class MeshHttpClient {
+    val okHttp: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    fun ping(baseUrl: String): Long? {
+        val t0 = System.nanoTime()
+        return runCatching {
+            val req = Request.Builder().url("$baseUrl/ping").get().build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) (System.nanoTime() - t0) / 1_000_000L else null
+            }
+        }.getOrNull()
+    }
+
+    fun health(address: String, port: Int, token: String): Result<MeshNode> = runCatching {
+        val baseUrl = "http://$address:$port"
+        val latency = ping(baseUrl)
+        val req = Request.Builder()
+            .url("$baseUrl/health")
+            .header("X-MeshFiles-Token", token)
+            .get()
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (resp.code == 401) error("Unauthorized: check auth token")
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val o = JSONObject(resp.body?.string().orEmpty())
+            val alias = o.optString("alias", address)
+            MeshNode(
+                id = "peer_${address.replace('.', '_')}_$port",
+                alias = alias,
+                prefix = alias.take(3).lowercase(),
+                address = address,
+                port = port,
+                authToken = token,
+                isLocal = false,
+                isRooted = o.optBoolean("is_rooted", false),
+                isOnline = true,
+                latencyMs = latency?.toInt(),
+                storageUsedBytes = o.optLong("storage_used_bytes", 0L),
+                storageTotalBytes = o.optLong("storage_total_bytes", 0L),
+                indexCount = o.optInt("index_count", 0),
+            )
+        }
+    }
+
+    fun list(node: MeshNode, path: String, includeHidden: Boolean): Result<List<FileItem>> = runCatching {
+        val url = "${node.baseUrl}/list".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("path", path)
+            ?.addQueryParameter("hidden", includeHidden.toString())
+            ?.build() ?: error("Invalid peer URL")
+        val req = Request.Builder()
+            .url(url)
+            .header("X-MeshFiles-Token", node.authToken)
+            .get()
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (resp.code == 401) error("Unauthorized token")
+            if (!resp.isSuccessful) error("List failed (${resp.code})")
+            val root = JSONObject(resp.body?.string().orEmpty())
+            val arr = root.optJSONArray("entries") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    add(parseEntry(node, arr.getJSONObject(i)))
+                }
+            }
+        }
+    }
+
+    fun search(node: MeshNode, request: SearchRequest): SearchResultState {
+        return runCatching {
+            val mode = when (request.mode) {
+                SearchMode.FUZZY -> "fuzzy"
+                SearchMode.REGEX -> "regex"
+                SearchMode.LITERAL -> "literal"
+            }
+            val scope = when (request.scope) {
+                SearchScope.ALL -> "all"
+                SearchScope.DEVICE -> "device"
+                SearchScope.FOLDER -> "folder"
+            }
+            val cat = when (request.category) {
+                MediaCategory.Images -> "images"
+                MediaCategory.Videos -> "videos"
+                MediaCategory.Docs -> "docs"
+                MediaCategory.Other -> "other"
+                null -> ""
+            }
+            val url = "${node.baseUrl}/search".toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("q", request.query)
+                ?.addQueryParameter("mode", mode)
+                ?.addQueryParameter("case", request.caseSensitive.toString())
+                ?.addQueryParameter("scope", scope)
+                ?.addQueryParameter("path", request.folderPrefix.orEmpty())
+                ?.addQueryParameter("type", cat)
+                ?.addQueryParameter("hidden", request.includeHidden.toString())
+                ?.build() ?: error("Invalid URL")
+            val req = Request.Builder()
+                .url(url)
+                .header("X-MeshFiles-Token", node.authToken)
+                .get()
+                .build()
+            okHttp.newCall(req).execute().use { resp ->
+                if (resp.code == 400) {
+                    val body = resp.body?.string().orEmpty()
+                    val msg = runCatching { JSONObject(body).optString("error") }.getOrDefault("Invalid regex")
+                    return SearchResultState(query = request.query, error = msg)
+                }
+                if (resp.code == 401) {
+                    return SearchResultState(query = request.query, error = "Unauthorized on ${node.alias}")
+                }
+                if (!resp.isSuccessful) {
+                    return SearchResultState(query = request.query, error = "Search error (${resp.code})")
+                }
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val arr = root.optJSONArray("hits") ?: JSONArray()
+                val hits = buildList {
+                    for (i in 0 until arr.length()) {
+                        val h = arr.getJSONObject(i)
+                        val entry = parseEntry(node, h.getJSONObject("entry"))
+                        val spansArr = h.optJSONArray("highlight_spans") ?: JSONArray()
+                        val spans = buildList {
+                            for (j in 0 until spansArr.length()) {
+                                val s = spansArr.getJSONObject(j)
+                                add(HighlightRange(s.getInt("start"), s.getInt("end")))
+                            }
+                        }
+                        add(SearchHitItem(entry, h.optInt("score", 0), spans))
+                    }
+                }
+                SearchResultState(
+                    query = request.query,
+                    hits = hits,
+                    totalMatches = root.optInt("total_matches", hits.size),
+                    durationMs = root.optLong("duration_ms", 0L),
+                )
+            }
+        }.getOrElse { err ->
+            SearchResultState(query = request.query, error = err.message ?: "Peer unreachable")
+        }
+    }
+
+    fun fetchBytes(node: MeshNode, path: String): Result<ByteArray> = runCatching {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        val req = Request.Builder()
+            .url("${node.baseUrl}/file?path=$encoded")
+            .header("X-MeshFiles-Token", node.authToken)
+            .get()
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Download failed (${resp.code})")
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
+    fun mkdir(node: MeshNode, path: String): Result<Unit> = runCatching {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        val req = Request.Builder()
+            .url("${node.baseUrl}/mkdir?path=$encoded")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post("".toRequestBody(null))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Create folder failed (${resp.code})")
+        }
+    }
+
+    fun rename(node: MeshNode, fromPath: String, toPath: String): Result<Unit> = runCatching {
+        val payload = JSONObject().put("from", fromPath).put("to", toPath).toString()
+        val req = Request.Builder()
+            .url("${node.baseUrl}/rename")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Rename failed (${resp.code})")
+        }
+    }
+
+    fun delete(node: MeshNode, path: String): Result<Unit> = runCatching {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        val req = Request.Builder()
+            .url("${node.baseUrl}/delete?path=$encoded")
+            .header("X-MeshFiles-Token", node.authToken)
+            .delete()
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Delete failed (${resp.code})")
+        }
+    }
+
+    fun mediaUrl(node: MeshNode, path: String): String {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        return "${node.baseUrl}/file?path=$encoded"
+    }
+
+    private fun parseEntry(node: MeshNode, o: JSONObject): FileItem {
+        val name = o.getString("name")
+        val mime = o.optString("mime_type", "application/octet-stream")
+        val kind = o.optString("kind", "file")
+        val catStr = o.optString("category", "")
+        val category = when (catStr) {
+            "images" -> MediaCategory.Images
+            "videos" -> MediaCategory.Videos
+            "docs" -> MediaCategory.Docs
+            "other" -> MediaCategory.Other
+            else -> MediaCategory.fromName(name, mime)
+        }
+        return FileItem(
+            nodeId = node.id,
+            nodeAlias = node.alias,
+            name = name,
+            path = o.getString("path"),
+            isDirectory = kind == "directory",
+            sizeBytes = o.optLong("size_bytes", 0L),
+            modifiedEpochMs = o.optLong("modified_epoch_ms", 0L),
+            mimeType = mime,
+            category = category,
+            isHidden = o.optBoolean("hidden", name.startsWith('.')),
+            isLocal = false,
+            childCount = if (o.isNull("child_count")) null else o.optInt("child_count"),
+            cacheTier = CacheTier.NONE,
+        )
+    }
+}

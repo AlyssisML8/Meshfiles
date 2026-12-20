@@ -1,0 +1,639 @@
+use std::fs;
+use std::io::SeekFrom;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Instant, UNIX_EPOCH};
+
+use axum::body::Body;
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use futures_util::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::error::MeshError;
+use crate::indexer::FileIndexer;
+use crate::security::{resolve_confined_path, verify_token};
+use crate::types::{
+    FileEntry, FileKind, HealthResponse, ListResponse, MediaCategory, SearchMode, SearchQuery,
+    SearchScope, ServerConfig,
+};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<ServerConfig>,
+    pub indexer: FileIndexer,
+    pub started_at: Instant,
+}
+
+#[derive(Debug, Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ListQuery {
+    path: Option<String>,
+    etag: Option<String>,
+    hidden: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchParams {
+    q: Option<String>,
+    mode: Option<String>,
+    case: Option<bool>,
+    scope: Option<String>,
+    path: Option<String>,
+    #[serde(rename = "type")]
+    category: Option<String>,
+    hidden: Option<bool>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameBody {
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ApiError {
+    error: String,
+    code: String,
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/ping", get(ping_handler))
+        .route("/health", get(health_handler))
+        .route("/list", get(list_handler))
+        .route("/stat", get(stat_handler))
+        .route("/file", get(file_handler))
+        .route("/search", get(search_handler))
+        .route("/index/snapshot", get(snapshot_handler))
+        .route("/index/rebuild", post(rebuild_handler))
+        .route("/mkdir", post(mkdir_handler))
+        .route("/rename", post(rename_handler))
+        .route("/delete", delete(delete_handler))
+        .route("/upload", put(upload_handler))
+        .with_state(state)
+}
+
+fn require_auth(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let x_token = headers.get("X-MeshFiles-Token").and_then(|v| v.to_str().ok());
+    let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if verify_token(&state.config.auth_token, x_token, auth) {
+        Ok(())
+    } else {
+        Err(api_err(StatusCode::UNAUTHORIZED, "unauthorized", "invalid or missing auth token"))
+    }
+}
+
+fn api_err(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ApiError {
+            code: code.to_string(),
+            error: message.into(),
+        }),
+    )
+        .into_response()
+}
+
+fn map_mesh_err(err: MeshError) -> Response {
+    match err {
+        MeshError::Unauthorized => api_err(StatusCode::UNAUTHORIZED, "unauthorized", err.to_string()),
+        MeshError::InvalidPath(_) | MeshError::InvalidRegex(_) => {
+            api_err(StatusCode::BAD_REQUEST, "bad_request", err.to_string())
+        }
+        MeshError::PathEscape => api_err(StatusCode::FORBIDDEN, "path_escape", err.to_string()),
+        MeshError::NotFound(_) => api_err(StatusCode::NOT_FOUND, "not_found", err.to_string()),
+        MeshError::RangeNotSatisfiable => {
+            api_err(StatusCode::RANGE_NOT_SATISFIABLE, "range_error", err.to_string())
+        }
+        _ => api_err(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", err.to_string()),
+    }
+}
+
+async fn ping_handler() -> &'static str {
+    "ok"
+}
+
+async fn health_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (used, total) = state
+        .config
+        .shared_roots
+        .first()
+        .map(|r| disk_usage(Path::new(&r.path)))
+        .unwrap_or((0, 0));
+    Json(HealthResponse {
+        alias: state.config.device_alias.clone(),
+        address: state.config.advertised_address.clone(),
+        storage_used_bytes: used,
+        storage_total_bytes: total,
+        index_count: state.indexer.count().await,
+        index_version: state.indexer.version(),
+        uptime_secs: state.started_at.elapsed().as_secs(),
+        is_rooted: state.config.is_rooted,
+    })
+    .into_response()
+}
+
+async fn list_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let include_hidden = q.hidden.unwrap_or(false);
+    let raw_path = q.path.unwrap_or_default();
+
+    // Empty path returns configured shared roots.
+    if raw_path.trim().trim_matches('/').is_empty() {
+        let entries: Vec<FileEntry> = state
+            .config
+            .shared_roots
+            .iter()
+            .map(|r| FileEntry {
+                name: r.label.clone(),
+                path: r.id.clone(),
+                kind: FileKind::Directory,
+                size_bytes: 0,
+                modified_epoch_ms: 0,
+                mime_type: "inode/directory".into(),
+                category: MediaCategory::Other,
+                hidden: false,
+                child_count: fs::read_dir(&r.path).ok().map(|it| it.count() as u64),
+            })
+            .collect();
+        let etag = compute_etag(&entries);
+        if is_not_modified(q.etag.as_deref(), &headers, &etag) {
+            return StatusCode::NOT_MODIFIED.into_response();
+        }
+        return (
+            [(header::ETAG, etag.clone())],
+            Json(ListResponse {
+                path: String::new(),
+                etag,
+                total_items: entries.len() as u64,
+                entries,
+            }),
+        )
+            .into_response();
+    }
+
+    let (_, fs_path, virtual_path) =
+        match resolve_confined_path(&state.config.shared_roots, &raw_path, true) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    if !fs_path.is_dir() {
+        return api_err(StatusCode::BAD_REQUEST, "not_directory", "path is not a directory");
+    }
+
+    let Ok(rd) = fs::read_dir(&fs_path) else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "read_error", "cannot read directory");
+    };
+
+    let mut entries = Vec::new();
+    for item in rd.flatten() {
+        let path = item.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        let hidden = name.starts_with('.');
+        if hidden && !include_hidden {
+            continue;
+        }
+        let child_virtual = format!("{virtual_path}/{name}");
+        entries.push(build_entry(&path, &meta, name, child_virtual, hidden));
+    }
+
+    entries.sort_by(|a, b| {
+        match (a.kind, b.kind) {
+            (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+            (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        }
+    });
+
+    let etag = compute_etag(&entries);
+    if is_not_modified(q.etag.as_deref(), &headers, &etag) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+
+    (
+        [(header::ETAG, etag.clone())],
+        Json(ListResponse {
+            path: virtual_path,
+            etag,
+            total_items: entries.len() as u64,
+            entries,
+        }),
+    )
+        .into_response()
+}
+
+async fn stat_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, virtual_path) =
+        match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    let Ok(meta) = fs::symlink_metadata(&fs_path) else {
+        return api_err(StatusCode::NOT_FOUND, "not_found", "entry not found");
+    };
+    let name = fs_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| virtual_path.clone());
+    let hidden = name.starts_with('.');
+    Json(build_entry(&fs_path, &meta, name, virtual_path, hidden)).into_response()
+}
+
+async fn file_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, _) = match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+        Ok(v) => v,
+        Err(e) => return map_mesh_err(e),
+    };
+    let Ok(meta) = fs::metadata(&fs_path) else {
+        return api_err(StatusCode::NOT_FOUND, "not_found", "file not found");
+    };
+    if !meta.is_file() {
+        return api_err(StatusCode::BAD_REQUEST, "not_file", "path is not a file");
+    }
+
+    let total_len = meta.len();
+    let mime = mime_guess::from_path(&fs_path)
+        .first_or_octet_stream()
+        .to_string();
+    let content_type = HeaderValue::from_str(&mime)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+
+    let range = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        Some(h) => match parse_byte_range(h, total_len) {
+            Some(r) => Some(r),
+            None => {
+                return (
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    [
+                        (header::ACCEPT_RANGES, "bytes".to_string()),
+                        (header::CONTENT_RANGE, format!("bytes */{total_len}")),
+                    ],
+                    Body::empty(),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+
+    let Ok(mut file) = tokio::fs::File::open(&fs_path).await else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "open_error", "cannot open file");
+    };
+    let (start, len) = match range {
+        Some((s, e)) => (s, e - s + 1),
+        None => (0, total_len),
+    };
+    if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "seek_error", "cannot seek file");
+    }
+
+    // Stream from disk in 64 KiB chunks so memory use stays flat regardless of file size.
+    let body = Body::from_stream(ReaderStream::with_capacity(file.take(len), 64 * 1024));
+    let mut resp = Response::new(body);
+    let h = resp.headers_mut();
+    h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CONTENT_TYPE, content_type);
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    if let Some((s, e)) = range {
+        *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+        resp.headers_mut().insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_str(&format!("bytes {s}-{e}/{total_len}")).unwrap(),
+        );
+    }
+    resp
+}
+
+async fn search_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(p): Query<SearchParams>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let mode = match p.mode.as_deref() {
+        Some("regex") => SearchMode::Regex,
+        Some("literal") => SearchMode::Literal,
+        _ => SearchMode::Fuzzy,
+    };
+    let scope = match p.scope.as_deref() {
+        Some("folder") => SearchScope::Folder,
+        Some("device") => SearchScope::Device,
+        _ => SearchScope::All,
+    };
+    let category = match p.category.as_deref() {
+        Some("images") => Some(MediaCategory::Images),
+        Some("videos") => Some(MediaCategory::Videos),
+        Some("docs") => Some(MediaCategory::Docs),
+        Some("other") => Some(MediaCategory::Other),
+        _ => None,
+    };
+    let query = SearchQuery {
+        q: p.q.unwrap_or_default(),
+        mode,
+        case_sensitive: p.case.unwrap_or(false),
+        scope,
+        path_prefix: p.path,
+        category,
+        include_hidden: p.hidden.unwrap_or(false),
+        limit: p.limit.unwrap_or(200),
+    };
+    match state.indexer.search(&query).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => map_mesh_err(e),
+    }
+}
+
+async fn snapshot_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    match state.indexer.export_zstd_snapshot().await {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, "application/zstd")],
+            Body::from(bytes),
+        )
+            .into_response(),
+        Err(e) => map_mesh_err(e),
+    }
+}
+
+async fn mkdir_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, _) = match resolve_confined_path(&state.config.shared_roots, &q.path, false) {
+        Ok(v) => v,
+        Err(e) => return map_mesh_err(e),
+    };
+    if let Err(e) = fs::create_dir_all(&fs_path) {
+        return map_mesh_err(MeshError::Io(e));
+    }
+    state.indexer.rebuild_in_background();
+    StatusCode::CREATED.into_response()
+}
+
+async fn rename_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RenameBody>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, from_path, from_virtual) = match resolve_confined_path(&state.config.shared_roots, &body.from, true) {
+        Ok(v) => v,
+        Err(e) => return map_mesh_err(e),
+    };
+    let (_, to_path, to_virtual) = match resolve_confined_path(&state.config.shared_roots, &body.to, false) {
+        Ok(v) => v,
+        Err(e) => return map_mesh_err(e),
+    };
+    if let Some(resp) = reject_root_mutation(&from_virtual).or_else(|| reject_root_mutation(&to_virtual)) {
+        return resp;
+    }
+    if let Err(e) = fs::rename(from_path, to_path) {
+        return map_mesh_err(MeshError::Io(e));
+    }
+    state.indexer.rebuild_in_background();
+    StatusCode::OK.into_response()
+}
+
+async fn delete_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, virtual_path) = match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+        Ok(v) => v,
+        Err(e) => return map_mesh_err(e),
+    };
+    if let Some(resp) = reject_root_mutation(&virtual_path) {
+        return resp;
+    }
+    let res = if fs_path.is_dir() {
+        fs::remove_dir_all(fs_path)
+    } else {
+        fs::remove_file(fs_path)
+    };
+    match res {
+        Ok(_) => {
+            state.indexer.rebuild_in_background();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => map_mesh_err(MeshError::Io(e)),
+    }
+}
+
+async fn upload_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+    body: Body,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, virtual_path) =
+        match resolve_confined_path(&state.config.shared_roots, &q.path, false) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    if let Some(resp) = reject_root_mutation(&virtual_path) {
+        return resp;
+    }
+    if let Some(parent) = fs_path.parent() {
+        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+            return map_mesh_err(MeshError::Io(e));
+        }
+    }
+    // Stream the body to a sibling temp file, then atomically rename into place.
+    // (The temp name appends to the full file name so `a.txt` and `a.png` never collide.)
+    let mut tmp_name = fs_path.file_name().unwrap_or_default().to_os_string();
+    tmp_name.push(".meshfiles_tmp");
+    let tmp = fs_path.with_file_name(tmp_name);
+
+    let write_result: Result<(), MeshError> = async {
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        let mut stream = body.into_data_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| MeshError::Network(e.to_string()))?;
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+    .await;
+    if let Err(e) = write_result {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return map_mesh_err(e);
+    }
+    if let Err(e) = tokio::fs::rename(&tmp, &fs_path).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return map_mesh_err(MeshError::Io(e));
+    }
+    state.indexer.rebuild_in_background();
+    StatusCode::CREATED.into_response()
+}
+
+async fn rebuild_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    state.indexer.rebuild_in_background();
+    StatusCode::ACCEPTED.into_response()
+}
+
+/// A bare shared-root id (e.g. `main`) is the root directory itself: never delete,
+/// rename, overwrite or replace it through the API.
+fn reject_root_mutation(virtual_path: &str) -> Option<Response> {
+    if virtual_path.trim_matches('/').contains('/') {
+        None
+    } else {
+        Some(api_err(
+            StatusCode::BAD_REQUEST,
+            "root_immutable",
+            "a shared root itself cannot be modified",
+        ))
+    }
+}
+
+/// Parses an HTTP `Range: bytes=start-end` header safely against `total_len`.
+pub fn parse_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        Some((start, total_len - 1))
+    } else {
+        let start: u64 = start_s.parse().ok()?;
+        if start >= total_len {
+            return None;
+        }
+        let end = if end_s.is_empty() {
+            total_len - 1
+        } else {
+            end_s.parse::<u64>().ok()?.min(total_len - 1)
+        };
+        if end < start {
+            return None;
+        }
+        Some((start, end))
+    }
+}
+
+fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtual_path: String, hidden: bool) -> FileEntry {
+    let kind = if meta.is_dir() {
+        FileKind::Directory
+    } else {
+        FileKind::File
+    };
+    let mime = if kind == FileKind::Directory {
+        "inode/directory".into()
+    } else {
+        mime_guess::from_path(path).first_or_octet_stream().to_string()
+    };
+    let category = MediaCategory::from_name_and_mime(&name, &mime);
+    let modified_epoch_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let child_count = if kind == FileKind::Directory {
+        fs::read_dir(path).ok().map(|rd| rd.count() as u64)
+    } else {
+        None
+    };
+    FileEntry {
+        name,
+        path: virtual_path,
+        kind,
+        size_bytes: if kind == FileKind::File { meta.len() } else { 0 },
+        modified_epoch_ms,
+        mime_type: mime,
+        category,
+        hidden,
+        child_count,
+    }
+}
+
+fn compute_etag(entries: &[FileEntry]) -> String {
+    let mut hasher = Sha256::new();
+    for e in entries {
+        hasher.update(e.path.as_bytes());
+        hasher.update(e.size_bytes.to_le_bytes());
+        hasher.update(e.modified_epoch_ms.to_le_bytes());
+    }
+    format!("\"{}\"", &hex::encode(hasher.finalize())[..16])
+}
+
+fn is_not_modified(query_etag: Option<&str>, headers: &HeaderMap, current: &str) -> bool {
+    let hdr_etag = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+    query_etag == Some(current) || hdr_etag == Some(current)
+}
+
+fn disk_usage(path: &Path) -> (u64, u64) {
+    let total = fs2::total_space(path).unwrap_or(0);
+    let avail = fs2::available_space(path).unwrap_or(0);
+    (total.saturating_sub(avail), total)
+}

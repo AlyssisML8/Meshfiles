@@ -1,0 +1,6 @@
+{
+  "name": "MeshFiles",
+  "description": "Tailscale mesh file explorer with Rust core, instant Everything-style search, Range streaming gallery, and offline prefetch cache.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

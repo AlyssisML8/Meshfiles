@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Tailscale secures traffic inside its WireGuard mesh (100.64.0.0/10 and *.ts.net).
+    Android <domain-config> does not support CIDR IP ranges, so base-config allows
+    cleartext HTTP for reaching raw Tailscale IPv4 peers (e.g. 100.x.y.z) while
+    explicitly covering .ts.net MagicDNS hosts. All MeshFiles endpoints (except
+    GET /ping) require the shared X-MeshFiles-Token header.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">ts.net</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

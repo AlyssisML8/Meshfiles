@@ -1,0 +1,47 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/meshfiles-core",
+    "crates/meshfiles-server",
+    "crates/uniffi-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+tokio = { version = "1.43", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = { version = "0.8", features = ["query", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.11"
+nucleo-matcher = "0.3"
+jwalk = "0.8"
+zstd = "0.13"
+uniffi = "0.28"
+mime_guess = "2.0"
+thiserror = "2.0"
+subtle = "2.6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+toml = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+fs2 = "0.4"
+tempfile = "3.17"
+http = "1.2"
+futures-util = "0.3"
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# NOTE: do not set `panic = "abort"` or `strip = true`.
+#  - UniFFI relies on unwinding to turn Rust panics into Kotlin exceptions.
+#  - uniffi-bindgen --library reads metadata from the unstripped .so (Gradle strips it later).

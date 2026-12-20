@@ -1,0 +1,265 @@
+package com.example.data.rust
+
+import android.content.Context
+import android.os.Environment
+import com.example.data.contracts.AppSettings
+import com.example.data.contracts.MeshNode
+import com.example.data.contracts.PinnedFolder
+import com.example.data.contracts.PinnedShortcut
+import com.example.data.contracts.SharedRootConfig
+import com.example.data.contracts.StartupMode
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.SecureRandom
+
+class PreferencesStore(private val context: Context) {
+    private val prefs = context.getSharedPreferences("meshfiles_prefs", Context.MODE_PRIVATE)
+
+    fun loadSettings(): AppSettings {
+        val raw = prefs.getString(KEY_SETTINGS, null)
+        if (raw.isNullOrBlank()) {
+            val token = generateToken()
+            val initial = AppSettings(serverToken = token)
+            saveSettings(initial)
+            return initial
+        }
+        return runCatching {
+            val o = JSONObject(raw)
+            val modeName = o.optString("startupMode", StartupMode.STANDARD.name)
+            val mode = runCatching { StartupMode.valueOf(modeName) }.getOrDefault(StartupMode.STANDARD)
+            AppSettings(
+                localAlias = o.optString("localAlias", "moto-g24-power"),
+                localPrefix = o.optString("localPrefix", "g24"),
+                serverEnabled = o.optBoolean("serverEnabled", false),
+                serverPort = o.optInt("serverPort", 8440),
+                serverToken = o.optString("serverToken", "").ifBlank { generateToken() },
+                prefetchWindow = o.optInt("prefetchWindow", 2).coerceIn(1, 5),
+                cacheLimitGb = o.optDouble("cacheLimitGb", 2.0).toFloat(),
+                startupMode = mode,
+                compactDensity = o.optBoolean("compactDensity", false),
+                showHiddenFiles = o.optBoolean("showHiddenFiles", false),
+                dynamicColor = o.optBoolean("dynamicColor", true),
+                useMockDemo = o.optBoolean("useMockDemo", false),
+                tailnetDomain = o.optString("tailnetDomain", "tailnet.ts.net"),
+            )
+        }.getOrElse { AppSettings(serverToken = generateToken()) }
+    }
+
+    fun saveSettings(s: AppSettings) {
+        val o = JSONObject().apply {
+            put("localAlias", s.localAlias)
+            put("localPrefix", s.localPrefix)
+            put("serverEnabled", s.serverEnabled)
+            put("serverPort", s.serverPort)
+            put("serverToken", s.serverToken)
+            put("prefetchWindow", s.prefetchWindow)
+            put("cacheLimitGb", s.cacheLimitGb.toDouble())
+            put("startupMode", s.startupMode.name)
+            put("compactDensity", s.compactDensity)
+            put("showHiddenFiles", s.showHiddenFiles)
+            put("dynamicColor", s.dynamicColor)
+            put("useMockDemo", s.useMockDemo)
+            put("tailnetDomain", s.tailnetDomain)
+        }
+        prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
+    }
+
+    fun loadPeers(): List<MeshNode> {
+        val raw = prefs.getString(KEY_PEERS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        MeshNode(
+                            id = o.getString("id"),
+                            alias = o.getString("alias"),
+                            prefix = o.optString("prefix", o.getString("alias").take(3).lowercase()),
+                            address = o.getString("address"),
+                            port = o.optInt("port", 8440),
+                            authToken = o.optString("authToken", ""),
+                            isLocal = false,
+                            isRooted = o.optBoolean("isRooted", false),
+                            isOnline = false,
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePeers(peers: List<MeshNode>) {
+        val arr = JSONArray()
+        peers.filter { !it.isLocal }.forEach { n ->
+            arr.put(JSONObject().apply {
+                put("id", n.id)
+                put("alias", n.alias)
+                put("prefix", n.prefix)
+                put("address", n.address)
+                put("port", n.port)
+                put("authToken", n.authToken)
+                put("isRooted", n.isRooted)
+            })
+        }
+        prefs.edit().putString(KEY_PEERS, arr.toString()).apply()
+    }
+
+    fun loadSharedRoots(): List<SharedRootConfig> {
+        val raw = prefs.getString(KEY_ROOTS, null)
+        if (!raw.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            SharedRootConfig(
+                                id = o.getString("id"),
+                                label = o.getString("label"),
+                                path = o.getString("path"),
+                                enabled = o.optBoolean("enabled", true),
+                            )
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        val ext = Environment.getExternalStorageDirectory()?.absolutePath
+            ?: context.filesDir.absolutePath
+        val defaults = listOf(
+            SharedRootConfig("internal", "Internal Storage", ext, enabled = true),
+            SharedRootConfig("dcim", "DCIM", "$ext/DCIM", enabled = true),
+            SharedRootConfig("downloads", "Downloads", "$ext/Download", enabled = true),
+        )
+        saveSharedRoots(defaults)
+        return defaults
+    }
+
+    fun saveSharedRoots(roots: List<SharedRootConfig>) {
+        val arr = JSONArray()
+        roots.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id)
+                put("label", r.label)
+                put("path", r.path)
+                put("enabled", r.enabled)
+            })
+        }
+        prefs.edit().putString(KEY_ROOTS, arr.toString()).apply()
+    }
+
+    fun loadShortcuts(): List<PinnedShortcut> {
+        val raw = prefs.getString(KEY_SHORTCUTS, null)
+        if (!raw.isNullOrBlank()) {
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        add(
+                            PinnedShortcut(
+                                id = o.getString("id"),
+                                nodeId = o.getString("nodeId"),
+                                nodeAlias = o.getString("nodeAlias"),
+                                label = o.getString("label"),
+                                path = o.getString("path"),
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        return listOf(
+            PinnedShortcut("sc_dcim", "local", "This device", "Camera", "dcim/Camera"),
+            PinnedShortcut("sc_dl", "local", "This device", "Downloads", "downloads"),
+        )
+    }
+
+    fun saveShortcuts(items: List<PinnedShortcut>) {
+        val arr = JSONArray()
+        items.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("nodeId", s.nodeId)
+                put("nodeAlias", s.nodeAlias)
+                put("label", s.label)
+                put("path", s.path)
+            })
+        }
+        prefs.edit().putString(KEY_SHORTCUTS, arr.toString()).apply()
+    }
+
+    fun loadPinnedFolders(): List<PinnedFolder> {
+        val raw = prefs.getString(KEY_PINNED_FOLDERS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        PinnedFolder(
+                            nodeId = o.getString("nodeId"),
+                            nodeAlias = o.getString("nodeAlias"),
+                            path = o.getString("path"),
+                            label = o.getString("label"),
+                            itemCount = o.optInt("itemCount", 0),
+                            sizeBytes = o.optLong("sizeBytes", 0L),
+                            syncedAtEpochMs = o.optLong("syncedAtEpochMs", 0L),
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePinnedFolders(folders: List<PinnedFolder>) {
+        val arr = JSONArray()
+        folders.forEach { f ->
+            arr.put(JSONObject().apply {
+                put("nodeId", f.nodeId)
+                put("nodeAlias", f.nodeAlias)
+                put("path", f.path)
+                put("label", f.label)
+                put("itemCount", f.itemCount)
+                put("sizeBytes", f.sizeBytes)
+                put("syncedAtEpochMs", f.syncedAtEpochMs)
+            })
+        }
+        prefs.edit().putString(KEY_PINNED_FOLDERS, arr.toString()).apply()
+    }
+
+    fun loadRecentPaths(): List<String> {
+        val raw = prefs.getString(KEY_RECENTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList { for (i in 0 until arr.length()) add(arr.getString(i)) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addRecentPath(path: String) {
+        if (path.isBlank()) return
+        val next = (listOf(path) + loadRecentPaths().filter { it != path }).take(10)
+        val arr = JSONArray()
+        next.forEach { arr.put(it) }
+        prefs.edit().putString(KEY_RECENTS, arr.toString()).apply()
+    }
+
+    companion object {
+        private const val KEY_SETTINGS = "settings_json"
+        private const val KEY_PEERS = "peers_json"
+        private const val KEY_ROOTS = "roots_json"
+        private const val KEY_SHORTCUTS = "shortcuts_json"
+        private const val KEY_PINNED_FOLDERS = "pinned_folders_json"
+        private const val KEY_RECENTS = "recent_paths_json"
+
+        fun generateToken(): String {
+            val chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val rng = SecureRandom()
+            return buildString {
+                repeat(32) { append(chars[rng.nextInt(chars.length)]) }
+            }
+        }
+    }
+}

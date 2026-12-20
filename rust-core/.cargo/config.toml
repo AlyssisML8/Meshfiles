@@ -1,0 +1,10 @@
+# Android 15+ devices may use 16 KB memory pages; native libs must be 16 KB aligned.
+# (NDK r28+ does this by default; the flag keeps r26/r27 builds compatible too.)
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
