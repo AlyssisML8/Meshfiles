@@ -18,8 +18,7 @@ class PreferencesStore(private val context: Context) {
     fun loadSettings(): AppSettings {
         val raw = prefs.getString(KEY_SETTINGS, null)
         if (raw.isNullOrBlank()) {
-            val token = generateToken()
-            val initial = AppSettings(serverToken = token)
+            val initial = freshSettings(generateToken())
             saveSettings(initial)
             return initial
         }
@@ -27,9 +26,19 @@ class PreferencesStore(private val context: Context) {
             val o = JSONObject(raw)
             val modeName = o.optString("startupMode", StartupMode.STANDARD.name)
             val mode = runCatching { StartupMode.valueOf(modeName) }.getOrDefault(StartupMode.STANDARD)
+            var alias = o.optString("localAlias", "")
+            if (alias.isBlank() || alias == TailscaleAddress.LEGACY_ALIAS) {
+                alias = TailscaleAddress.defaultAlias(context)
+            }
+            var prefix = o.optString("localPrefix", "")
+            if (prefix.isBlank() || prefix == TailscaleAddress.LEGACY_PREFIX) {
+                prefix = TailscaleAddress.defaultPrefix(alias)
+            }
+            var tailnet = o.optString("tailnetDomain", "")
+            if (tailnet == TailscaleAddress.LEGACY_TAILNET) tailnet = ""
             AppSettings(
-                localAlias = o.optString("localAlias", "moto-g24-power"),
-                localPrefix = o.optString("localPrefix", "g24"),
+                localAlias = alias,
+                localPrefix = prefix,
                 serverEnabled = o.optBoolean("serverEnabled", false),
                 serverPort = o.optInt("serverPort", 8440),
                 serverToken = o.optString("serverToken", "").ifBlank { generateToken() },
@@ -40,9 +49,19 @@ class PreferencesStore(private val context: Context) {
                 showHiddenFiles = o.optBoolean("showHiddenFiles", false),
                 dynamicColor = o.optBoolean("dynamicColor", true),
                 useMockDemo = o.optBoolean("useMockDemo", false),
-                tailnetDomain = o.optString("tailnetDomain", "tailnet.ts.net"),
+                tailnetDomain = tailnet,
             )
-        }.getOrElse { AppSettings(serverToken = generateToken()) }
+        }.getOrElse { freshSettings(generateToken()) }
+    }
+
+    /** First-run settings: alias and prefix come from this phone's own name. */
+    private fun freshSettings(token: String): AppSettings {
+        val alias = TailscaleAddress.defaultAlias(context)
+        return AppSettings(
+            localAlias = alias,
+            localPrefix = TailscaleAddress.defaultPrefix(alias),
+            serverToken = token,
+        )
     }
 
     fun saveSettings(s: AppSettings) {

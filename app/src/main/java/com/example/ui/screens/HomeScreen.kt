@@ -157,7 +157,8 @@ fun HomeScreen(
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
-                            text = "$onlineCount/${nodes.size} online · ${settings.tailnetDomain}",
+                            text = "$onlineCount/${nodes.size} online" +
+                                if (settings.tailnetDomain.isNotBlank()) " · ${settings.tailnetDomain}" else "",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,

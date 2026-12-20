@@ -608,6 +608,20 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setDynamicColor(enabled: Boolean) = container.updateSettings { it.copy(dynamicColor = enabled) }
 
+    /** Saves this device's own alias / command-bar prefix / tailnet domain (all editable in Settings). */
+    fun setDeviceIdentity(alias: String, prefix: String, tailnetDomain: String) {
+        val cleanAlias = alias.trim()
+        if (cleanAlias.isEmpty()) return
+        val cleanPrefix = prefix.trim().lowercase().take(6)
+            .ifBlank { cleanAlias.filter { it.isLetterOrDigit() }.take(3).lowercase() }
+        val cleanDomain = tailnetDomain.trim().trim('.').lowercase()
+        container.updateSettings {
+            it.copy(localAlias = cleanAlias, localPrefix = cleanPrefix, tailnetDomain = cleanDomain)
+        }
+        viewModelScope.launch { container.nodeDiscovery.refreshAll() }
+        showMessage("Device identity saved")
+    }
+
     fun setUseMockDemo(enabled: Boolean) {
         container.updateSettings { it.copy(useMockDemo = enabled) }
         if (!enabled && _browse.value.activeNodeId.startsWith("demo_")) {

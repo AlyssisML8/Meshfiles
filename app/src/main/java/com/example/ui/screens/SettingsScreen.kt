@@ -54,6 +54,7 @@ import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StartupMode
 import com.example.data.rust.MeshFilesNativeBridge
+import com.example.data.rust.TailscaleAddress
 import com.example.service.ShizukuHelper
 import com.example.ui.util.FormatUtils
 import kotlin.math.abs
@@ -78,11 +79,18 @@ fun SettingsScreen(
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetUseMockDemo: (Boolean) -> Unit,
+    onSetDeviceIdentity: (alias: String, prefix: String, tailnetDomain: String) -> Unit,
 ) {
     BackHandler { onClose() }
     val context = LocalContext.current
     val shizukuStatus = remember { ShizukuHelper.check(context) }
     var showAddRoot by remember { mutableStateOf(false) }
+
+    // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.
+    val tailscaleIp = remember { TailscaleAddress.detectIPv4() }
+    val reachableHost = remember(settings.localAlias, settings.tailnetDomain, tailscaleIp) {
+        TailscaleAddress.advertisedHost(settings)
+    }
 
     val cacheStepIndex = remember(settings.cacheLimitGb) {
         CACHE_LIMIT_STEPS_GB.indices.minByOrNull { abs(CACHE_LIMIT_STEPS_GB[it] - settings.cacheLimitGb) } ?: 3
@@ -107,6 +115,74 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // This device's identity on the mesh
+            item {
+                SectionHeader("This device")
+                ElevatedCard(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
+                    var prefixField by remember(settings.localPrefix) { mutableStateOf(settings.localPrefix) }
+                    var domainField by remember(settings.tailnetDomain) { mutableStateOf(settings.tailnetDomain) }
+                    val changed = aliasField != settings.localAlias ||
+                        prefixField != settings.localPrefix ||
+                        domainField != settings.tailnetDomain
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (tailscaleIp != null) "Tailscale IP: $tailscaleIp"
+                            else "Tailscale not detected. Open the Tailscale app and connect.",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (tailscaleIp != null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.error,
+                        )
+                        OutlinedTextField(
+                            value = aliasField,
+                            onValueChange = { aliasField = it },
+                            label = { Text("Device alias") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = prefixField,
+                                onValueChange = { prefixField = it.take(6).lowercase() },
+                                label = { Text("Prefix") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.35f),
+                            )
+                            OutlinedTextField(
+                                value = domainField,
+                                onValueChange = { domainField = it.trim() },
+                                label = { Text("Tailnet domain (optional)") },
+                                placeholder = { Text("tail1234.ts.net") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.65f),
+                            )
+                        }
+                        Text(
+                            text = "Leave the tailnet domain empty to be reached by Tailscale IP. " +
+                                "If you set it, the alias must match this device's name in Tailscale.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { onSetDeviceIdentity(aliasField, prefixField, domainField) },
+                            enabled = changed && aliasField.isNotBlank(),
+                            modifier = Modifier.testTag("settings_identity_save"),
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+            }
+
             // Local Server Card
             item {
                 SectionHeader("Local Server")
@@ -142,7 +218,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "http://${serverStatus.advertisedHost.ifBlank { settings.localAlias }}:${settings.serverPort}",
+                            text = "http://$reachableHost:${settings.serverPort}",
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,

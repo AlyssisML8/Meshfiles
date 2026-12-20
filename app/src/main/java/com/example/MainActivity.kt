@@ -286,6 +286,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetShowHidden = vm::setShowHiddenFiles,
                 onSetDynamicColor = vm::setDynamicColor,
                 onSetUseMockDemo = vm::setUseMockDemo,
+                onSetDeviceIdentity = vm::setDeviceIdentity,
             )
         }
     }

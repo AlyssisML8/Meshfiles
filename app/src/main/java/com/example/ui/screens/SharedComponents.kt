@@ -172,7 +172,7 @@ fun PeerEditorDialog(
                     value = alias,
                     onValueChange = { alias = it },
                     label = { Text("Device alias") },
-                    placeholder = { Text("moto-e7-plus") },
+                    placeholder = { Text("other-phone") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_alias_input"),
                 )
@@ -181,7 +181,7 @@ fun PeerEditorDialog(
                         value = prefix,
                         onValueChange = { prefix = it.take(6).lowercase() },
                         label = { Text("Prefix") },
-                        placeholder = { Text("e7") },
+                        placeholder = { Text("oth") },
                         singleLine = true,
                         modifier = Modifier.weight(0.35f),
                     )
@@ -197,7 +197,7 @@ fun PeerEditorDialog(
                     value = address,
                     onValueChange = { address = it.trim() },
                     label = { Text("MagicDNS or Tailscale IP") },
-                    placeholder = { Text("moto-e7-plus.tailnet.ts.net") },
+                    placeholder = { Text("100.x.y.z or other-phone.tail1234.ts.net") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_address_input"),
                 )

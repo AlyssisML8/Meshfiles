@@ -184,8 +184,8 @@ data class ServerStatus(
 )
 
 data class AppSettings(
-    val localAlias: String = "moto-g24-power",
-    val localPrefix: String = "g24",
+    val localAlias: String = "my-phone",
+    val localPrefix: String = "me",
     val serverEnabled: Boolean = false,
     val serverPort: Int = 8440,
     val serverToken: String = "",
@@ -196,7 +196,7 @@ data class AppSettings(
     val showHiddenFiles: Boolean = false,
     val dynamicColor: Boolean = true,
     val useMockDemo: Boolean = false,
-    val tailnetDomain: String = "tailnet.ts.net",
+    val tailnetDomain: String = "",
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

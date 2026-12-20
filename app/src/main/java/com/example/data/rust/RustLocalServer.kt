@@ -46,7 +46,7 @@ class RustLocalServer(
             .put("port", port)
             .put("auth_token", s.serverToken)
             .put("device_alias", s.localAlias)
-            .put("advertised_address", "${s.localAlias}.${s.tailnetDomain}")
+            .put("advertised_address", TailscaleAddress.advertisedHost(s))
             .put("shared_roots", roots)
             .put("state_dir", stateDir.absolutePath)
             .put("is_rooted", false)

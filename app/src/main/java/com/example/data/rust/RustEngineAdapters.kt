@@ -52,7 +52,7 @@ class RealNodeDiscoveryEngine(
             id = "local",
             alias = settings.localAlias,
             prefix = settings.localPrefix,
-            address = "${settings.localAlias}.${settings.tailnetDomain}",
+            address = TailscaleAddress.advertisedHost(settings),
             port = settings.serverPort,
             authToken = settings.serverToken,
             isLocal = true,
@@ -479,7 +479,7 @@ class RealServerController(
         ServerStatus(
             running = false,
             port = initial.serverPort,
-            advertisedHost = "${initial.localAlias}.${initial.tailnetDomain}",
+            advertisedHost = TailscaleAddress.advertisedHost(initial),
             authToken = initial.serverToken,
             usingRustNative = MeshFilesNativeBridge.isNativeLoaded,
         )
@@ -495,7 +495,7 @@ class RealServerController(
                 running = true,
                 port = s.serverPort,
                 authToken = s.serverToken,
-                advertisedHost = "${s.localAlias}.${s.tailnetDomain}",
+                advertisedHost = TailscaleAddress.advertisedHost(s),
             )
         }
     }

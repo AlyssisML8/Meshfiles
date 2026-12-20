@@ -19,6 +19,7 @@ import com.example.data.rust.LocalServerHandle
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.MeshLocalServer
 import com.example.data.rust.RustLocalServer
+import com.example.data.rust.TailscaleAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -120,8 +121,7 @@ class MeshServerService : Service() {
             aliasProvider = { app.container.settings.value.localAlias },
             tokenProvider = { app.container.settings.value.serverToken },
             addressProvider = {
-                val s = app.container.settings.value
-                "${s.localAlias}.${s.tailnetDomain}"
+                TailscaleAddress.advertisedHost(app.container.settings.value)
             },
         )
         kotlinServer.start(port)
