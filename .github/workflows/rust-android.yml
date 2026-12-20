@@ -1,0 +1,48 @@
+name: Rust core
+
+on:
+  push:
+    paths: ["rust-core/**", "scripts/**", ".github/workflows/rust-android.yml"]
+  pull_request:
+    paths: ["rust-core/**"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test (host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust-core }
+      - run: cargo test --workspace --locked
+        working-directory: rust-core
+
+  android:
+    name: Build Android .so
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: rust-core }
+      - run: cargo install cargo-ndk --locked
+      - name: Build .so + Kotlin bindings
+        run: bash scripts/build-rust-android.sh --all-abis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs
+          path: app/src/main/jniLibs
+      - name: Build standalone arm64 daemon
+        run: cargo ndk -t arm64-v8a --platform 24 build --release -p meshfiles-server
+        working-directory: rust-core
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meshfiles-server-android-arm64
+          path: rust-core/target/aarch64-linux-android/release/meshfiles-server
+      - name: Warn if committed Kotlin bindings are stale
+        run: git diff --exit-code app/src/main/java/uniffi
