@@ -3,10 +3,12 @@ package com.example.data.rust
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchScope
+import com.example.data.contracts.MediaCategory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket

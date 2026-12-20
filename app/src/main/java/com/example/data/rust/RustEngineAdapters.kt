@@ -162,6 +162,7 @@ class RealStorageEngine(
                 item.copy(name = newName, path = dest)
             }
         }
+    }
 
     override suspend fun copyEntries(
         node: MeshNode,
@@ -195,7 +196,6 @@ class RealStorageEngine(
                 items.size
             }
         }
-    }
     }
 
     override suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit> =
