@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,17 +74,25 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
+import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.PreloadState
@@ -88,6 +101,8 @@ import com.example.ui.BrowseUiState
 import com.example.ui.theme.StatusCached
 import com.example.ui.theme.StatusPinned
 import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -103,6 +118,8 @@ fun BrowseScreen(
     onOpenSearchFolder: () -> Unit,
     onOpenFolder: (String, String) -> Unit,
     onOpenMedia: (FileItem) -> Unit,
+    resolveMediaUrl: (FileItem) -> String,
+    resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
     onSetSort: (SortField) -> Unit,
     onSetCommandBarOpen: (Boolean) -> Unit,
@@ -402,6 +419,12 @@ fun BrowseScreen(
                                 isLocal = isLocal,
                                 cacheTier = tier,
                                 selected = selected,
+                                thumbnailUrl = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveMediaUrl(item) else "",
+                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
@@ -423,6 +446,12 @@ fun BrowseScreen(
                                 cacheTier = tier,
                                 selected = selected,
                                 compact = compactDensity,
+                                thumbnailUrl = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveMediaUrl(item) else "",
+                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
@@ -591,6 +620,8 @@ private fun FileListRow(
     cacheTier: CacheTier,
     selected: Boolean,
     compact: Boolean,
+    thumbnailUrl: String,
+    thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -611,13 +642,21 @@ private fun FileListRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = if (selected) Icons.Rounded.CheckCircle else categoryIcon(item),
-                contentDescription = null,
-                tint = if (selected || item.isDirectory) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(if (compact) 24.dp else 28.dp),
-            )
+            Box(
+                modifier = Modifier.size(if (compact) 40.dp else 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                } else {
+                    FileThumbnail(item, thumbnailUrl, thumbnailHeaders, Modifier.fillMaxSize())
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.name,
@@ -665,6 +704,8 @@ private fun FileGridTile(
     isLocal: Boolean,
     cacheTier: CacheTier,
     selected: Boolean,
+    thumbnailUrl: String,
+    thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -681,14 +722,23 @@ private fun FileGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (selected) Icons.Rounded.CheckCircle else categoryIcon(item),
-                    contentDescription = null,
-                    tint = if (selected || item.isDirectory) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(36.dp),
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
+                } else {
+                    FileThumbnail(item, thumbnailUrl, thumbnailHeaders, Modifier.fillMaxSize())
+                }
                 if (!isLocal && cacheTier == CacheTier.PINNED) {
                     Icon(
                         Icons.Rounded.PushPin,
@@ -698,12 +748,89 @@ private fun FileGridTile(
                     )
                 }
             }
+
             Text(
                 item.name,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun FileThumbnail(
+    item: FileItem,
+    url: String,
+    headers: Map<String, String>,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val videoFrame = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
+        produceState<android.graphics.Bitmap?>(initialValue = null, item.key, url, headers) {
+            value = withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        retriever.setDataSource(url, headers)
+                    } else {
+                        val localPath = if (url.startsWith("file:")) Uri.parse(url).path ?: url else url
+                        retriever.setDataSource(localPath)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            320,
+                            320,
+                        )
+                    } else {
+                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    retriever.release()
+                }
+            }
+        }.value
+    } else null
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = categoryIcon(item),
+            contentDescription = null,
+            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(30.dp),
+        )
+        when {
+            item.category == MediaCategory.Images && !item.isDirectory && url.isNotBlank() -> {
+                val request = remember(item.key, item.modifiedEpochMs, url, headers) {
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .apply { headers.forEach { (key, value) -> addHeader(key, value) } }
+                        .memoryCacheKey("${item.key}:${item.modifiedEpochMs}")
+                        .diskCacheKey("${item.key}:${item.modifiedEpochMs}")
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            item.category == MediaCategory.Videos && videoFrame != null -> {
+                Image(
+                    bitmap = videoFrame.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
