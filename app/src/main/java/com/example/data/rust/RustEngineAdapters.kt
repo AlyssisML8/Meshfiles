@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 
 class RealNodeDiscoveryEngine(
@@ -160,6 +162,40 @@ class RealStorageEngine(
                 item.copy(name = newName, path = dest)
             }
         }
+
+    override suspend fun copyEntries(
+        node: MeshNode,
+        items: List<FileItem>,
+        destination: String,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (node.isLocal) {
+            localEngine.copy(items, destination)
+        } else {
+            runCatching {
+                items.forEach { item ->
+                    httpClient.copy(node, item.path, destination).getOrThrow()
+                }
+                items.size
+            }
+        }
+    }
+
+    override suspend fun moveEntries(
+        node: MeshNode,
+        items: List<FileItem>,
+        destination: String,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        if (node.isLocal) {
+            localEngine.move(items, destination)
+        } else {
+            runCatching {
+                items.forEach { item ->
+                    httpClient.move(node, item.path, destination).getOrThrow()
+                }
+                items.size
+            }
+        }
+    }
     }
 
     override suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit> =
@@ -231,22 +267,27 @@ class RealSearchEngine(
         val combined = mutableListOf<com.example.data.contracts.SearchHitItem>()
         var firstError: String? = null
 
-        for (node in targets) {
-            if (node.isLocal) {
-                val (hits, err) = localEngine.search(node.id, node.alias, request, activeFolder)
+        coroutineScope {
+            val searches = targets.map { node ->
+                async {
+                    if (node.isLocal) {
+                        val (hits, err) = localEngine.search(node.id, node.alias, request, activeFolder)
+                        hits to err
+                    } else {
+                        val remoteReq = request.copy(
+                            folderPrefix = if (request.scope == SearchScope.FOLDER) activeFolder else null,
+                        )
+                        val res = httpClient.search(node, remoteReq)
+                        res.hits.map { h ->
+                            h.copy(item = h.item.copy(cacheTier = diskCache.tierFor(h.item.key)))
+                        } to res.error
+                    }
+                }
+            }
+            searches.forEach { deferred ->
+                val (hits, err) = deferred.await()
                 if (err != null && firstError == null) firstError = err
                 combined.addAll(hits)
-            } else {
-                val remoteReq = request.copy(
-                    folderPrefix = if (request.scope == SearchScope.FOLDER) activeFolder else null,
-                )
-                val res = httpClient.search(node, remoteReq)
-                if (res.error != null && firstError == null) firstError = res.error
-                combined.addAll(
-                    res.hits.map { h ->
-                        h.copy(item = h.item.copy(cacheTier = diskCache.tierFor(h.item.key)))
-                    }
-                )
             }
         }
 

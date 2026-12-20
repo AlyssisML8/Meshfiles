@@ -202,6 +202,30 @@ class MeshHttpClient {
         }
     }
 
+    fun copy(node: MeshNode, sourcePath: String, destinationPath: String): Result<Unit> = runCatching {
+        val payload = JSONObject().put("from", sourcePath).put("to", destinationPath).toString()
+        val req = Request.Builder()
+            .url("${node.baseUrl}/copy")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Copy failed (${resp.code})")
+        }
+    }
+
+    fun move(node: MeshNode, sourcePath: String, destinationPath: String): Result<Unit> = runCatching {
+        val payload = JSONObject().put("from", sourcePath).put("to", destinationPath).toString()
+        val req = Request.Builder()
+            .url("${node.baseUrl}/move")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Move failed (${resp.code})")
+        }
+    }
+
     fun delete(node: MeshNode, path: String): Result<Unit> = runCatching {
         val encoded = URLEncoder.encode(path, "UTF-8")
         val req = Request.Builder()

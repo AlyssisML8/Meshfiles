@@ -549,6 +549,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn copies_and_moves_entries_into_destination_folders() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("shared");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(root.join("dest")).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(root.join("copy.txt"), b"copy data").unwrap();
+        fs::write(root.join("move.txt"), b"move data").unwrap();
+        let app = build_router(test_state(&root, &state_dir));
+
+        let copy = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/copy")
+                    .header("X-MeshFiles-Token", "secret-mesh-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"from":"main/copy.txt","to":"main/dest"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(copy.status(), StatusCode::OK);
+        assert_eq!(fs::read(root.join("dest/copy.txt")).unwrap(), b"copy data");
+
+        let conflict = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/copy")
+                    .header("X-MeshFiles-Token", "secret-mesh-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"from":"main/copy.txt","to":"main/dest"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(fs::read(root.join("copy.txt")).unwrap(), b"copy data");
+
+        let moved = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/move")
+                    .header("X-MeshFiles-Token", "secret-mesh-token")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"from":"main/move.txt","to":"main/dest"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved.status(), StatusCode::OK);
+        assert!(!root.join("move.txt").exists());
+        assert_eq!(fs::read(root.join("dest/move.txt")).unwrap(), b"move data");
+    }
+
+    #[tokio::test]
     async fn open_ended_and_suffix_ranges_stream_correct_bytes() {
         let dir = tempdir().unwrap();
         let root = dir.path().join("shared");

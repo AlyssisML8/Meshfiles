@@ -80,6 +80,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/index/rebuild", post(rebuild_handler))
         .route("/mkdir", post(mkdir_handler))
         .route("/rename", post(rename_handler))
+        .route("/copy", post(copy_handler))
+        .route("/move", post(move_handler))
         .route("/delete", delete(delete_handler))
         .route("/upload", put(upload_handler))
         .with_state(state)
@@ -443,6 +445,98 @@ async fn rename_handler(
     }
     state.indexer.rebuild_in_background();
     StatusCode::OK.into_response()
+}
+
+async fn copy_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RenameBody>,
+) -> Response {
+    transfer_handler(state, headers, body, false)
+}
+
+async fn move_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RenameBody>,
+) -> Response {
+    transfer_handler(state, headers, body, true)
+}
+
+fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_entry: bool) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, source, source_virtual) =
+        match resolve_confined_path(&state.config.shared_roots, &body.from, true) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    let (_, destination, _) =
+        match resolve_confined_path(&state.config.shared_roots, &body.to, true) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    if let Some(resp) = reject_root_mutation(&source_virtual) {
+        return resp;
+    }
+    if !destination.is_dir() {
+        return api_err(StatusCode::BAD_REQUEST, "invalid_destination", "destination is not a folder");
+    }
+    let Some(name) = source.file_name() else {
+        return api_err(StatusCode::BAD_REQUEST, "invalid_source", "source has no file name");
+    };
+    let target = destination.join(name);
+    if source == target || (source.is_dir() && target.starts_with(&source)) {
+        return api_err(StatusCode::BAD_REQUEST, "invalid_destination", "cannot transfer an item into itself");
+    }
+    if target.exists() {
+        return api_err(StatusCode::CONFLICT, "destination_exists", "an item with that name already exists");
+    }
+    let result = if move_entry {
+        fs::rename(&source, &target)
+    } else {
+        copy_entry(&source, &target)
+    };
+    match result {
+        Ok(()) => {
+            state.indexer.rebuild_in_background();
+            StatusCode::OK.into_response()
+        }
+        Err(e) => {
+            if !move_entry {
+                let _ = remove_entry(&target);
+            }
+            map_mesh_err(MeshError::Io(e))
+        }
+    }
+}
+
+fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "symbolic links cannot be copied"));
+    }
+    if metadata.is_file() {
+        fs::copy(source, target)?;
+    } else if metadata.is_dir() {
+        fs::create_dir(target)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            copy_entry(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "unsupported file type"));
+    }
+    Ok(())
+}
+
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 async fn delete_handler(

@@ -118,6 +118,44 @@ class LocalStorageEngine(
             toFileItem(nodeId, nodeAlias, dst, nextVirtual, safeName.startsWith('.'))
         }
 
+    fun copy(items: List<FileItem>, destinationVirtual: String): Result<Int> = runCatching {
+        val destination = resolveLocalFile(destinationVirtual)
+            ?: error("Invalid destination")
+        require(destination.isDirectory) { "Destination is not a folder" }
+        var copied = 0
+        items.forEach { item ->
+            val src = resolveLocalFile(item.path) ?: error("Invalid source path: ${item.path}")
+            val dst = File(destination, src.name)
+            if (src.isDirectory) {
+                require(!dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) { "Cannot copy folder into itself" }
+                src.copyRecursively(dst, overwrite = false)
+            } else {
+                src.copyTo(dst, overwrite = false)
+            }
+            copied++
+        }
+        copied
+    }
+
+    fun move(items: List<FileItem>, destinationVirtual: String): Result<Int> = runCatching {
+        val destination = resolveLocalFile(destinationVirtual)
+            ?: error("Invalid destination")
+        require(destination.isDirectory) { "Destination is not a folder" }
+        var moved = 0
+        items.forEach { item ->
+            val src = resolveLocalFile(item.path) ?: error("Invalid source path: ${item.path}")
+            val dst = File(destination, src.name)
+            require(
+                dst.canonicalPath != src.canonicalPath &&
+                    !(src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator))
+            ) { "Cannot move an item into itself" }
+            require(!dst.exists()) { "An item with that name already exists" }
+            if (!src.renameTo(dst)) error("Could not move ${item.name}")
+            moved++
+        }
+        moved
+    }
+
     fun delete(items: List<FileItem>): Result<Unit> = runCatching {
         items.forEach { item ->
             val file = resolveLocalFile(item.path) ?: return@forEach
@@ -125,7 +163,7 @@ class LocalStorageEngine(
         }
     }
 
-    fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 6000): Int {
+    fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 25000): Int {
         val list = mutableListOf<FileItem>()
         for (root in rootsProvider().filter { it.enabled }) {
             val base = runCatching { File(root.path).canonicalFile }.getOrNull() ?: continue

@@ -34,6 +34,8 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -174,9 +176,6 @@ fun BrowseScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            if (node != null) {
-                                NodeStatusPill(node = node)
-                            }
                         }
                     },
                     actions = {
@@ -207,7 +206,16 @@ fun BrowseScreen(
                             DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
                                 SortField.entries.forEach { field ->
                                     DropdownMenuItem(
-                                        text = { Text(field.label) },
+                                            text = {
+                                                Text(
+                                                    if (state.sortField == field) {
+                                                        "${field.label} ${if (state.sortAscending) "↑ Ascending" else "↓ Descending"}"
+                                                    } else field.label
+                                                )
+                                            },
+                                            leadingIcon = if (state.sortField == field) {
+                                                { Icon(Icons.Rounded.CheckCircle, contentDescription = null) }
+                                            } else null,
                                         onClick = {
                                             onSetSort(field)
                                             sortExpanded = false
@@ -247,6 +255,12 @@ fun BrowseScreen(
             // Breadcrumbs or Fuzzy Go-To Folder command bar
             if (state.commandBarOpen) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text(
+                        "Open location",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+                    )
                     OutlinedTextField(
                         value = commandText,
                         onValueChange = { commandText = it },
@@ -461,6 +475,8 @@ fun SelectionBottomActionBar(
     onSave: () -> Unit,
     onPreload: () -> Unit,
     onPin: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onRename: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onInfo: (FileItem) -> Unit,
@@ -482,7 +498,10 @@ fun SelectionBottomActionBar(
                 ActionBarButton(Icons.Rounded.Download, "Save", onSave)
                 ActionBarButton(Icons.Rounded.CloudDownload, "Preload", onPreload)
                 ActionBarButton(Icons.Rounded.PushPin, "Pin", onPin)
-            } else if (singleSelected != null) {
+            }
+            ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
+            ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
+            if (isLocal && singleSelected != null) {
                 ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
             }
             if (singleSelected != null) {

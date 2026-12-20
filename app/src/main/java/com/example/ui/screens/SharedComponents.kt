@@ -277,7 +277,8 @@ fun PeerEditorDialog(
                             authToken = token.trim(),
                             isLocal = false,
                             isRooted = isRooted,
-                            isOnline = testResult?.startsWith("Connected") == true,
+                            isOnline = testResult?.startsWith("Connected") == true ||
+                                (initial?.isOnline == true),
                         )
                     )
                     onDismiss()

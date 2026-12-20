@@ -87,6 +87,14 @@ class MeshLocalServer(
 
             val pathOnly = target.substringBefore('?')
             val queryParams = parseQuery(target.substringAfter('?', ""))
+            val bodyBytes = if (method == "POST" && (pathOnly == "/copy" || pathOnly == "/move")) {
+                headers["content-length"]?.toIntOrNull()
+                    ?.coerceIn(0, 1_048_576)
+                    ?.let { input.readNBytes(it) }
+                    ?: byteArrayOf()
+            } else {
+                byteArrayOf()
+            }
 
             if (method == "GET" && pathOnly == "/ping") {
                 sendText(output, 200, "OK", "text/plain", "ok")
@@ -168,6 +176,13 @@ class MeshLocalServer(
                             else -> SearchScope.ALL
                         },
                         folderPrefix = queryParams["path"],
+                        category = when (queryParams["type"]) {
+                            "images" -> MediaCategory.Images
+                            "videos" -> MediaCategory.Videos
+                            "docs" -> MediaCategory.Docs
+                            "other" -> MediaCategory.Other
+                            else -> null
+                        },
                         includeHidden = queryParams["hidden"] == "true",
                     )
                     val (hits, err) = localEngine.search("local", aliasProvider(), req, req.folderPrefix.orEmpty())
@@ -205,6 +220,31 @@ class MeshLocalServer(
                     val res = localEngine.createFolder("local", aliasProvider(), parent, name)
                     if (res.isSuccess) sendText(output, 201, "Created", "text/plain", "created")
                     else sendJson(output, 400, "Bad Request", JSONObject().put("error", res.exceptionOrNull()?.message).toString())
+                }
+                method == "POST" && (pathOnly == "/copy" || pathOnly == "/move") -> {
+                    val body = runCatching { JSONObject(String(bodyBytes)) }.getOrDefault(JSONObject())
+                    val from = body.optString("from")
+                    val to = body.optString("to")
+                    val src = localEngine.resolveLocalFile(from)
+                    val destination = localEngine.resolveLocalFile(to)
+                    if (src == null || !src.exists() || destination == null || !destination.isDirectory) {
+                        sendJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid source or destination").toString())
+                        return
+                    }
+                    val dst = File(destination, src.name)
+                    if (dst.exists()) {
+                        sendJson(output, 409, "Conflict", JSONObject().put("error", "Destination already exists").toString())
+                        return
+                    }
+                    if (src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) {
+                        sendJson(output, 400, "Bad Request", JSONObject().put("error", "Cannot transfer a folder into itself").toString())
+                        return
+                    }
+                    val ok = if (pathOnly == "/move") src.renameTo(dst)
+                    else if (src.isDirectory) src.copyRecursively(dst, overwrite = false)
+                    else src.copyTo(dst, overwrite = false).exists()
+                    if (ok) sendText(output, 200, "OK", "text/plain", "ok")
+                    else sendJson(output, 409, "Conflict", JSONObject().put("error", "Operation failed").toString())
                 }
                 method == "DELETE" && pathOnly == "/delete" -> {
                     val p = queryParams["path"].orEmpty()

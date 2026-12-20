@@ -112,6 +112,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
 
     private var searchJob: Job? = null
+    private val directoryCache = mutableMapOf<String, List<FileItem>>()
 
     init {
         viewModelScope.launch {
@@ -182,7 +183,17 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private suspend fun loadDirectory(nodeId: String, path: String) {
         val node = nodeById(nodeId) ?: return
         val clean = path.trim('/')
-        _browse.update { it.copy(activeNodeId = nodeId, currentPath = clean, isLoading = true, error = null) }
+        val cacheKey = "$nodeId::$clean"
+        val cached = directoryCache[cacheKey]
+        _browse.update {
+            it.copy(
+                activeNodeId = nodeId,
+                currentPath = clean,
+                entries = cached?.let { list -> applySort(list, it.sortField, it.sortAscending) } ?: it.entries,
+                isLoading = cached == null,
+                error = null,
+            )
+        }
         if (clean.isNotEmpty()) {
             container.prefs.addRecentPath("${node.prefix}:/$clean")
         }
@@ -194,6 +205,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
 
         res.onSuccess { list ->
+            directoryCache[cacheKey] = list
             _browse.update {
                 it.copy(
                     entries = applySort(list, it.sortField, it.sortAscending),
@@ -328,6 +340,35 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     reloadCurrentFolder()
                 }
                 .onFailure { showMessage(it.message ?: "Delete failed") }
+        }
+    }
+
+    fun copySelectedTo(destination: String) {
+        val items = selectedItems()
+        val node = activeNode() ?: return
+        if (items.isEmpty() || destination.isBlank()) return
+        viewModelScope.launch {
+            container.storageEngine.copyEntries(node, items, destination.trim('/'))
+                .onSuccess { count ->
+                    clearSelection()
+                    showMessage("Copied ${FormatUtils.plural(count, "item")}")
+                }
+                .onFailure { showMessage(it.message ?: "Copy failed") }
+        }
+    }
+
+    fun moveSelectedTo(destination: String) {
+        val items = selectedItems()
+        val node = activeNode() ?: return
+        if (items.isEmpty() || destination.isBlank()) return
+        viewModelScope.launch {
+            container.storageEngine.moveEntries(node, items, destination.trim('/'))
+                .onSuccess { count ->
+                    clearSelection()
+                    showMessage("Moved ${FormatUtils.plural(count, "item")}")
+                    reloadCurrentFolder()
+                }
+                .onFailure { showMessage(it.message ?: "Move failed") }
         }
     }
 
