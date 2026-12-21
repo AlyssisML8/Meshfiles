@@ -609,6 +609,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indexed_list_supports_conditional_304_responses() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("shared");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(root.join("photo.jpg"), b"not decoded during listing").unwrap();
+        let state = test_state(&root, &state_dir);
+        state.indexer.rebuild().await.unwrap();
+        let app = build_router(state);
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/list?path=main")
+                    .header("X-MeshFiles-Token", "secret-mesh-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first.headers().get("etag").unwrap().clone();
+
+        let second = app
+            .oneshot(
+                Request::builder()
+                    .uri("/list?path=main")
+                    .header("X-MeshFiles-Token", "secret-mesh-token")
+                    .header("If-None-Match", etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
     async fn open_ended_and_suffix_ranges_stream_correct_bytes() {
         let dir = tempdir().unwrap();
         let root = dir.path().join("shared");

@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
@@ -90,6 +92,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.BuildConfig
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
@@ -118,7 +121,7 @@ fun BrowseScreen(
     onOpenSearchFolder: () -> Unit,
     onOpenFolder: (String, String) -> Unit,
     onOpenMedia: (FileItem) -> Unit,
-    resolveMediaUrl: (FileItem) -> String,
+    resolveThumbnailUrl: (FileItem) -> String,
     resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
     onSetSort: (SortField) -> Unit,
@@ -384,6 +387,11 @@ fun BrowseScreen(
                     )
                 }
             }
+            if (state.isRefreshing) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -411,7 +419,18 @@ fun BrowseScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(state.entries, key = { it.key }) { item ->
+                        items(
+                            state.entries,
+                            key = { it.key },
+                            contentType = { item ->
+                                when {
+                                    item.isDirectory -> "folder"
+                                    item.category == MediaCategory.Images -> "image"
+                                    item.category == MediaCategory.Videos -> "video"
+                                    else -> "file"
+                                }
+                            },
+                        ) { item ->
                             val selected = state.selectedKeys.contains(item.key)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileGridTile(
@@ -421,7 +440,7 @@ fun BrowseScreen(
                                 selected = selected,
                                 thumbnailUrl = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
-                                ) resolveMediaUrl(item) else "",
+                                ) resolveThumbnailUrl(item) else "",
                                 thumbnailHeaders = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
                                 ) resolveAuthHeaders(item) else emptyMap(),
@@ -437,7 +456,18 @@ fun BrowseScreen(
                     else -> LazyColumn(
                         contentPadding = PaddingValues(bottom = 88.dp),
                     ) {
-                        items(state.entries, key = { it.key }) { item ->
+                        items(
+                            state.entries,
+                            key = { it.key },
+                            contentType = { item ->
+                                when {
+                                    item.isDirectory -> "folder"
+                                    item.category == MediaCategory.Images -> "image"
+                                    item.category == MediaCategory.Videos -> "video"
+                                    else -> "file"
+                                }
+                            },
+                        ) { item ->
                             val selected = state.selectedKeys.contains(item.key)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileListRow(
@@ -448,7 +478,7 @@ fun BrowseScreen(
                                 compact = compactDensity,
                                 thumbnailUrl = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
-                                ) resolveMediaUrl(item) else "",
+                                ) resolveThumbnailUrl(item) else "",
                                 thumbnailHeaders = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
                                 ) resolveAuthHeaders(item) else emptyMap(),
@@ -769,6 +799,7 @@ private fun FileThumbnail(
     val context = LocalContext.current
     val videoFrame = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
         produceState<android.graphics.Bitmap?>(initialValue = null, item.key, url, headers) {
+            val started = SystemClock.elapsedRealtime()
             value = withContext(Dispatchers.IO) {
                 val retriever = MediaMetadataRetriever()
                 try {
@@ -794,6 +825,9 @@ private fun FileThumbnail(
                     retriever.release()
                 }
             }
+            if (BuildConfig.DEBUG) {
+                Log.d("MeshFilesBrowse", "video thumbnail ${SystemClock.elapsedRealtime() - started} ms path=${item.path}")
+            }
         }.value
     } else null
 
@@ -808,12 +842,30 @@ private fun FileThumbnail(
         when {
             item.category == MediaCategory.Images && !item.isDirectory && url.isNotBlank() -> {
                 val request = remember(item.key, item.modifiedEpochMs, url, headers) {
+                    var startedAt = 0L
                     ImageRequest.Builder(context)
                         .data(url)
                         .apply { headers.forEach { (key, value) -> addHeader(key, value) } }
                         .memoryCacheKey("${item.key}:${item.modifiedEpochMs}")
                         .diskCacheKey("${item.key}:${item.modifiedEpochMs}")
+                        .size(320, 320)
                         .crossfade(false)
+                        .listener(
+                            onStart = { startedAt = SystemClock.elapsedRealtime() },
+                            onSuccess = { _, _ ->
+                                if (BuildConfig.DEBUG) {
+                                    Log.d(
+                                        "MeshFilesBrowse",
+                                        "thumbnail ${SystemClock.elapsedRealtime() - startedAt} ms path=${item.path}",
+                                    )
+                                }
+                            },
+                            onError = { _, _ ->
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("MeshFilesBrowse", "thumbnail failed path=${item.path}")
+                                }
+                            },
+                        )
                         .build()
                 }
                 AsyncImage(

@@ -20,6 +20,7 @@ interface StorageEngine {
     suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit>
     suspend fun saveToDownloads(node: MeshNode, items: List<FileItem>): Result<Int>
     fun resolveMediaUrl(node: MeshNode, item: FileItem): String
+    fun resolveThumbnailUrl(node: MeshNode, item: FileItem): String
     fun resolveAuthHeaders(node: MeshNode): Map<String, String>
 }
 

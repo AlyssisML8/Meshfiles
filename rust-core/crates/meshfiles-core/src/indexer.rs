@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,13 +43,72 @@ struct IndexSnapshotRef<'a> {
 struct Index {
     entries: Vec<FileEntry>,
     lower: Vec<String>,
+    children: HashMap<String, Vec<usize>>,
 }
 
 impl Index {
-    fn new(entries: Vec<FileEntry>) -> Self {
+    fn new(mut entries: Vec<FileEntry>) -> Self {
+        entries.sort_by(|a, b| {
+            let parent_a = a.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            let parent_b = b.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            parent_a.cmp(parent_b).then_with(|| match (a.kind, b.kind) {
+                (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+                (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            })
+        });
         let lower = entries.iter().map(|e| e.name.to_lowercase()).collect();
-        Self { entries, lower }
+        let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+        for (entry_id, entry) in entries.iter().enumerate() {
+            let parent = entry.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+            children.entry(parent.to_owned()).or_default().push(entry_id);
+            if entry.kind == FileKind::Directory {
+                children.entry(entry.path.clone()).or_default();
+            }
+        }
+        Self { entries, lower, children }
     }
+
+    fn list(&self, path: &str, include_hidden: bool) -> Option<(Vec<FileEntry>, String)> {
+        let child_ids = self.children.get(path)?;
+        let entries = child_ids
+            .iter()
+            .map(|&id| &self.entries[id])
+            .filter(|entry| include_hidden || !entry.hidden)
+            .cloned()
+            .map(|mut entry| {
+                if entry.kind == FileKind::Directory {
+                    entry.child_count = Some(self.child_count(&entry.path));
+                }
+                entry
+            })
+            .collect::<Vec<_>>();
+        let etag = directory_etag(&entries);
+        Some((entries, etag))
+    }
+
+    fn child_count(&self, path: &str) -> u64 {
+        self.children.get(path).map_or(0, |children| children.len() as u64)
+    }
+}
+
+fn directory_etag(entries: &[FileEntry]) -> String {
+    // Metadata-only FNV fingerprint: avoids filesystem stats and cryptographic hashing.
+    let mut hash = 0xcbf29ce484222325u64;
+    for entry in entries {
+        for byte in entry.name.as_bytes()
+            .iter()
+            .copied()
+            .chain(entry.size_bytes.to_le_bytes())
+            .chain(entry.modified_epoch_ms.to_le_bytes())
+            .chain(entry.child_count.unwrap_or(0).to_le_bytes())
+            .chain([entry.kind as u8])
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("\"{hash:016x}\"")
 }
 
 /// Read-optimized Everything-style in-memory index.
@@ -80,6 +140,39 @@ impl FileIndexer {
 
     pub async fn count(&self) -> usize {
         self.index.read().await.entries.len()
+    }
+
+    /// Returns one directory's indexed children and a metadata-only ETag.
+    pub async fn list_directory(
+        &self,
+        path: &str,
+        include_hidden: bool,
+    ) -> Option<(Vec<FileEntry>, String)> {
+        let index = self.index.read().await.clone();
+        index.list(path.trim_matches('/'), include_hidden)
+    }
+
+    pub async fn root_entries(&self, include_hidden: bool) -> (Vec<FileEntry>, String) {
+        let index = self.index.read().await.clone();
+        let mut entries = self
+            .roots
+            .iter()
+            .filter(|root| include_hidden || !root.id.starts_with('.'))
+            .map(|root| FileEntry {
+                name: root.label.clone(),
+                path: root.id.clone(),
+                kind: FileKind::Directory,
+                size_bytes: 0,
+                modified_epoch_ms: 0,
+                mime_type: "inode/directory".into(),
+                category: MediaCategory::Other,
+                hidden: false,
+                child_count: Some(index.child_count(&root.id)),
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let etag = directory_etag(&entries);
+        (entries, etag)
     }
 
     /// Loads a persisted zstd-compressed index snapshot if available.
@@ -502,6 +595,153 @@ fn now_epoch_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, name: &str, kind: FileKind, hidden: bool, modified: i64) -> FileEntry {
+        FileEntry {
+            name: name.into(),
+            path: path.into(),
+            kind,
+            size_bytes: 12,
+            modified_epoch_ms: modified,
+            mime_type: "application/octet-stream".into(),
+            category: MediaCategory::Other,
+            hidden,
+            child_count: None,
+        }
+    }
+
+    #[test]
+    fn directory_lookup_visits_only_immediate_child_ids() {
+        let mut entries = (0..10_000)
+            .map(|i| {
+                let path = format!("main/unrelated-{i}/file-{i}");
+                let name = format!("file-{i}");
+                entry(&path, &name, FileKind::File, false, 0)
+            })
+            .collect::<Vec<_>>();
+        entries.push(entry("main/photos", "photos", FileKind::Directory, false, 0));
+        entries.push(entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1));
+        entries.push(entry("main/photos/b.jpg", "b.jpg", FileKind::File, false, 2));
+        let index = Index::new(entries);
+
+        assert_eq!(index.children["main/photos"].len(), 2);
+        let (photos, _) = index.list("main/photos", false).unwrap();
+        assert_eq!(photos.len(), 2);
+        assert!(photos.iter().all(|item| item.path.starts_with("main/photos/")));
+    }
+
+    #[test]
+    fn listing_and_search_apply_the_same_hidden_filter() {
+        let index = Index::new(vec![
+            entry("main/visible.txt", "visible.txt", FileKind::File, false, 0),
+            entry("main/.hidden.txt", ".hidden.txt", FileKind::File, true, 0),
+            entry("main/.private/secret.txt", "secret.txt", FileKind::File, true, 0),
+        ]);
+        let (listed, _) = index.list("main", false).unwrap();
+        let query = SearchQuery {
+            q: String::new(),
+            mode: SearchMode::Literal,
+            case_sensitive: false,
+            scope: SearchScope::All,
+            path_prefix: None,
+            category: None,
+            include_hidden: false,
+            limit: 100,
+        };
+        let (_, _, searched) = search_index(&index, &query).unwrap();
+        assert_eq!(listed.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["main/visible.txt"]);
+        assert!(searched.iter().all(|hit| !hit.entry.hidden));
+    }
+
+    #[test]
+    fn directory_etag_is_stable_and_tracks_metadata_changes() {
+        let entries = vec![entry("main/a", "a", FileKind::File, false, 1)];
+        let same = entries.clone();
+        let changed = vec![entry("main/a", "a", FileKind::File, false, 2)];
+        assert_eq!(directory_etag(&entries), directory_etag(&same));
+        assert_ne!(directory_etag(&entries), directory_etag(&changed));
+    }
+
+    #[test]
+    fn directory_diff_reports_only_insert_remove_and_metadata_changes() {
+        let previous = vec![
+            entry("main/a.txt", "a.txt", FileKind::File, false, 1),
+            entry("main/b.txt", "b.txt", FileKind::File, false, 1),
+        ];
+        let updated = vec![
+            entry("main/a.txt", "a.txt", FileKind::File, false, 2),
+            entry("main/c.txt", "c.txt", FileKind::File, false, 1),
+        ];
+        let diff = directory_diff(&previous, &updated);
+        assert_eq!(diff.added, vec!["main/c.txt"]);
+        assert_eq!(diff.removed, vec!["main/b.txt"]);
+        assert_eq!(diff.changed, vec!["main/a.txt"]);
+        assert_eq!(diff.added.len() + diff.removed.len() + diff.changed.len(), 3);
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+struct DirectoryDiff {
+    added: Vec<String>,
+    removed: Vec<String>,
+    changed: Vec<String>,
+}
+
+#[cfg(test)]
+fn directory_diff(previous: &[FileEntry], updated: &[FileEntry]) -> DirectoryDiff {
+    use std::collections::HashMap;
+    let previous_by_path = previous
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<HashMap<_, _>>();
+    let updated_by_path = updated
+        .iter()
+        .map(|entry| (entry.path.as_str(), entry))
+        .collect::<HashMap<_, _>>();
+    DirectoryDiff {
+        added: {
+            let mut values = updated_by_path
+            .keys()
+            .filter(|path| !previous_by_path.contains_key(*path))
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+            values.sort();
+            values
+        },
+        removed: {
+            let mut values = previous_by_path
+            .keys()
+            .filter(|path| !updated_by_path.contains_key(*path))
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>();
+            values.sort();
+            values
+        },
+        changed: {
+            let mut values = updated
+            .iter()
+            .filter_map(|entry| {
+                previous_by_path
+                    .get(entry.path.as_str())
+                    .filter(|previous_entry| {
+                        previous_entry.size_bytes != entry.size_bytes
+                            || previous_entry.modified_epoch_ms != entry.modified_epoch_ms
+                            || previous_entry.kind != entry.kind
+                            || previous_entry.name != entry.name
+                    })
+                    .map(|_| entry.path.clone())
+            })
+            .collect::<Vec<_>>();
+            values.sort();
+            values
+        },
+    }
 }
 
 #[cfg(test)]

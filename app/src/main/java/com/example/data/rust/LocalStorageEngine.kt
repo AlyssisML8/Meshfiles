@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Environment
 import android.os.StatFs
 import android.webkit.MimeTypeMap
+import android.util.Log
+import com.example.BuildConfig
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
@@ -54,8 +56,9 @@ class LocalStorageEngine(
         return target
     }
 
-    fun list(nodeId: String, nodeAlias: String, virtualPath: String, includeHidden: Boolean): Result<List<FileItem>> =
-        runCatching {
+    fun list(nodeId: String, nodeAlias: String, virtualPath: String, includeHidden: Boolean): Result<List<FileItem>> {
+        val started = System.nanoTime()
+        val result = runCatching {
             val clean = virtualPath.trim().trim('/')
             if (clean.isEmpty()) {
                 return@runCatching rootsProvider().filter { it.enabled }.map { r ->
@@ -90,6 +93,11 @@ class LocalStorageEngine(
                 toFileItem(nodeId, nodeAlias, file, "$clean/${file.name}", hidden)
             }.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
         }
+        if (BuildConfig.DEBUG) {
+            Log.d("MeshFilesBrowse", "local list ${(System.nanoTime() - started) / 1_000_000} ms path=$virtualPath")
+        }
+        return result
+    }
 
     fun createFolder(nodeId: String, nodeAlias: String, parentPath: String, folderName: String): Result<FileItem> =
         runCatching {

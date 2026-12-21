@@ -31,6 +31,7 @@ tempfile.workspace = true
 http.workspace = true
 futures-util.workspace = true
 rayon.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tower = "0.5"

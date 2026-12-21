@@ -37,6 +37,7 @@ tempfile = "3.17"
 http = "1.2"
 futures-util = "0.3"
 rayon = "1.10"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [profile.release]
 opt-level = 3

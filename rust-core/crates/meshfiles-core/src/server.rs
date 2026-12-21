@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::SeekFrom;
+use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Instant, UNIX_EPOCH};
@@ -14,11 +15,10 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::io::ReaderStream;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::error::MeshError;
 use crate::indexer::FileIndexer;
-use crate::security::{resolve_confined_path, verify_token};
+use crate::security::{resolve_confined_path, sanitize_virtual_path, verify_token};
 use crate::types::{
     FileEntry, FileKind, HealthResponse, ListResponse, MediaCategory, SearchMode, SearchQuery,
     SearchScope, ServerConfig,
@@ -75,6 +75,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/list", get(list_handler))
         .route("/stat", get(stat_handler))
         .route("/file", get(file_handler))
+        .route("/thumb", get(thumb_handler))
         .route("/search", get(search_handler))
         .route("/index/snapshot", get(snapshot_handler))
         .route("/index/rebuild", post(rebuild_handler))
@@ -155,34 +156,23 @@ async fn list_handler(
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
 ) -> Response {
+    let started = Instant::now();
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
     let include_hidden = q.hidden.unwrap_or(false);
-    let raw_path = q.path.unwrap_or_default();
+    let raw_path = match sanitize_virtual_path(q.path.as_deref().unwrap_or_default()) {
+        Ok(path) => path,
+        Err(e) => return map_mesh_err(e),
+    };
 
-    // Empty path returns configured shared roots.
-    if raw_path.trim().trim_matches('/').is_empty() {
-        let entries: Vec<FileEntry> = state
-            .config
-            .shared_roots
-            .iter()
-            .map(|r| FileEntry {
-                name: r.label.clone(),
-                path: r.id.clone(),
-                kind: FileKind::Directory,
-                size_bytes: 0,
-                modified_epoch_ms: 0,
-                mime_type: "inode/directory".into(),
-                category: MediaCategory::Other,
-                hidden: false,
-                child_count: fs::read_dir(&r.path).ok().map(|it| it.count() as u64),
-            })
-            .collect();
-        let etag = compute_etag(&entries);
+    if raw_path.is_empty() {
+        let (entries, etag) = state.indexer.root_entries(include_hidden).await;
         if is_not_modified(q.etag.as_deref(), &headers, &etag) {
+            tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
             return StatusCode::NOT_MODIFIED.into_response();
         }
+        tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "updated", entry_count = entries.len(), path = %raw_path, "directory listing");
         return (
             [(header::ETAG, etag.clone())],
             Json(ListResponse {
@@ -195,54 +185,26 @@ async fn list_handler(
             .into_response();
     }
 
-    let (_, fs_path, virtual_path) =
-        match resolve_confined_path(&state.config.shared_roots, &raw_path, true) {
-            Ok(v) => v,
-            Err(e) => return map_mesh_err(e),
-        };
-    if !fs_path.is_dir() {
-        return api_err(StatusCode::BAD_REQUEST, "not_directory", "path is not a directory");
+    let root_id = raw_path.split('/').next().unwrap_or(&raw_path);
+    if !state.config.shared_roots.iter().any(|root| root.id == root_id) {
+            return api_err(StatusCode::NOT_FOUND, "not_found", "unknown shared root");
     }
-
-    let Ok(rd) = fs::read_dir(&fs_path) else {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "read_error", "cannot read directory");
+    if !include_hidden && raw_path.split('/').any(|segment| segment.starts_with('.')) {
+            return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found");
+    }
+    let Some((entries, etag)) = state.indexer.list_directory(&raw_path, include_hidden).await else {
+            return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found in current index");
     };
-
-    let mut entries = Vec::new();
-    for item in rd.flatten() {
-        let path = item.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = item.file_name().to_string_lossy().to_string();
-        let hidden = name.starts_with('.');
-        if hidden && !include_hidden {
-            continue;
-        }
-        let child_virtual = format!("{virtual_path}/{name}");
-        entries.push(build_entry(&path, &meta, name, child_virtual, hidden));
-    }
-
-    entries.sort_by(|a, b| {
-        match (a.kind, b.kind) {
-            (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
-            (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        }
-    });
-
-    let etag = compute_etag(&entries);
     if is_not_modified(q.etag.as_deref(), &headers, &etag) {
+        tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
         return StatusCode::NOT_MODIFIED.into_response();
     }
+    tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "updated", entry_count = entries.len(), path = %raw_path, "directory listing");
 
     (
         [(header::ETAG, etag.clone())],
         Json(ListResponse {
-            path: virtual_path,
+            path: raw_path,
             etag,
             total_items: entries.len() as u64,
             entries,
@@ -345,6 +307,101 @@ async fn file_handler(
         );
     }
     resp
+}
+
+async fn thumb_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let (_, fs_path, _) =
+        match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    let Ok(meta) = fs::metadata(&fs_path) else {
+        return api_err(StatusCode::NOT_FOUND, "not_found", "file not found");
+    };
+    if !meta.is_file() {
+        return api_err(StatusCode::BAD_REQUEST, "not_file", "path is not a file");
+    }
+
+    let mut key_hash = 0xcbf29ce484222325u64;
+    for byte in q.path.as_bytes()
+        .iter()
+        .copied()
+        .chain(meta.len().to_le_bytes())
+        .chain(meta.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map_or(0u64, |d| d.as_millis() as u64).to_le_bytes())
+    {
+        key_hash ^= u64::from(byte);
+        key_hash = key_hash.wrapping_mul(0x100000001b3);
+    }
+    let cache_dir = Path::new(&state.config.state_dir).join("thumbnails");
+    let cache_path = cache_dir.join(format!("{key_hash:016x}.webp"));
+    let bytes = if let Ok(bytes) = fs::read(&cache_path) {
+        bytes
+    } else {
+        let source = fs_path.clone();
+        let generated = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+            let image = image::ImageReader::open(source)?
+                .with_guessed_format()?
+                .decode()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let thumbnail = image.thumbnail(320, 320);
+            let mut encoded = Vec::new();
+            thumbnail
+                .write_to(&mut Cursor::new(&mut encoded), image::ImageFormat::WebP)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            Ok(encoded)
+        })
+        .await;
+        let Ok(Ok(bytes)) = generated else {
+            return api_err(StatusCode::UNPROCESSABLE_ENTITY, "thumbnail_error", "thumbnail could not be generated");
+        };
+        let _ = fs::create_dir_all(&cache_dir);
+        let tmp = cache_path.with_extension("tmp");
+        let _ = fs::write(&tmp, &bytes).and_then(|_| fs::rename(&tmp, &cache_path));
+        trim_thumbnail_cache(&cache_dir, 48 * 1024 * 1024);
+        bytes
+    };
+    let mut resp = Response::new(Body::from(bytes));
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("image/webp"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+    resp
+}
+
+fn trim_thumbnail_cache(cache_dir: &Path, limit_bytes: u64) {
+    let Ok(entries) = fs::read_dir(cache_dir) else { return };
+    let mut files = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            let modified = meta.modified().ok()?;
+            Some((entry.path(), meta.len(), modified))
+        })
+        .collect::<Vec<_>>();
+    let mut total = files.iter().map(|(_, len, _)| *len).sum::<u64>();
+    if total <= limit_bytes {
+        return;
+    }
+    files.sort_by_key(|(_, _, modified)| *modified);
+    for (path, len, _) in files {
+        if total <= limit_bytes {
+            break;
+        }
+        if fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
 }
 
 async fn search_handler(
@@ -709,16 +766,6 @@ fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtual_path: Str
         hidden,
         child_count,
     }
-}
-
-fn compute_etag(entries: &[FileEntry]) -> String {
-    let mut hasher = Sha256::new();
-    for e in entries {
-        hasher.update(e.path.as_bytes());
-        hasher.update(e.size_bytes.to_le_bytes());
-        hasher.update(e.modified_epoch_ms.to_le_bytes());
-    }
-    format!("\"{}\"", &hex::encode(hasher.finalize())[..16])
 }
 
 fn is_not_modified(query_etag: Option<&str>, headers: &HeaderMap, current: &str) -> bool {

@@ -235,6 +235,14 @@ class RealStorageEngine(
         return httpClient.mediaUrl(node, item.path)
     }
 
+    override fun resolveThumbnailUrl(node: MeshNode, item: FileItem): String {
+        if (node.isLocal) {
+            val f = item.absoluteLocalPath?.let { File(it) } ?: localEngine.resolveLocalFile(item.path)
+            return f?.toURI()?.toString().orEmpty()
+        }
+        return httpClient.thumbnailUrl(node, item.path)
+    }
+
     override fun resolveAuthHeaders(node: MeshNode): Map<String, String> =
         if (node.isLocal || node.authToken.isBlank()) emptyMap()
         else mapOf("X-MeshFiles-Token" to node.authToken)

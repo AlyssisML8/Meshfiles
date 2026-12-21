@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.util.Log
+import com.example.BuildConfig
+import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -42,11 +45,13 @@ import java.io.File
 
 enum class AppTab { HOME, BROWSE, OFFLINE }
 
+@Immutable
 data class BrowseUiState(
     val activeNodeId: String = "local",
     val currentPath: String = "",
     val entries: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val error: String? = null,
     val gridView: Boolean = false,
     val sortField: SortField = SortField.NAME,
@@ -112,7 +117,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
 
     private var searchJob: Job? = null
-    private val directoryCache = mutableMapOf<String, List<FileItem>>()
+    private val directoryCache = object : LinkedHashMap<String, List<FileItem>>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<FileItem>>?): Boolean =
+            size > 48
+    }
+    private var directoryRequestId = 0L
 
     init {
         viewModelScope.launch {
@@ -184,40 +193,72 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val node = nodeById(nodeId) ?: return
         val clean = path.trim('/')
         val cacheKey = "$nodeId::$clean"
-        val cached = directoryCache[cacheKey]
+        val requestId = ++directoryRequestId
+        val cached = synchronized(directoryCache) { directoryCache[cacheKey] }
+        val paintStarted = System.nanoTime()
         _browse.update {
             it.copy(
                 activeNodeId = nodeId,
                 currentPath = clean,
                 entries = cached?.let { list -> applySort(list, it.sortField, it.sortAscending) } ?: it.entries,
                 isLoading = cached == null,
+                isRefreshing = cached != null && !node.isLocal && !node.id.startsWith("demo_"),
                 error = null,
             )
+        }
+        if (cached != null && BuildConfig.DEBUG) {
+            Log.d("MeshFilesBrowse", "cached paint ready ${(System.nanoTime() - paintStarted) / 1_000_000} ms path=$clean")
         }
         if (clean.isNotEmpty()) {
             container.prefs.addRecentPath("${node.prefix}:/$clean")
         }
 
+        val refreshStarted = System.nanoTime()
         val res = if (node.id.startsWith("demo_")) {
             Result.success(DemoMeshFixtures.demoEntries(node, clean, settings.value.showHiddenFiles))
         } else {
             container.storageEngine.listDirectory(node, clean, settings.value.showHiddenFiles)
         }
 
+        if (requestId != directoryRequestId) return
         res.onSuccess { list ->
-            directoryCache[cacheKey] = list
-            _browse.update {
-                it.copy(
-                    entries = applySort(list, it.sortField, it.sortAscending),
+            if (!node.isLocal && !node.id.startsWith("demo_") && BuildConfig.DEBUG) {
+                val outcome = if (cached != null && cached == list) "unchanged" else "updated"
+                Log.d(
+                    "MeshFilesBrowse",
+                    "remote revalidation ${(System.nanoTime() - refreshStarted) / 1_000_000} ms outcome=$outcome path=$clean",
+                )
+            }
+            val merged = mergeDirectoryEntries(cached, list)
+            synchronized(directoryCache) { directoryCache[cacheKey] = merged }
+            _browse.update { state ->
+                if (requestId != directoryRequestId) return@update state
+                state.copy(
+                    entries = if (cached != null && cached == merged) state.entries
+                    else applySort(merged, state.sortField, state.sortAscending),
                     isLoading = false,
+                    isRefreshing = false,
+                    error = null,
                     recentPaths = container.prefs.loadRecentPaths(),
                 )
             }
         }.onFailure { err ->
-            _browse.update {
-                it.copy(entries = emptyList(), isLoading = false, error = err.message ?: "Unable to load folder")
+            _browse.update { state ->
+                if (requestId != directoryRequestId) return@update state
+                state.copy(
+                    isLoading = false,
+                    isRefreshing = false,
+                    error = err.message ?: "Unable to refresh folder",
+                )
             }
         }
+    }
+
+    private fun mergeDirectoryEntries(previous: List<FileItem>?, updated: List<FileItem>): List<FileItem> {
+        if (previous == null || previous.isEmpty()) return updated
+        val oldByKey = previous.associateBy { it.key }
+        val merged = updated.map { item -> oldByKey[item.key]?.takeIf { it == item } ?: item }
+        return if (previous == merged) previous else merged
     }
 
     fun navigateUp(): Boolean {
@@ -578,6 +619,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun resolveMediaUrl(item: FileItem): String {
         val node = nodeById(item.nodeId) ?: return ""
         return container.storageEngine.resolveMediaUrl(node, item)
+    }
+
+    fun resolveThumbnailUrl(item: FileItem): String {
+        val node = nodeById(item.nodeId) ?: return ""
+        return container.storageEngine.resolveThumbnailUrl(node, item)
     }
 
     fun resolveAuthHeaders(item: FileItem): Map<String, String> {

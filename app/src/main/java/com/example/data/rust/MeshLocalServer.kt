@@ -1,5 +1,7 @@
 package com.example.data.rust
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchScope
@@ -128,6 +130,11 @@ class MeshLocalServer(
                     val hidden = queryParams["hidden"] == "true"
                     val res = localEngine.list("local", aliasProvider(), p, hidden)
                     res.onSuccess { list ->
+                        val etag = directoryEtag(list)
+                        if (etag == queryParams["etag"] || etag == headers["if-none-match"]) {
+                            sendText(output, 304, "Not Modified", "application/json", "", mapOf("ETag" to etag))
+                            return@onSuccess
+                        }
                         val arr = JSONArray()
                         list.forEach { item ->
                             arr.put(
@@ -145,10 +152,17 @@ class MeshLocalServer(
                         }
                         val body = JSONObject()
                             .put("path", p)
-                            .put("etag", "\"${list.size}\"")
+                            .put("etag", etag)
                             .put("total_items", list.size)
                             .put("entries", arr)
-                        sendJson(output, 200, "OK", body.toString())
+                        sendText(
+                            output,
+                            200,
+                            "OK",
+                            "application/json",
+                            body.toString(),
+                            mapOf("ETag" to etag),
+                        )
                     }.onFailure { err ->
                         sendJson(output, 404, "Not Found", JSONObject().put("error", err.message).toString())
                     }
@@ -161,6 +175,42 @@ class MeshLocalServer(
                         return
                     }
                     serveFileWithRange(output, file, headers["range"])
+                }
+                method == "GET" && pathOnly == "/thumb" -> {
+                    val p = queryParams["path"].orEmpty()
+                    val file = localEngine.resolveLocalFile(p)
+                    if (file == null || !file.exists() || !file.isFile) {
+                        sendJson(output, 404, "Not Found", JSONObject().put("error", "not found").toString())
+                        return
+                    }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) sample *= 2
+                    val decoded = BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )
+                    if (decoded == null) {
+                        sendJson(output, 422, "Unprocessable Entity", JSONObject().put("error", "thumbnail could not be generated").toString())
+                        return
+                    }
+                    val scale = minOf(320f / decoded.width, 320f / decoded.height, 1f)
+                    val thumb = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            decoded,
+                            (decoded.width * scale).toInt().coerceAtLeast(1),
+                            (decoded.height * scale).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else decoded
+                    val bytes = java.io.ByteArrayOutputStream().use {
+                        thumb.compress(Bitmap.CompressFormat.WEBP_LOSSY, 78, it)
+                        it.toByteArray()
+                    }
+                    if (thumb !== decoded) thumb.recycle()
+                    decoded.recycle()
+                    sendBinary(output, 200, "OK", "image/webp", bytes)
                 }
                 method == "GET" && pathOnly == "/search" -> {
                     val t0 = System.currentTimeMillis()
@@ -340,9 +390,29 @@ class MeshLocalServer(
         }.toMap()
     }
 
-    private fun sendText(output: BufferedOutputStream, code: Int, reason: String, mime: String, body: String) {
+    private fun directoryEtag(entries: List<com.example.data.contracts.FileItem>): String {
+        var hash = -3750763034362895579L
+        entries.forEach { item ->
+            val metadata =
+                "${item.name}\u0000${item.sizeBytes}\u0000${item.modifiedEpochMs}\u0000${item.childCount}\u0000${item.isDirectory}"
+            metadata.forEach { char ->
+                hash = (hash xor char.code.toLong()) * 1099511628211L
+            }
+        }
+        return "\"${hash.toULong().toString(16)}\""
+    }
+
+    private fun sendText(
+        output: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        mime: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+    ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val hdr = "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val extra = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
+        val hdr = "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\n$extra Connection: close\r\n\r\n"
         output.write(hdr.toByteArray())
         output.write(bytes)
         output.flush()
@@ -350,4 +420,18 @@ class MeshLocalServer(
 
     private fun sendJson(output: BufferedOutputStream, code: Int, reason: String, json: String) =
         sendText(output, code, reason, "application/json", json)
+
+    private fun sendBinary(
+        output: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        mime: String,
+        bytes: ByteArray,
+    ) {
+        val hdr =
+            "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nCache-Control: private, max-age=86400\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        output.write(hdr.toByteArray())
+        output.write(bytes)
+        output.flush()
+    }
 }

@@ -196,7 +196,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                                 vm.shareItemExternally(context, item)
                             }
                         },
-                        resolveMediaUrl = vm::resolveMediaUrl,
+                        resolveThumbnailUrl = vm::resolveThumbnailUrl,
                         resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
                         onSetSort = vm::setSort,
