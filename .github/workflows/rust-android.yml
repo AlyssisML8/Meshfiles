@@ -44,5 +44,9 @@ jobs:
         with:
           name: meshfiles-server-android-arm64
           path: rust-core/target/aarch64-linux-android/release/meshfiles-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uniffi-kotlin-bindings
+          path: app/src/main/java/uniffi
       - name: Warn if committed Kotlin bindings are stale
         run: git diff --exit-code app/src/main/java/uniffi
