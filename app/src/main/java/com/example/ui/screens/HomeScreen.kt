@@ -1,9 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -65,10 +65,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.data.contracts.AppSettings
 import com.example.data.contracts.CacheSummary
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedShortcut
+import com.example.data.rust.StorageAccess
 import com.example.ui.util.FormatUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +97,11 @@ fun HomeScreen(
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var permissionRevision by remember { mutableIntStateOf(0) }
+    val readPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        permissionRevision++
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) permissionRevision++
@@ -107,11 +115,7 @@ fun HomeScreen(
     var showManualEntry by remember { mutableStateOf(false) }
     var showCameraScanner by remember { mutableStateOf(false) }
 
-    val hasAllFiles = remember(permissionRevision) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else true
-    }
+    val hasStorageAccess = remember(permissionRevision) { StorageAccess.isGranted(context) }
 
     val onlineCount = nodes.count { it.isOnline }
 
@@ -184,7 +188,7 @@ fun HomeScreen(
                 }
             }
 
-            if (!hasAllFiles && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!hasStorageAccess) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -204,7 +208,11 @@ fun HomeScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "All-files access needed",
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        "All-files access needed"
+                                    } else {
+                                        "Storage access needed"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
@@ -216,11 +224,15 @@ fun HomeScreen(
                             }
                             Button(
                                 onClick = {
-                                    val intent = Intent(
-                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                        Uri.parse("package:${context.packageName}"),
-                                    )
-                                    runCatching { context.startActivity(intent) }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                        val intent = Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${context.packageName}"),
+                                        )
+                                        runCatching { context.startActivity(intent) }
+                                    } else {
+                                        readPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                    }
                                 },
                                 modifier = Modifier.testTag("grant_storage_button"),
                             ) {

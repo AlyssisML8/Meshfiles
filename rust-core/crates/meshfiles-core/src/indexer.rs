@@ -44,6 +44,7 @@ struct Index {
     entries: Vec<FileEntry>,
     lower: Vec<String>,
     children: HashMap<String, Vec<usize>>,
+    child_counts: HashMap<String, (u64, u64)>,
     /// Precomputed `(etag with hidden entries, etag without)` per directory, so a
     /// conditional `/list` can answer `304` without cloning or hashing anything.
     etags: HashMap<String, (u64, u64)>,
@@ -69,18 +70,31 @@ impl Index {
                 children.entry(entry.path.clone()).or_default();
             }
         }
+        let child_counts: HashMap<String, (u64, u64)> = children
+            .iter()
+            .map(|(dir, ids)| {
+                let visible = ids.iter().filter(|&&id| !entries[id].hidden).count() as u64;
+                (dir.clone(), (visible, ids.len() as u64))
+            })
+            .collect();
         let etags = children
             .iter()
             .map(|(dir, ids)| {
-                let count_of = |e: &FileEntry| {
-                    if e.kind == FileKind::Directory { children.get(&e.path).map_or(0, |c| c.len() as u64) } else { 0 }
+                let count_of = |e: &FileEntry, include_hidden: bool| {
+                    if e.kind == FileKind::Directory {
+                        child_counts.get(&e.path).map_or(0, |counts| {
+                            if include_hidden { counts.1 } else { counts.0 }
+                        })
+                    } else {
+                        0
+                    }
                 };
-                let all = etag_of(ids.iter().map(|&i| &entries[i]).map(|e| (e, count_of(e))));
-                let visible = etag_of(ids.iter().map(|&i| &entries[i]).filter(|e| !e.hidden).map(|e| (e, count_of(e))));
+                let all = etag_of(ids.iter().map(|&i| &entries[i]).map(|e| (e, count_of(e, true))));
+                let visible = etag_of(ids.iter().map(|&i| &entries[i]).filter(|e| !e.hidden).map(|e| (e, count_of(e, false))));
                 (dir.clone(), (all, visible))
             })
             .collect();
-        Self { entries, lower, children, etags }
+        Self { entries, lower, children, child_counts, etags }
     }
 
     /// O(1) ETag for a directory listing; identical to the ETag `list` would return.
@@ -98,7 +112,7 @@ impl Index {
             .cloned()
             .map(|mut entry| {
                 if entry.kind == FileKind::Directory {
-                    entry.child_count = Some(self.child_count(&entry.path));
+                    entry.child_count = Some(self.child_count(&entry.path, include_hidden));
                 }
                 entry
             })
@@ -107,8 +121,10 @@ impl Index {
         Some((entries, etag))
     }
 
-    fn child_count(&self, path: &str) -> u64 {
-        self.children.get(path).map_or(0, |children| children.len() as u64)
+    fn child_count(&self, path: &str, include_hidden: bool) -> u64 {
+        self.child_counts.get(path).map_or(0, |counts| {
+            if include_hidden { counts.1 } else { counts.0 }
+        })
     }
 }
 
@@ -202,7 +218,7 @@ impl FileIndexer {
                 mime_type: "inode/directory".into(),
                 category: MediaCategory::Other,
                 hidden: false,
-                child_count: Some(index.child_count(&root.id)),
+                child_count: Some(index.child_count(&root.id, include_hidden)),
             })
             .collect::<Vec<_>>();
         entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -494,7 +510,7 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
             let mut entry = entry.clone();
             if entry.kind == FileKind::Directory {
                 // Same map lookup `/list` uses, so search and browse report the same count.
-                entry.child_count = Some(index.child_count(&entry.path));
+                entry.child_count = Some(index.child_count(&entry.path, query.include_hidden));
             }
             SearchHit { entry, score, highlight_spans }
         })
@@ -753,11 +769,25 @@ mod tests {
             search_index(&index, &query).unwrap().2
         };
         let (listed, _) = index.list("main", false).unwrap();
-        assert_eq!(listed[0].child_count, Some(3)); // includes the hidden file
+        assert_eq!(listed[0].child_count, Some(2));
+        let (listed_hidden, _) = index.list("main", true).unwrap();
+        assert_eq!(listed_hidden[0].child_count, Some(3));
         let hits = search("photos");
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].entry.child_count, Some(3));
+        assert_eq!(hits[0].entry.child_count, Some(2));
+        let hidden_query = SearchQuery {
+            q: "photos".into(),
+            mode: SearchMode::Literal,
+            case_sensitive: false,
+            scope: SearchScope::All,
+            path_prefix: None,
+            category: None,
+            include_hidden: true,
+            limit: 100,
+        };
+        assert_eq!(search_index(&index, &hidden_query).unwrap().2[0].entry.child_count, Some(3));
         assert_eq!(search("empty")[0].entry.child_count, Some(0));
+        assert_eq!(index.entries.len(), 4); // Files and folders are all indexed.
     }
 
     #[test]

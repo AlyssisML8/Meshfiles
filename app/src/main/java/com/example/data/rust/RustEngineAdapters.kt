@@ -121,8 +121,16 @@ class RealStorageEngine(
         }
     }
 
-    override suspend fun fillFolderCounts(node: MeshNode, items: List<FileItem>): Map<String, Int> =
-        if (node.isLocal) withContext(Dispatchers.IO) { localEngine.countFolderChildren(items) } else emptyMap()
+    override suspend fun fillFolderCounts(
+        node: MeshNode,
+        items: List<FileItem>,
+        includeHidden: Boolean,
+    ): Map<String, Int> =
+        if (node.isLocal) withContext(Dispatchers.IO) {
+            localEngine.countFolderChildren(items, includeHidden)
+        } else {
+            emptyMap()
+        }
 
     override suspend fun createFolder(
         node: MeshNode,

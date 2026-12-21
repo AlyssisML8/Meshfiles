@@ -72,6 +72,7 @@ class LocalDirectoryListerTest {
     @Test
     fun childCountIsABareReaddirIncludingHidden() = both { nio ->
         assertEquals(3, LocalDirectoryLister.countChildren(File(root, "Alpha"), nio))
+        assertEquals(2, LocalDirectoryLister.countChildren(File(root, "Alpha"), nio, includeHidden = false))
         assertEquals(0, LocalDirectoryLister.countChildren(File(root, "zeta"), nio))
         assertNull(LocalDirectoryLister.countChildren(File(root, "missing"), nio))
         assertNull(LocalDirectoryLister.countChildren(File(root, "b.txt"), nio)) // a file, not a folder

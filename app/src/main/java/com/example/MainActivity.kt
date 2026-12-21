@@ -78,6 +78,11 @@ class MainActivity : ComponentActivity() {
         handlePairingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        vm.onAppResumed()
+    }
+
     /** meshfiles://pair?... opens the confirmation dialog. It never saves anything by itself. */
     private fun handlePairingIntent(intent: Intent?) {
         if (intent == null || intent.action != Intent.ACTION_VIEW) return

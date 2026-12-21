@@ -18,7 +18,11 @@ interface StorageEngine {
      * Local folders are listed without item counts so the list paints immediately; this returns the
      * missing counts as `item.key -> count`. Remote listings already carry counts, so the default is empty.
      */
-    suspend fun fillFolderCounts(node: MeshNode, items: List<FileItem>): Map<String, Int> = emptyMap()
+    suspend fun fillFolderCounts(
+        node: MeshNode,
+        items: List<FileItem>,
+        includeHidden: Boolean,
+    ): Map<String, Int> = emptyMap()
     suspend fun createFolder(node: MeshNode, parentPath: String, folderName: String): Result<FileItem>
     suspend fun renameEntry(node: MeshNode, item: FileItem, newName: String): Result<FileItem>
     suspend fun copyEntries(node: MeshNode, items: List<FileItem>, destination: String): Result<Int>

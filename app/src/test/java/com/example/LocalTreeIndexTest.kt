@@ -1,9 +1,12 @@
 package com.example
 
 import com.example.data.rust.LocalDirectoryLister
+import com.example.data.rust.LocalIndexAccessTracker
 import com.example.data.rust.LocalTreeIndex
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -30,10 +33,94 @@ class LocalTreeIndexTest {
 
         // Browsing gets a subfolder's mtime from listing its parent.
         val listed = LocalDirectoryLister.read(tmp.root, false, true)!!.single { it.name == "photos" }
-        assertEquals(3, tree.counts.lookup(photos.absolutePath, listed.modifiedEpochMs))
+        assertEquals(2, tree.counts.lookup(photos.absolutePath, listed.modifiedEpochMs, includeHidden = false))
+        assertEquals(3, tree.counts.lookup(photos.absolutePath, listed.modifiedEpochMs, includeHidden = true))
         assertEquals(LocalDirectoryLister.countChildren(photos, true), tree.counts.lookup(photos.absolutePath, mtime(photos)))
         assertEquals(0, tree.counts.lookup(empty.absolutePath, mtime(empty)))
-        assertEquals(1, tree.counts.lookup(tmp.root.absolutePath, mtime(tmp.root)))
+        assertEquals(1, tree.counts.lookup(tmp.root.absolutePath, mtime(tmp.root), includeHidden = false))
+    }
+
+    @Test
+    fun fileAndFolderCountsRespectHiddenModeWhileIndexKeepsEveryEntry() {
+        tmp.root.newEmptyFile("root-a.txt")
+        tmp.root.newEmptyFile("root-b.txt")
+        tmp.root.newEmptyFile(".root-secret")
+        val visibleFolder = tmp.root.newDir("visible")
+        visibleFolder.newEmptyFile("inside.txt")
+        visibleFolder.newEmptyFile(".inside-secret")
+        val emptyFolder = tmp.root.newDir("empty")
+        val hiddenFolder = tmp.root.newDir(".hidden-folder")
+        hiddenFolder.newEmptyFile("secret.txt")
+
+        val tree = walk()
+
+        for (showHiddenFiles in listOf(false, true)) {
+            assertEquals(9, tree.nodes.size) // Index count includes files, folders, and dotfiles in either mode.
+            assertEquals(
+                if (showHiddenFiles) 6 else 4,
+                tree.counts.lookup(tmp.root.absolutePath, mtime(tmp.root), includeHidden = showHiddenFiles),
+            )
+            assertEquals(
+                if (showHiddenFiles) 2 else 1,
+                tree.counts.lookup(visibleFolder.absolutePath, mtime(visibleFolder), includeHidden = showHiddenFiles),
+            )
+        }
+
+        assertEquals(1, tree.counts.lookup(hiddenFolder.absolutePath, mtime(hiddenFolder), includeHidden = false))
+        assertEquals(1, tree.counts.lookup(hiddenFolder.absolutePath, mtime(hiddenFolder), includeHidden = true))
+        assertEquals(0, tree.counts.lookup(emptyFolder.absolutePath, mtime(emptyFolder), includeHidden = false))
+        assertEquals(0, tree.counts.lookup(emptyFolder.absolutePath, mtime(emptyFolder), includeHidden = true))
+    }
+
+    @Test
+    fun storageAccessGrantInvalidatesTheDeniedIndexAndTriggersARescan() {
+        val tracker = LocalIndexAccessTracker()
+        var index = listOf("Download/folder-a", "Download/folder-b")
+        var counts = mapOf("Download" to 2)
+        var scans = 1
+        tracker.indexBuilt(withFullAccess = false)
+
+        assertFalse(
+            tracker.reindexIfAccessGranted(
+                accessGranted = false,
+                invalidate = {
+                    index = emptyList()
+                    counts = emptyMap()
+                },
+                reindex = { scans++ },
+            ),
+        )
+        assertEquals(2, index.size)
+        assertEquals(2, counts["Download"])
+
+        assertTrue(
+            tracker.reindexIfAccessGranted(
+                accessGranted = true,
+                invalidate = {
+                    index = emptyList()
+                    counts = emptyMap()
+                },
+                reindex = {
+                    scans++
+                    index = listOf("Download/file-a.txt", "Download/folder-a", "Download/file-b.txt")
+                    counts = mapOf("Download" to 3)
+                    tracker.indexBuilt(withFullAccess = true)
+                },
+            ),
+        )
+        assertEquals(2, scans)
+        assertEquals(3, index.size)
+        assertEquals(3, counts["Download"])
+        assertFalse(
+            tracker.reindexIfAccessGranted(
+                accessGranted = true,
+                invalidate = {
+                    index = emptyList()
+                    counts = emptyMap()
+                },
+                reindex = { scans++ },
+            ),
+        )
     }
 
     @Test

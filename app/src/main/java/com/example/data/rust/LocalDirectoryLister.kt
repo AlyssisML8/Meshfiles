@@ -61,12 +61,14 @@ object LocalDirectoryLister {
         }
 
     /** Immediate child count via a bare `readdir` (no per-entry stat). `null` if unreadable. */
-    fun countChildren(dir: File, useNio: Boolean): Int? =
+    fun countChildren(dir: File, useNio: Boolean, includeHidden: Boolean = true): Int? =
         if (useNio) {
             try {
                 Files.newDirectoryStream(dir.toPath()).use { stream ->
                     var n = 0
-                    for (ignored in stream) n++
+                    for (path in stream) {
+                        if (includeHidden || path.fileName?.toString()?.startsWith('.') != true) n++
+                    }
                     n
                 }
             } catch (_: IOException) {
@@ -77,7 +79,7 @@ object LocalDirectoryLister {
                 null
             }
         } else {
-            dir.list()?.size
+            dir.list()?.count { includeHidden || !it.startsWith('.') }
         }
 
     private fun readNio(dir: File, includeHidden: Boolean): List<RawEntry>? {

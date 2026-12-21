@@ -44,7 +44,11 @@ object LocalTreeIndex {
                 val pending = queue.removeFirst()
                 val children = read(pending.dir) ?: continue
                 // The whole folder was read, so this is exact even if the cap stops the loop below.
-                stamps[pending.dir.absolutePath] = FolderCounts.Stamp(pending.modifiedEpochMs, children.size)
+                stamps[pending.dir.absolutePath] = FolderCounts.Stamp(
+                    pending.modifiedEpochMs,
+                    visibleCount = children.count { !it.name.startsWith('.') },
+                    totalCount = children.size,
+                )
                 for (child in children) {
                     if (nodes.size >= maxEntries) break
                     val file = File(pending.dir, child.name)
@@ -60,14 +64,34 @@ object LocalTreeIndex {
     }
 }
 
-/** Read-only `absolute folder path -> (folder mtime, child count)`. Counts include hidden entries. */
+/** Read-only `absolute folder path -> (folder mtime, visible and total child counts)`. */
 class FolderCounts(private val stamps: Map<String, Stamp> = emptyMap()) {
 
-    class Stamp(val modifiedEpochMs: Long, val count: Int)
+    class Stamp(val modifiedEpochMs: Long, val visibleCount: Int, val totalCount: Int)
 
     /** The stored count, only if the folder's mtime still equals the one seen when counting. */
-    fun lookup(absolutePath: String, modifiedEpochMs: Long): Int? =
+    fun lookup(absolutePath: String, modifiedEpochMs: Long, includeHidden: Boolean = true): Int? =
         stamps[absolutePath]
             ?.takeIf { modifiedEpochMs != 0L && it.modifiedEpochMs == modifiedEpochMs }
-            ?.count
+            ?.let { if (includeHidden) it.totalCount else it.visibleCount }
+}
+
+internal class LocalIndexAccessTracker {
+    private var indexedWithFullAccess: Boolean? = null
+
+    @Synchronized
+    fun indexBuilt(withFullAccess: Boolean) {
+        indexedWithFullAccess = withFullAccess
+    }
+
+    fun reindexIfAccessGranted(
+        accessGranted: Boolean,
+        invalidate: () -> Unit,
+        reindex: () -> Unit,
+    ): Boolean {
+        if (!accessGranted || synchronized(this) { indexedWithFullAccess != false }) return false
+        invalidate()
+        reindex()
+        return true
+    }
 }

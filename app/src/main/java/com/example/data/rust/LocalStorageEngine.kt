@@ -34,13 +34,15 @@ class LocalStorageEngine(
     @Volatile
     private var folderCounts = FolderCounts()
 
+    private val indexAccessTracker = LocalIndexAccessTracker()
+
     /** `java.nio.file` (one stat per entry) exists from API 26; older phones use the lean fallback. */
     private val useNio = Build.VERSION.SDK_INT >= 26
 
     /** The indexed count while [dir] is unchanged since indexing, otherwise a bare `readdir`. */
-    private fun folderCount(dir: File, modifiedEpochMs: Long): Int? =
-        folderCounts.lookup(dir.absolutePath, modifiedEpochMs)
-            ?: LocalDirectoryLister.countChildren(dir, useNio)
+    private fun folderCount(dir: File, modifiedEpochMs: Long, includeHidden: Boolean): Int? =
+        folderCounts.lookup(dir.absolutePath, modifiedEpochMs, includeHidden)
+            ?: LocalDirectoryLister.countChildren(dir, useNio, includeHidden)
 
     fun storageStats(): Pair<Long, Long> {
         val dir = Environment.getExternalStorageDirectory() ?: context.filesDir
@@ -101,7 +103,7 @@ class LocalStorageEngine(
                         category = MediaCategory.Other,
                         isHidden = false,
                         isLocal = true,
-                        childCount = if (withChildCounts) folderCount(dir, modified) else null,
+                        childCount = if (withChildCounts) folderCount(dir, modified, includeHidden) else null,
                         cacheTier = CacheTier.NONE,
                         absoluteLocalPath = dir.absolutePath,
                     )
@@ -134,7 +136,7 @@ class LocalStorageEngine(
                     isHidden = e.name.startsWith('.'),
                     isLocal = true,
                     childCount = if (e.isDirectory && withChildCounts) {
-                        folderCount(File(absolute), e.modifiedEpochMs)
+                        folderCount(File(absolute), e.modifiedEpochMs, includeHidden)
                     } else {
                         null
                     },
@@ -154,12 +156,12 @@ class LocalStorageEngine(
      * Indexed folders that have not changed cost nothing; the rest take a bare `readdir`
      * (no per-entry stat). Callers batch this off the main thread.
      */
-    fun countFolderChildren(items: List<FileItem>): Map<String, Int> {
+    fun countFolderChildren(items: List<FileItem>, includeHidden: Boolean): Map<String, Int> {
         val out = HashMap<String, Int>()
         for (item in items) {
             if (!item.isDirectory || item.childCount != null) continue
             val path = item.absoluteLocalPath ?: continue
-            folderCount(File(path), item.modifiedEpochMs)?.let { out[item.key] = it }
+            folderCount(File(path), item.modifiedEpochMs, includeHidden)?.let { out[item.key] = it }
         }
         return out
     }
@@ -236,7 +238,9 @@ class LocalStorageEngine(
         }
     }
 
+    @Synchronized
     fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 25000): Int {
+        val fullStorageAccess = StorageAccess.isGranted(context)
         val roots = rootsProvider().filter { it.enabled }.mapNotNull { root ->
             runCatching { root.id to File(root.path).canonicalFile }.getOrNull()
         }
@@ -259,7 +263,7 @@ class LocalStorageEngine(
                 isLocal = true,
                 // null (shown as "Folder") for folders the traversal never read.
                 childCount = if (e.isDirectory) {
-                    tree.counts.lookup(node.absolutePath, e.modifiedEpochMs)
+                    tree.counts.lookup(node.absolutePath, e.modifiedEpochMs, includeHidden = true)
                 } else {
                     null
                 },
@@ -267,8 +271,20 @@ class LocalStorageEngine(
                 absoluteLocalPath = node.absolutePath,
             )
         }
+        indexAccessTracker.indexBuilt(fullStorageAccess)
         return tree.nodes.size
     }
+
+    @Synchronized
+    fun reindexAfterStorageAccessGranted(nodeId: String, nodeAlias: String): Boolean =
+        indexAccessTracker.reindexIfAccessGranted(
+            accessGranted = StorageAccess.isGranted(context),
+            invalidate = {
+                cachedIndex = emptyList()
+                folderCounts = FolderCounts()
+            },
+            reindex = { rebuildIndex(nodeId, nodeAlias) },
+        )
 
     fun indexCount(): Int = cachedIndex.size
 
@@ -305,13 +321,22 @@ class LocalStorageEngine(
             ) {
                 continue
             }
+            val resultItem = if (item.isDirectory) {
+                item.copy(
+                    childCount = item.absoluteLocalPath?.let {
+                        folderCounts.lookup(it, item.modifiedEpochMs, request.includeHidden)
+                    },
+                )
+            } else {
+                item
+            }
             if (q.isEmpty()) {
-                hits.add(SearchHitItem(item, 0, emptyList()))
+                hits.add(SearchHitItem(resultItem, 0, emptyList()))
                 continue
             }
             val match = matchName(item.name, q, request.mode, request.caseSensitive, compiledRegex)
             if (match != null) {
-                hits.add(SearchHitItem(item, match.first, match.second))
+                hits.add(SearchHitItem(resultItem, match.first, match.second))
             }
         }
         return hits.sortedByDescending { it.score }.take(200) to null

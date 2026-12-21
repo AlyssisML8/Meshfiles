@@ -219,6 +219,29 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun onAppResumed() {
+        val local = nodes.value.firstOrNull { it.isLocal } ?: return
+        viewModelScope.launch {
+            val reindexed = withContext(Dispatchers.IO) {
+                container.localStorageEngine.reindexAfterStorageAccessGranted(local.id, local.alias)
+            }
+            if (!reindexed) {
+                return@launch
+            }
+            folderCountJob?.cancel()
+            directoryRequestId++
+            synchronized(directoryCache) {
+                directoryCache.keys.removeAll { it.startsWith("${local.id}::") }
+            }
+            container.nodeDiscovery.refreshAll()
+            val current = _browse.value
+            if (current.activeNodeId == local.id) {
+                loadDirectory(local.id, current.currentPath)
+            }
+            if (_search.value.open) runSearch()
+        }
+    }
+
     suspend fun testPeer(address: String, port: Int, token: String): Result<MeshNode> =
         container.nodeDiscovery.testPeer(address, port, token)
 
@@ -256,7 +279,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         folderCountJob?.cancel()
         val node = nodeById(nodeId) ?: return
         val clean = path.trim('/')
-        val cacheKey = "$nodeId::$clean"
+        val includeHidden = settings.value.showHiddenFiles
+        val cacheKey = "$nodeId::$clean::$includeHidden"
         val requestId = ++directoryRequestId
         val cached = synchronized(directoryCache) { directoryCache[cacheKey] }
         val paintStarted = System.nanoTime()
@@ -279,9 +303,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
         val refreshStarted = System.nanoTime()
         val res = if (node.id.startsWith("demo_")) {
-            Result.success(DemoMeshFixtures.demoEntries(node, clean, settings.value.showHiddenFiles))
+            Result.success(DemoMeshFixtures.demoEntries(node, clean, includeHidden))
         } else {
-            container.storageEngine.listDirectory(node, clean, settings.value.showHiddenFiles)
+            container.storageEngine.listDirectory(node, clean, includeHidden)
         }
 
         if (requestId != directoryRequestId) return
@@ -309,7 +333,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     recentPaths = container.prefs.loadRecentPaths(),
                 )
             }
-            if (node.isLocal) fillLocalFolderCounts(node, cacheKey, requestId, merged)
+            if (node.isLocal) fillLocalFolderCounts(node, cacheKey, requestId, merged, includeHidden)
         }.onFailure { err ->
             _browse.update { state ->
                 if (requestId != directoryRequestId) return@update state
@@ -338,7 +362,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     /** Fills missing folder item counts in small batches after the list is already on screen. */
-    private fun fillLocalFolderCounts(node: MeshNode, cacheKey: String, requestId: Long, entries: List<FileItem>) {
+    private fun fillLocalFolderCounts(
+        node: MeshNode,
+        cacheKey: String,
+        requestId: Long,
+        entries: List<FileItem>,
+        includeHidden: Boolean,
+    ) {
         val pending = entries.filter { it.isDirectory && it.childCount == null }
         if (pending.isEmpty()) return
         folderCountJob = viewModelScope.launch {
@@ -346,7 +376,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             var filled = 0
             for (batch in pending.chunked(24)) {
                 if (requestId != directoryRequestId) return@launch // user already moved on
-                val counts = container.storageEngine.fillFolderCounts(node, batch)
+                val counts = container.storageEngine.fillFolderCounts(node, batch, includeHidden)
                 if (counts.isEmpty()) continue
                 filled += counts.size
                 fun List<FileItem>.withCounts() =
