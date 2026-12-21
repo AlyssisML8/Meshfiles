@@ -145,6 +145,7 @@ async fn health_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
         storage_total_bytes: total,
         index_count: state.indexer.count().await,
         index_version: state.indexer.version(),
+        truncated: state.indexer.is_truncated(),
         uptime_secs: state.started_at.elapsed().as_secs(),
         is_rooted: state.config.is_rooted,
     })
@@ -772,6 +773,9 @@ fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtual_path: Str
         category,
         hidden,
         child_count,
+        // On-demand entries (mkdir/rename results): no index counts available.
+        visible_child_count: None,
+        total_child_count: None,
     }
 }
 

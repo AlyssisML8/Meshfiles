@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, UNIX_EPOCH};
 
-use jwalk::WalkDir;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use rayon::prelude::*;
@@ -23,11 +22,27 @@ use crate::types::{
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 10_000;
 
+/// Unified cap on how many entries the Rust index holds, however it was built:
+/// scanning the shared roots locally or importing a peer's snapshot over the
+/// mesh. Local and online indexes therefore stop at the same size.
+pub const MAX_INDEX_ENTRIES: usize = 200_000;
+
+/// Directory names never descended into or indexed, at any depth: generated
+/// thumbnail caches and package/VCS internals only add stale, noisy entries.
+const JUNK_DIR_NAMES: [&str; 3] = [".thumbnails", "node_modules", ".git"];
+
+fn is_junk_dir_name(name: &str) -> bool {
+    JUNK_DIR_NAMES.contains(&name)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct IndexSnapshot {
     version: u64,
     built_at_epoch_ms: i64,
     entries: Vec<FileEntry>,
+    /// Whether this snapshot was capped at the entry limit when built.
+    #[serde(default)]
+    truncated: bool,
 }
 
 /// Borrowed twin of `IndexSnapshot` so persisting/exporting never clones the whole index.
@@ -36,6 +51,7 @@ struct IndexSnapshotRef<'a> {
     version: u64,
     built_at_epoch_ms: i64,
     entries: &'a [FileEntry],
+    truncated: bool,
 }
 
 /// Immutable index generation. `lower[i]` is the pre-lowercased name of `entries[i]`
@@ -112,7 +128,10 @@ impl Index {
             .cloned()
             .map(|mut entry| {
                 if entry.kind == FileKind::Directory {
-                    entry.child_count = Some(self.child_count(&entry.path, include_hidden));
+                    let (visible, total) = self.child_counts(&entry.path);
+                    entry.child_count = Some(if include_hidden { total } else { visible });
+                    entry.visible_child_count = Some(visible);
+                    entry.total_child_count = Some(total);
                 }
                 entry
             })
@@ -122,9 +141,13 @@ impl Index {
     }
 
     fn child_count(&self, path: &str, include_hidden: bool) -> u64 {
-        self.child_counts.get(path).map_or(0, |counts| {
-            if include_hidden { counts.1 } else { counts.0 }
-        })
+        let (visible, total) = self.child_counts(path);
+        if include_hidden { total } else { visible }
+    }
+
+    /// `(visible, total)` direct-child counts for `path` (hidden entries excluded/included).
+    fn child_counts(&self, path: &str) -> (u64, u64) {
+        self.child_counts.get(path).copied().unwrap_or((0, 0))
     }
 }
 
@@ -165,10 +188,18 @@ pub struct FileIndexer {
     index: Arc<RwLock<Arc<Index>>>,
     version: Arc<AtomicU64>,
     rebuilding: Arc<AtomicBool>,
+    max_entries: usize,
+    /// Whether the current index generation was capped at `max_entries`.
+    truncated: Arc<AtomicBool>,
 }
 
 impl FileIndexer {
     pub fn new(roots: Vec<SharedRoot>, state_dir: impl AsRef<Path>) -> Self {
+        Self::with_max_entries(roots, state_dir, MAX_INDEX_ENTRIES)
+    }
+
+    /// Like [`Self::new`] but with an explicit entry cap (tests use a small cap).
+    pub fn with_max_entries(roots: Vec<SharedRoot>, state_dir: impl AsRef<Path>, max_entries: usize) -> Self {
         let snapshot_path = state_dir.as_ref().join("index.snapshot.zst");
         Self {
             roots: Arc::new(roots),
@@ -176,7 +207,26 @@ impl FileIndexer {
             index: Arc::new(RwLock::new(Arc::new(Index::new(Vec::new())))),
             version: Arc::new(AtomicU64::new(0)),
             rebuilding: Arc::new(AtomicBool::new(false)),
+            max_entries,
+            truncated: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn roots(&self) -> Vec<SharedRoot> {
+        (*self.roots).clone()
+    }
+
+    pub fn state_dir(&self) -> PathBuf {
+        self.snapshot_path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    pub fn max_entries(&self) -> usize {
+        self.max_entries
+    }
+
+    /// Whether the current index was capped at `max_entries` and files were skipped.
+    pub fn is_truncated(&self) -> bool {
+        self.truncated.load(Ordering::Relaxed)
     }
 
     pub fn version(&self) -> u64 {
@@ -219,6 +269,8 @@ impl FileIndexer {
                 category: MediaCategory::Other,
                 hidden: false,
                 child_count: Some(index.child_count(&root.id, include_hidden)),
+                visible_child_count: Some(index.child_counts(&root.id).0),
+                total_child_count: Some(index.child_counts(&root.id).1),
             })
             .collect::<Vec<_>>();
         entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -232,7 +284,7 @@ impl FileIndexer {
             return Ok(false);
         }
         let path = self.snapshot_path.clone();
-        let decoded: IndexSnapshot = tokio::task::spawn_blocking(move || -> Result<IndexSnapshot> {
+        let mut decoded: IndexSnapshot = tokio::task::spawn_blocking(move || -> Result<IndexSnapshot> {
             let file = File::open(&path)?;
             let mut decoder = zstd::stream::Decoder::new(file)?;
             let mut raw = Vec::new();
@@ -242,28 +294,38 @@ impl FileIndexer {
         .await
         .map_err(|e| MeshError::Server(e.to_string()))??;
 
-        self.install(decoded.entries, decoded.version).await;
+        let over_cap = decoded.entries.len() > self.max_entries;
+        decoded.entries.truncate(self.max_entries);
+        let truncated = decoded.truncated || over_cap;
+        self.install(decoded.entries, decoded.version, truncated).await;
         Ok(true)
     }
 
-    async fn install(&self, entries: Vec<FileEntry>, version: u64) {
+    async fn install(&self, entries: Vec<FileEntry>, version: u64, truncated: bool) {
         let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(entries)))
             .await
             .unwrap_or_else(|_| Arc::new(Index::new(Vec::new())));
         *self.index.write().await = built;
+        self.truncated.store(truncated, Ordering::Relaxed);
         self.version.store(version, Ordering::Relaxed);
     }
 
-    /// Performs a parallel filesystem traversal and atomically swaps the in-memory index.
+    /// Traverses the filesystem (capped at `max_entries`) and atomically swaps the index.
     pub async fn rebuild(&self) -> Result<usize> {
         let roots = self.roots.clone();
-        let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(scan_roots(&roots))))
+        let max_entries = self.max_entries;
+        let (scanned, scanned_truncated) =
+            tokio::task::spawn_blocking(move || scan_roots(&roots, max_entries))
+                .await
+                .map_err(|e| MeshError::Server(e.to_string()))?;
+        let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(scanned)))
             .await
             .map_err(|e| MeshError::Server(e.to_string()))?;
 
         let count = built.entries.len();
         let next_ver = self.version.fetch_add(1, Ordering::Relaxed) + 1;
         *self.index.write().await = built.clone();
+        self.truncated.store(scanned_truncated, Ordering::Relaxed);
 
         let snapshot_path = self.snapshot_path.clone();
         let _ = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -274,6 +336,7 @@ impl FileIndexer {
                 version: next_ver,
                 built_at_epoch_ms: now_epoch_ms(),
                 entries: &built.entries,
+                truncated: scanned_truncated,
             })?;
             let tmp_path = snapshot_path.with_extension("tmp");
             let file = File::create(&tmp_path)?;
@@ -305,11 +368,13 @@ impl FileIndexer {
     pub async fn export_zstd_snapshot(&self) -> Result<Vec<u8>> {
         let index = self.index.read().await.clone();
         let version = self.version();
+        let truncated = self.is_truncated();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
             let json = serde_json::to_vec(&IndexSnapshotRef {
                 version,
                 built_at_epoch_ms: now_epoch_ms(),
                 entries: &index.entries,
+                truncated,
             })?;
             let mut out = Vec::new();
             let mut encoder = zstd::stream::Encoder::new(&mut out, 3)?;
@@ -324,7 +389,7 @@ impl FileIndexer {
     /// Replaces the index from a remote zstd snapshot.
     pub async fn import_zstd_snapshot(&self, compressed: &[u8]) -> Result<usize> {
         let owned = compressed.to_vec();
-        let decoded: IndexSnapshot = tokio::task::spawn_blocking(move || -> Result<IndexSnapshot> {
+        let mut decoded: IndexSnapshot = tokio::task::spawn_blocking(move || -> Result<IndexSnapshot> {
             let mut decoder = zstd::stream::Decoder::new(&owned[..])?;
             let mut raw = Vec::new();
             decoder.read_to_end(&mut raw)?;
@@ -332,8 +397,11 @@ impl FileIndexer {
         })
         .await
         .map_err(|e| MeshError::Server(e.to_string()))??;
+        let over_cap = decoded.entries.len() > self.max_entries;
+        decoded.entries.truncate(self.max_entries);
+        let truncated = decoded.truncated || over_cap;
         let len = decoded.entries.len();
-        self.install(decoded.entries, decoded.version).await;
+        self.install(decoded.entries, decoded.version, truncated).await;
         Ok(len)
     }
 
@@ -354,6 +422,7 @@ impl FileIndexer {
             duration_ms: started.elapsed().as_millis() as u64,
             total_matches,
             index_version,
+            truncated: self.is_truncated(),
             hits,
         })
     }
@@ -510,7 +579,10 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
             let mut entry = entry.clone();
             if entry.kind == FileKind::Directory {
                 // Same map lookup `/list` uses, so search and browse report the same count.
-                entry.child_count = Some(index.child_count(&entry.path, query.include_hidden));
+                let (visible, total) = index.child_counts(&entry.path);
+                entry.child_count = Some(if query.include_hidden { total } else { visible });
+                entry.visible_child_count = Some(visible);
+                entry.total_child_count = Some(total);
             }
             SearchHit { entry, score, highlight_spans }
         })
@@ -519,75 +591,91 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
     Ok((q, total_matches, hits))
 }
 
-fn scan_roots(roots: &[SharedRoot]) -> Vec<FileEntry> {
+fn scan_roots(roots: &[SharedRoot], max_entries: usize) -> (Vec<FileEntry>, bool) {
     let mut results = Vec::new();
-    for root in roots {
+    let mut truncated = false;
+    'roots: for root in roots {
         let Ok(root_canon) = fs::canonicalize(&root.path) else {
             continue;
         };
-        for item in WalkDir::new(&root_canon)
-            .skip_hidden(false)
-            .follow_links(false)
-            .into_iter()
-            .flatten()
-        {
-            let path = item.path();
-            if path == root_canon {
+        // Canonical directories already descended into under this root. A second
+        // path to the same directory (bind mount or directory hard link) would
+        // otherwise be indexed again under a different virtual path, and a
+        // cycle back to an ancestor would never terminate.
+        let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+        visited_dirs.insert(root_canon.clone());
+        // Stack of (absolute directory, its path relative to the root, per component).
+        let mut stack: Vec<(PathBuf, Vec<String>)> = vec![(root_canon.clone(), Vec::new())];
+        while let Some((dir, rel_components)) = stack.pop() {
+            let Ok(read_dir) = fs::read_dir(&dir) else {
                 continue;
+            };
+            for child in read_dir.flatten() {
+                if results.len() >= max_entries {
+                    truncated = true;
+                    break 'roots;
+                }
+                let path = child.path();
+                // DirEntry metadata does not follow symlinks, like symlink_metadata.
+                let Ok(meta) = child.metadata() else {
+                    continue;
+                };
+                // Skip symlinks to prevent escaping shared roots (and symlink cycles).
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let name = child.file_name().to_string_lossy().to_string();
+                let is_dir = meta.is_dir();
+                if is_dir && is_junk_dir_name(&name) {
+                    continue;
+                }
+                let mut descend = false;
+                if is_dir {
+                    if let Ok(canon) = fs::canonicalize(&path) {
+                        if visited_dirs.contains(&canon) {
+                            continue;
+                        }
+                        visited_dirs.insert(canon);
+                        descend = true;
+                    }
+                }
+                let hidden = name.starts_with('.') || rel_components.iter().any(|c| c.starts_with('.'));
+                let mut child_rel = rel_components.clone();
+                child_rel.push(name.clone());
+                let rel_str = child_rel.join("/");
+                let kind = if is_dir { FileKind::Directory } else { FileKind::File };
+                let mime = if kind == FileKind::Directory {
+                    "inode/directory".to_string()
+                } else {
+                    mime_guess::from_path(&path).first_or_octet_stream().to_string()
+                };
+                let category = MediaCategory::from_name_and_mime(&name, &mime);
+                let modified_epoch_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                results.push(FileEntry {
+                    name,
+                    path: format!("{}/{rel_str}", root.id),
+                    kind,
+                    size_bytes: if kind == FileKind::File { meta.len() } else { 0 },
+                    modified_epoch_ms,
+                    mime_type: mime,
+                    category,
+                    hidden,
+                    child_count: None,
+                    visible_child_count: None,
+                    total_child_count: None,
+                });
+                if descend {
+                    stack.push((path, child_rel));
+                }
             }
-            let Ok(rel) = path.strip_prefix(&root_canon) else {
-                continue;
-            };
-            let rel_str = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            // Skip symlinks to prevent escaping shared roots.
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let hidden = rel
-                .components()
-                .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
-            let kind = if meta.is_dir() {
-                FileKind::Directory
-            } else {
-                FileKind::File
-            };
-            let mime = if kind == FileKind::Directory {
-                "inode/directory".to_string()
-            } else {
-                mime_guess::from_path(&path).first_or_octet_stream().to_string()
-            };
-            let category = MediaCategory::from_name_and_mime(&name, &mime);
-            let modified_epoch_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            results.push(FileEntry {
-                name,
-                path: format!("{}/{rel_str}", root.id),
-                kind,
-                size_bytes: if kind == FileKind::File { meta.len() } else { 0 },
-                modified_epoch_ms,
-                mime_type: mime,
-                category,
-                hidden,
-                child_count: None,
-            });
         }
     }
-    results
+    (results, truncated)
 }
 
 fn find_literal_spans(haystack: &str, needle: &str, case_sensitive: bool) -> Option<Vec<HighlightSpan>> {
@@ -668,6 +756,8 @@ mod tests {
             category: MediaCategory::Other,
             hidden,
             child_count: None,
+            visible_child_count: None,
+            total_child_count: None,
         }
     }
 
@@ -770,11 +860,15 @@ mod tests {
         };
         let (listed, _) = index.list("main", false).unwrap();
         assert_eq!(listed[0].child_count, Some(2));
+        assert_eq!(listed[0].visible_child_count, Some(2));
+        assert_eq!(listed[0].total_child_count, Some(3));
         let (listed_hidden, _) = index.list("main", true).unwrap();
         assert_eq!(listed_hidden[0].child_count, Some(3));
         let hits = search("photos");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.child_count, Some(2));
+        assert_eq!(hits[0].entry.visible_child_count, Some(2));
+        assert_eq!(hits[0].entry.total_child_count, Some(3));
         let hidden_query = SearchQuery {
             q: "photos".into(),
             mode: SearchMode::Literal,
@@ -788,6 +882,77 @@ mod tests {
         assert_eq!(search_index(&index, &hidden_query).unwrap().2[0].entry.child_count, Some(3));
         assert_eq!(search("empty")[0].entry.child_count, Some(0));
         assert_eq!(index.entries.len(), 4); // Files and folders are all indexed.
+    }
+
+    #[test]
+    fn scan_skips_junk_dirs_symlink_cycles_and_reports_truncation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::create_dir_all(root.join(".thumbnails")).unwrap();
+        fs::create_dir_all(root.join("sub")).unwrap();
+        for f in ["keep1.txt", "keep2.txt", "keep3.txt", "keep4.txt"] {
+            fs::write(root.join(f), b"x").unwrap();
+        }
+        fs::write(root.join("node_modules/pkg/index.js"), b"x").unwrap();
+        fs::write(root.join(".git/config"), b"x").unwrap();
+        fs::write(root.join(".thumbnails/thumb.jpg"), b"x").unwrap();
+        fs::write(root.join("sub/real.txt"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
+        let roots = vec![SharedRoot {
+            id: "main".into(),
+            label: "Main".into(),
+            path: root.to_string_lossy().to_string(),
+        }];
+
+        let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES);
+        assert!(!truncated);
+        // 4 keepers + sub + sub/real.txt; junk dirs and the symlink are not indexed.
+        assert_eq!(entries.len(), 6, "{entries:?}");
+        assert!(entries.iter().all(|e| !e.path.contains("node_modules")
+            && !e.path.contains(".git")
+            && !e.path.contains(".thumbnails")
+            && !e.path.contains("loop")));
+
+        let (capped, truncated) = scan_roots(&roots, 3);
+        assert!(truncated);
+        assert_eq!(capped.len(), 3);
+    }
+
+    #[test]
+    fn rebuild_with_small_cap_override_sets_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        for i in 0..5 {
+            fs::write(root.join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let state = dir.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let roots = vec![SharedRoot {
+            id: "main".into(),
+            label: "Main".into(),
+            path: root.to_string_lossy().to_string(),
+        }];
+        let indexer = FileIndexer::with_max_entries(roots, &state, 2);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let count = runtime.block_on(indexer.rebuild()).unwrap();
+        assert_eq!(count, 2);
+        assert!(indexer.is_truncated());
+        let query = SearchQuery {
+            q: "f".into(),
+            mode: SearchMode::Literal,
+            case_sensitive: false,
+            scope: SearchScope::All,
+            path_prefix: None,
+            category: None,
+            include_hidden: false,
+            limit: 10,
+        };
+        let res = runtime.block_on(indexer.search(&query)).unwrap();
+        assert!(res.truncated);
     }
 
     #[test]
@@ -887,6 +1052,8 @@ mod bench {
                     category: MediaCategory::Other,
                     hidden: i % 97 == 0,
                     child_count: None,
+                    visible_child_count: None,
+                    total_child_count: None,
                 }
             })
             .collect();

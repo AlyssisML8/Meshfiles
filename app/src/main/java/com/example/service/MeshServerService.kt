@@ -17,9 +17,7 @@ import com.example.MeshFilesApp
 import com.example.R
 import com.example.data.rust.LocalServerHandle
 import com.example.data.rust.MeshFilesNativeBridge
-import com.example.data.rust.MeshLocalServer
 import com.example.data.rust.RustLocalServer
-import com.example.data.rust.TailscaleAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +27,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import java.io.File
 
 class MeshServerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,9 +66,8 @@ class MeshServerService : Service() {
                     uptimeSecs = 0L,
                     usingRust = usingRust,
                 )
-                serviceScope.launch {
-                    app.container.searchEngine.rebuildLocalIndex()
-                }
+                // No rebuildLocalIndex() here: Rust start_local_server() already
+                // configured the shared indexer and kicked off its rebuild.
                 if (srv is RustLocalServer) watchRustConfig(app, srv)
                 tickerJob?.cancel()
                 tickerJob = serviceScope.launch {
@@ -99,33 +95,19 @@ class MeshServerService : Service() {
     }
 
     /**
-     * Prefers the Rust core (libmeshfiles_core.so via UniFFI). If the native library is
-     * missing, was built for another ABI, or fails to start for any reason, falls back to
-     * the pure-Kotlin server. Returns the running server and whether it is the Rust one.
+     * Starts the Rust core (libmeshfiles_core.so via UniFFI) on the container's
+     * shared engine/indexer. There is no Kotlin server fallback: a missing
+     * native library or a bind failure throws, and the caller reports it in the
+     * server status instead of silently serving from Kotlin.
      */
     private fun startBestServer(app: MeshFilesApp, port: Int): Pair<LocalServerHandle, Boolean> {
-        if (MeshFilesNativeBridge.isNativeLoaded) {
-            val rust = RustLocalServer(
-                stateDir = File(filesDir, "meshfiles-rust"),
-                settingsProvider = { app.container.settings.value },
-                rootsProvider = { app.container.sharedRoots.value },
-            )
-            val started = runCatching { rust.start(port) }
-                .onFailure { Log.w(TAG, "Rust core failed to start, falling back to Kotlin server", it) }
-                .isSuccess
-            if (started) return rust to true
-            runCatching { rust.stop() }
+        check(MeshFilesNativeBridge.isNativeLoaded) {
+            "Rust core required but libmeshfiles_core.so is not loaded; " +
+                "build it with scripts/build-rust-android.sh and package it in jniLibs/"
         }
-        val kotlinServer = MeshLocalServer(
-            localEngine = app.container.localStorageEngine,
-            aliasProvider = { app.container.settings.value.localAlias },
-            tokenProvider = { app.container.settings.value.serverToken },
-            addressProvider = {
-                TailscaleAddress.advertisedHost(app.container.settings.value)
-            },
-        )
-        kotlinServer.start(port)
-        return kotlinServer to false
+        val rust = app.container.rustLocalServer
+        rust.start(port)
+        return rust to true
     }
 
     /**

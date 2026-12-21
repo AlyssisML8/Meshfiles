@@ -2,18 +2,24 @@ package com.example.data.rust
 
 import android.content.Context
 import android.os.Environment
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
 import com.example.data.contracts.CacheSummary
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
+import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaPrefetcher
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.NodeDiscoveryEngine
 import com.example.data.contracts.PinnedFolder
 import com.example.data.contracts.PreloadState
 import com.example.data.contracts.SearchEngine
+import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
+import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.ServerController
 import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.StorageEngine
@@ -38,6 +44,7 @@ class RealNodeDiscoveryEngine(
     private val localEngine: LocalStorageEngine,
     private val httpClient: MeshHttpClient,
     private val settingsProvider: () -> com.example.data.contracts.AppSettings,
+    private val rustLocalServer: RustLocalServer,
 ) : NodeDiscoveryEngine {
     private val _nodes = MutableStateFlow<List<MeshNode>>(emptyList())
     override val nodes: StateFlow<List<MeshNode>> = _nodes.asStateFlow()
@@ -63,7 +70,9 @@ class RealNodeDiscoveryEngine(
             latencyMs = null,
             storageUsedBytes = used,
             storageTotalBytes = total,
-            indexCount = localEngine.indexCount(),
+            // The Rust standalone index is authoritative; 0 only until it is configured/built
+            // (local search itself surfaces the real error when Rust is unavailable).
+            indexCount = runCatching { rustLocalServer.indexCount().toInt() }.getOrDefault(0),
         )
     }
 
@@ -260,15 +269,103 @@ class RealStorageEngine(
 }
 
 class RealSearchEngine(
-    private val localEngine: LocalStorageEngine,
+    private val rustLocalServer: RustLocalServer,
     private val httpClient: MeshHttpClient,
     private val nodesProvider: () -> List<MeshNode>,
     private val diskCache: TwoTierDiskCache,
+    private val rootsProvider: () -> List<SharedRootConfig>,
 ) : SearchEngine {
+    /**
+     * (Re)builds the standalone Rust index in the background. Failures are logged
+     * here (callers such as ViewModel init must not crash) and surface as the
+     * error on the next local search — there is no Kotlin index fallback.
+     */
     override suspend fun rebuildLocalIndex() = withContext(Dispatchers.IO) {
-        val local = nodesProvider().firstOrNull { it.isLocal } ?: return@withContext
-        localEngine.rebuildIndex(local.id, local.alias)
+        runCatching { rustLocalServer.rebuildIndex() }
+            .onFailure { Log.e(TAG, "Rust local index rebuild failed; local search will surface this error", it) }
         Unit
+    }
+
+    /**
+     * Local search on the Rust standalone index (works with the HTTP server
+     * stopped). Any native/Rust failure is returned as the error string so the
+     * UI shows it instead of silently searching a Kotlin index.
+     */
+    private fun searchLocalRust(
+        node: MeshNode,
+        request: SearchRequest,
+        activeFolder: String,
+    ): Pair<List<com.example.data.contracts.SearchHitItem>, String?> = try {
+        rustLocalServer.configureIndexer()
+        val mode = when (request.mode) {
+            SearchMode.FUZZY -> "fuzzy"
+            SearchMode.REGEX -> "regex"
+            SearchMode.LITERAL -> "literal"
+        }
+        val scope = when (request.scope) {
+            SearchScope.ALL -> "all"
+            SearchScope.DEVICE -> "device"
+            SearchScope.FOLDER -> "folder"
+        }
+        val folderPrefix = if (request.scope == SearchScope.FOLDER) {
+            (request.folderPrefix?.trim('/')?.takeIf { it.isNotEmpty() }
+                ?: activeFolder.trim('/').takeIf { it.isNotEmpty() })
+        } else {
+            null
+        }
+        val category = when (request.category) {
+            com.example.data.contracts.MediaCategory.Images -> "images"
+            com.example.data.contracts.MediaCategory.Videos -> "videos"
+            com.example.data.contracts.MediaCategory.Docs -> "docs"
+            com.example.data.contracts.MediaCategory.Other -> "other"
+            null -> null
+        }
+        val queryJson = JSONObject()
+            .put("q", request.query)
+            .put("mode", mode)
+            .put("case_sensitive", request.caseSensitive)
+            .put("scope", scope)
+            .put("path_prefix", folderPrefix ?: JSONObject.NULL)
+            .put("category", category ?: JSONObject.NULL)
+            .put("include_hidden", request.includeHidden)
+            .put("limit", LOCAL_SEARCH_LIMIT)
+            .toString()
+        val root = JSONObject(rustLocalServer.searchLocal(queryJson))
+        val arr = root.optJSONArray("hits") ?: JSONArray()
+        val hits = buildList {
+            for (i in 0 until arr.length()) {
+                val h = arr.getJSONObject(i)
+                val entryObj = h.getJSONObject("entry")
+                val path = entryObj.getString("path")
+                val item = httpClient.parseEntry(node, entryObj).copy(
+                    isLocal = true,
+                    absoluteLocalPath = absoluteLocalPathFor(path),
+                )
+                val spansArr = h.optJSONArray("highlight_spans") ?: JSONArray()
+                val spans = buildList {
+                    for (j in 0 until spansArr.length()) {
+                        val s = spansArr.getJSONObject(j)
+                        add(HighlightRange(s.getInt("start"), s.getInt("end")))
+                    }
+                }
+                add(com.example.data.contracts.SearchHitItem(item, h.optInt("score", 0), spans))
+            }
+        }
+        hits to null
+    } catch (e: Throwable) {
+        Log.e(TAG, "Rust local search failed", e)
+        emptyList<com.example.data.contracts.SearchHitItem>() to
+            "Rust local search failed: ${e.message ?: e.javaClass.simpleName} " +
+            "(libmeshfiles_core.so / Rust engine required; Kotlin local search was removed)"
+    }
+
+    /** Rebuilds the on-disk path of a local hit from its virtual `<rootId>/<rel>` path. */
+    private fun absoluteLocalPathFor(virtualPath: String): String? {
+        val slash = virtualPath.indexOf('/')
+        val rootId = if (slash == -1) virtualPath else virtualPath.substring(0, slash)
+        val rel = if (slash == -1) "" else virtualPath.substring(slash + 1)
+        val root = rootsProvider().firstOrNull { it.id == rootId } ?: return null
+        return if (rel.isEmpty()) File(root.path).absolutePath else File(root.path, rel).absolutePath
     }
 
     override suspend fun search(
@@ -290,8 +387,7 @@ class RealSearchEngine(
             val searches = targets.map { node ->
                 async {
                     if (node.isLocal) {
-                        val (hits, err) = localEngine.search(node.id, node.alias, request, activeFolder)
-                        hits to err
+                        searchLocalRust(node, request, activeFolder)
                     } else {
                         val remoteReq = request.copy(
                             folderPrefix = if (request.scope == SearchScope.FOLDER) activeFolder else null,
@@ -317,6 +413,13 @@ class RealSearchEngine(
             durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
             error = if (combined.isEmpty()) firstError else null,
         )
+    }
+
+    companion object {
+        private const val TAG = "MeshFilesSearch"
+
+        /** Per-device hit cap for local Rust search, matching the old Kotlin take(200). */
+        private const val LOCAL_SEARCH_LIMIT = 200
     }
 }
 

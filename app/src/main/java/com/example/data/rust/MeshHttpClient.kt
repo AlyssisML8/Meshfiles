@@ -280,7 +280,8 @@ class MeshHttpClient {
         return "${node.baseUrl}/thumb?path=$encoded"
     }
 
-    private fun parseEntry(node: MeshNode, o: JSONObject): FileItem {
+    /** Parses one serialized Rust `FileEntry`; shared by remote HTTP and local Rust search. */
+    internal fun parseEntry(node: MeshNode, o: JSONObject): FileItem {
         val name = o.getString("name")
         val mime = o.optString("mime_type", "application/octet-stream")
         val kind = o.optString("kind", "file")

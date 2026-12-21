@@ -7,7 +7,7 @@ import org.json.JSONObject
 import uniffi.meshfiles_core.MeshFilesEngine
 import java.io.File
 
-/** Common surface of the two interchangeable embedded servers (Rust core / Kotlin fallback). */
+/** Common surface of the embedded servers. */
 interface LocalServerHandle {
     fun start(port: Int)
     fun stop()
@@ -15,19 +15,24 @@ interface LocalServerHandle {
 
 /**
  * Runs the Rust `meshfiles-core` HTTP server (axum + Everything-style index) through the
- * UniFFI-generated [MeshFilesEngine]. It speaks the same REST protocol as [MeshLocalServer],
- * so peers cannot tell the difference.
+ * UniFFI-generated [MeshFilesEngine], and owns the standalone indexer behind local
+ * search. The same shared engine instance serves both: starting the server reuses
+ * the indexer's index, and stopping the server leaves the indexer alive.
  *
- * The Rust side takes a config snapshot at start, so call [reload] when the token, alias,
- * address, port or shared roots change.
+ * The Rust side takes a config snapshot for indexing/serving, so call [reload] (or
+ * [configureIndexer], which runs automatically when the config changes) when the
+ * token, alias, address, port or shared roots change.
  */
 class RustLocalServer(
+    private val engineProvider: () -> MeshFilesEngine,
     private val stateDir: File,
     private val settingsProvider: () -> AppSettings,
     private val rootsProvider: () -> List<SharedRootConfig>,
 ) : LocalServerHandle {
 
-    private var engine: MeshFilesEngine? = null
+    /** Last indexer config handed to Rust; reconfiguring with the same config is a no-op. */
+    @Volatile
+    private var configuredIndexerJson: String? = null
 
     /** Serialized `ServerConfig` for the Rust core. Also used to detect relevant changes. */
     fun configJson(port: Int = settingsProvider().serverPort): String {
@@ -56,35 +61,57 @@ class RustLocalServer(
     @Synchronized
     override fun start(port: Int) {
         stateDir.mkdirs()
-        val e = engine ?: MeshFilesEngine().also { engine = it }
+        val json = configJson(port)
         // Throws EngineException (e.g. port already in use). Restarting on the same port is safe.
-        e.startLocalServer(configJson(port))
+        engineProvider().startLocalServer(json)
+        configuredIndexerJson = json
     }
 
     /** Restarts with the latest settings if currently running. */
     @Synchronized
     fun reload() {
-        val e = engine ?: return
-        if (e.isServerRunning()) {
-            e.startLocalServer(configJson())
+        if (isRunning()) {
+            val json = configJson()
+            engineProvider().startLocalServer(json)
+            configuredIndexerJson = json
         }
     }
 
     @Synchronized
-    fun isRunning(): Boolean = engine?.isServerRunning() == true
+    fun isRunning(): Boolean = runCatching { engineProvider().isServerRunning() }.getOrDefault(false)
 
-    /** Triggers a background re-index of the shared roots. */
+    /**
+     * Ensures the standalone Rust indexer is configured for the current roots/state
+     * (loading its snapshot and starting a background rebuild on first/changed
+     * config). Works whether or not the HTTP server is running. Throws when the
+     * native engine is unavailable — callers surface that, there is no fallback.
+     */
+    @Synchronized
+    fun configureIndexer() {
+        val json = configJson()
+        if (json == configuredIndexerJson) return
+        engineProvider().configureIndexer(json)
+        configuredIndexerJson = json
+    }
+
+    /** Triggers a background re-index of the shared roots in the standalone indexer. */
     @Synchronized
     fun rebuildIndex() {
-        engine?.let { if (it.isServerRunning()) it.rebuildIndex() }
+        configureIndexer()
+        engineProvider().rebuildIndex()
     }
+
+    /** Number of entries in the standalone Rust index. */
+    @Synchronized
+    fun indexCount(): ULong = engineProvider().indexCount()
+
+    /** Runs a search on the standalone Rust index; returns the `SearchResponse` JSON. */
+    @Synchronized
+    fun searchLocal(queryJson: String): String = engineProvider().searchLocal(queryJson)
 
     @Synchronized
     override fun stop() {
-        engine?.let {
-            runCatching { it.stopLocalServer() }
-            runCatching { it.close() }
-        }
-        engine = null
+        // Stop only the HTTP server; the shared engine/indexer stays alive for local search.
+        runCatching { engineProvider().stopLocalServer() }
     }
 }

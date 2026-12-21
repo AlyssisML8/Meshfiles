@@ -45,6 +45,12 @@ pub struct FileEntry {
     pub category: MediaCategory,
     pub hidden: bool,
     pub child_count: Option<u64>,
+    /// Direct children excluding hidden entries; directories only, filled from the index.
+    #[serde(default)]
+    pub visible_child_count: Option<u64>,
+    /// Direct children including hidden entries; directories only, filled from the index.
+    #[serde(default)]
+    pub total_child_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +108,9 @@ pub struct SearchResponse {
     pub duration_ms: u64,
     pub total_matches: usize,
     pub index_version: u64,
+    /// True when the index behind this response was capped at the entry limit
+    /// and some files were therefore not indexed.
+    pub truncated: bool,
     pub hits: Vec<SearchHit>,
 }
 
@@ -113,11 +122,13 @@ pub struct HealthResponse {
     pub storage_total_bytes: u64,
     pub index_count: usize,
     pub index_version: u64,
+    /// True when the index was capped at the entry limit (see `SearchResponse`).
+    pub truncated: bool,
     pub uptime_secs: u64,
     pub is_rooted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SharedRoot {
     pub id: String,
     pub label: String,

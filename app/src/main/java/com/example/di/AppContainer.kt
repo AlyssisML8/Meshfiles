@@ -10,6 +10,7 @@ import com.example.data.contracts.ServerController
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StorageEngine
 import com.example.data.rust.LocalStorageEngine
+import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.MeshHttpClient
 import com.example.data.rust.PreferencesStore
 import com.example.data.rust.RealMediaPrefetcher
@@ -17,10 +18,13 @@ import com.example.data.rust.RealNodeDiscoveryEngine
 import com.example.data.rust.RealSearchEngine
 import com.example.data.rust.RealServerController
 import com.example.data.rust.RealStorageEngine
+import com.example.data.rust.RustLocalServer
 import com.example.data.rust.TwoTierDiskCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import uniffi.meshfiles_core.MeshFilesEngine
+import java.io.File
 
 /**
  * Manual dependency injection container (no Hilt) wiring local storage,
@@ -41,6 +45,21 @@ class AppContainer(context: Context) {
 
     val httpClient = MeshHttpClient()
     val localStorageEngine = LocalStorageEngine(appContext) { _sharedRoots.value }
+
+    /**
+     * The one shared Rust engine: local search/indexing and the embedded HTTP
+     * server (started by MeshServerService) both go through it, so there is a
+     * single Rust index. Lazy — creating it is what loads libmeshfiles_core.so,
+     * and a missing library fails explicitly at first local search/server start
+     * instead of falling back to a Kotlin index.
+     */
+    val rustEngine: MeshFilesEngine by lazy { MeshFilesNativeBridge.createEngine() }
+    val rustLocalServer = RustLocalServer(
+        engineProvider = { rustEngine },
+        stateDir = File(appContext.filesDir, "meshfiles-rust"),
+        settingsProvider = { _settings.value },
+        rootsProvider = { _sharedRoots.value },
+    )
     val diskCache = TwoTierDiskCache(
         appContext,
         limitBytes = (_settings.value.cacheLimitGb * 1024f * 1024f * 1024f).toLong(),
@@ -51,6 +70,7 @@ class AppContainer(context: Context) {
         localEngine = localStorageEngine,
         httpClient = httpClient,
         settingsProvider = { _settings.value },
+        rustLocalServer = rustLocalServer,
     )
     val storageEngine: StorageEngine = RealStorageEngine(
         localEngine = localStorageEngine,
@@ -58,10 +78,11 @@ class AppContainer(context: Context) {
         diskCache = diskCache,
     )
     val searchEngine: SearchEngine = RealSearchEngine(
-        localEngine = localStorageEngine,
+        rustLocalServer = rustLocalServer,
         httpClient = httpClient,
         nodesProvider = { nodeDiscovery.nodes.value },
         diskCache = diskCache,
+        rootsProvider = { _sharedRoots.value },
     )
     val prefetcher: MediaPrefetcher = RealMediaPrefetcher(
         prefs = prefs,

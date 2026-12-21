@@ -63,7 +63,15 @@ pub async fn start_server(config: ServerConfig) -> error::Result<RunningServer> 
     tokio::spawn(async move {
         let _ = idx_bg.rebuild().await;
     });
+    start_server_with_indexer(config, indexer).await
+}
 
+/// Starts serving `config` on an existing indexer without loading or rebuilding
+/// it: the caller owns the indexer's lifecycle and may already be searching it.
+async fn start_server_with_indexer(
+    config: ServerConfig,
+    indexer: FileIndexer,
+) -> error::Result<RunningServer> {
     let addr: SocketAddr = format!("{}:{}", config.bind_addr, config.port)
         .parse()
         .map_err(|e| MeshError::Server(format!("invalid bind address: {e}")))?;
@@ -101,6 +109,8 @@ pub enum EngineError {
     InvalidInput { reason: String },
     #[error("server is not running")]
     NotRunning,
+    #[error("file index is not configured: call configure_indexer first")]
+    IndexNotConfigured,
     #[error("{reason}")]
     Failed { reason: String },
 }
@@ -121,6 +131,10 @@ impl From<MeshError> for EngineError {
 pub struct MeshFilesEngine {
     runtime: Runtime,
     server: std::sync::Mutex<Option<RunningServer>>,
+    /// Indexer used by local search/index calls independently of the HTTP
+    /// server. Clones of it share one index, and starting the server with the
+    /// same config reuses this exact indexer instead of building a second one.
+    shared_indexer: std::sync::Mutex<Option<Arc<FileIndexer>>>,
 }
 
 #[uniffi::export]
@@ -135,6 +149,7 @@ impl MeshFilesEngine {
         Self {
             runtime,
             server: std::sync::Mutex::new(None),
+            shared_indexer: std::sync::Mutex::new(None),
         }
     }
 
@@ -142,9 +157,24 @@ impl MeshFilesEngine {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
+    /// Configures the standalone file indexer from a serialized `ServerConfig`
+    /// (only `shared_roots` and `state_dir` are used) without starting the HTTP
+    /// server, so local search works while "Share this device" is stopped.
+    /// Loading the persisted snapshot and a background rebuild start at once;
+    /// reconfiguring with the same roots/state is a no-op, and starting the
+    /// server later with the same config reuses this indexer.
+    pub fn configure_indexer(&self, config_json: String) -> Result<(), EngineError> {
+        let cfg: ServerConfig = serde_json::from_str(&config_json)
+            .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
+        self.ensure_shared_indexer(&cfg)?;
+        Ok(())
+    }
+
     /// Starts (or restarts) the embedded server. `config_json` is a serialized
     /// `ServerConfig`. Returns the bound `ip:port`. Any previous instance is fully
-    /// stopped first so the same port can be reused.
+    /// stopped first so the same port can be reused. The server serves the
+    /// shared indexer configured for this config; stopping it keeps that
+    /// indexer alive for local search.
     pub fn start_local_server(&self, config_json: String) -> Result<String, EngineError> {
         let cfg: ServerConfig = serde_json::from_str(&config_json)
             .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
@@ -152,7 +182,8 @@ impl MeshFilesEngine {
         if let Some(mut old) = guard.take() {
             self.runtime.block_on(old.stop_and_wait());
         }
-        let srv = self.runtime.block_on(start_server(cfg))?;
+        let indexer = self.ensure_shared_indexer(&cfg)?;
+        let srv = self.runtime.block_on(start_server_with_indexer(cfg, (*indexer).clone()))?;
         let addr = srv.local_addr().to_string();
         *guard = Some(srv);
         Ok(addr)
@@ -171,35 +202,70 @@ impl MeshFilesEngine {
         self.server.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
-    /// Number of entries in the running server's file index.
+    /// Number of entries in the shared file index.
     pub fn index_count(&self) -> Result<u64, EngineError> {
-        let indexer = self.running_indexer()?;
+        let indexer = self.shared_indexer()?;
         Ok(self.runtime.block_on(indexer.count()) as u64)
     }
 
     /// Starts an index rebuild in the background (returns immediately).
     pub fn rebuild_index(&self) -> Result<(), EngineError> {
-        let indexer = self.running_indexer()?;
+        let indexer = self.shared_indexer()?;
         let _guard = self.runtime.enter();
         indexer.rebuild_in_background();
         Ok(())
     }
 
-    /// Runs a search against the local index. `query_json` is a serialized
+    /// Runs a search against the shared local index. `query_json` is a serialized
     /// `SearchQuery`; the result is a serialized `SearchResponse`.
     pub fn search_local(&self, query_json: String) -> Result<String, EngineError> {
         let query: crate::types::SearchQuery = serde_json::from_str(&query_json)
             .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
-        let indexer = self.running_indexer()?;
+        let indexer = self.shared_indexer()?;
         let res = self.runtime.block_on(indexer.search(&query))?;
         serde_json::to_string(&res).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 }
 
 impl MeshFilesEngine {
-    fn running_indexer(&self) -> Result<FileIndexer, EngineError> {
+    /// Returns the standalone indexer for `cfg`, creating it (and starting its
+    /// snapshot load + background rebuild) when none exists or the configured
+    /// roots/state directory changed.
+    fn ensure_shared_indexer(&self, cfg: &ServerConfig) -> Result<Arc<FileIndexer>, EngineError> {
+        let mut guard = self
+            .shared_indexer
+            .lock()
+            .map_err(|e| EngineError::Failed { reason: e.to_string() })?;
+        if let Some(existing) = &*guard {
+            if existing.roots() == cfg.shared_roots
+                && existing.state_dir() == std::path::PathBuf::from(&cfg.state_dir)
+            {
+                return Ok(existing.clone());
+            }
+        }
+        let indexer = Arc::new(FileIndexer::new(cfg.shared_roots.clone(), &cfg.state_dir));
+        *guard = Some(indexer.clone());
+        let idx_bg = indexer.clone();
+        self.runtime.spawn(async move {
+            let _ = idx_bg.load_snapshot().await;
+            let _ = idx_bg.rebuild().await;
+        });
+        Ok(indexer)
+    }
+
+    /// The indexer behind local index/search calls: the standalone one when
+    /// configured, otherwise a running server's. Errors when neither exists.
+    fn shared_indexer(&self) -> Result<FileIndexer, EngineError> {
+        if let Ok(guard) = self.shared_indexer.lock() {
+            if let Some(indexer) = &*guard {
+                return Ok((**indexer).clone());
+            }
+        }
         let guard = self.server.lock().map_err(|e| EngineError::Failed { reason: e.to_string() })?;
-        guard.as_ref().map(|s| s.indexer.clone()).ok_or(EngineError::NotRunning)
+        guard
+            .as_ref()
+            .map(|s| s.indexer.clone())
+            .ok_or(EngineError::IndexNotConfigured)
     }
 }
 
@@ -825,7 +891,7 @@ mod tests {
 
         let engine = MeshFilesEngine::new();
         assert!(!engine.is_server_running());
-        assert!(matches!(engine.index_count(), Err(EngineError::NotRunning)));
+        assert!(matches!(engine.index_count(), Err(EngineError::IndexNotConfigured)));
         assert!(matches!(
             engine.start_local_server("{not json".into()),
             Err(EngineError::InvalidInput { .. })
@@ -863,5 +929,50 @@ mod tests {
         assert!(!engine.is_server_running());
         // Port is free again after stop.
         std::net::TcpListener::bind(&addr).expect("port should be released after stop");
+    }
+
+    #[test]
+    fn standalone_index_searches_while_server_is_stopped() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let state = dir.path().join("state");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("vacation_photo.jpg"), b"x").unwrap();
+        fs::write(root.join("notes.txt"), b"x").unwrap();
+
+        let cfg = serde_json::json!({
+            "bind_addr": "127.0.0.1", "port": 0, "auth_token": "t",
+            "device_alias": "phone", "advertised_address": "100.64.0.1",
+            "shared_roots": [{"id": "main", "label": "Main", "path": root}],
+            "state_dir": state, "is_rooted": false
+        })
+        .to_string();
+
+        let engine = MeshFilesEngine::new();
+        assert!(!engine.is_server_running());
+        assert!(matches!(engine.index_count(), Err(EngineError::IndexNotConfigured)));
+
+        // Configure + rebuild the standalone indexer; no server is ever started.
+        engine.configure_indexer(cfg).unwrap();
+        engine.rebuild_index().unwrap();
+        let mut found = 0;
+        for _ in 0..200 {
+            found = engine.index_count().unwrap();
+            if found == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(found, 2);
+        assert!(!engine.is_server_running());
+
+        let q = serde_json::json!({"q": "vacation", "mode": "literal", "case_sensitive": false,
+            "scope": "all", "path_prefix": null, "category": null,
+            "include_hidden": false, "limit": 10})
+        .to_string();
+        let res: serde_json::Value = serde_json::from_str(&engine.search_local(q).unwrap()).unwrap();
+        assert_eq!(res["hits"][0]["entry"]["name"], "vacation_photo.jpg");
+        assert_eq!(res["truncated"], false);
     }
 }
