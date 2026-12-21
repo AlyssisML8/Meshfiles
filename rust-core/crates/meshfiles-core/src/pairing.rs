@@ -184,15 +184,17 @@ impl PairingLink {
 
     /// Base URLs to try, in order: MagicDNS host first, then raw IP.
     pub fn base_urls(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if let Some(h) = &self.host {
-            out.push(format!("http://{h}:{}", self.port));
-        }
-        if let Some(i) = &self.ip {
-            let bracketed = if i.contains(':') { format!("[{i}]") } else { i.clone() };
-            out.push(format!("http://{bracketed}:{}", self.port));
-        }
-        out
+        self.host
+            .iter()
+            .chain(self.ip.iter())
+            .map(|address| {
+                if address.contains(':') {
+                    format!("http://[{address}]:{}", self.port)
+                } else {
+                    format!("http://{address}:{}", self.port)
+                }
+            })
+            .collect()
     }
 }
 
@@ -254,6 +256,10 @@ pub fn percent_decode(s: &str) -> Result<String, PairingError> {
         match bytes[i] {
             b'%' => {
                 let hex = bytes.get(i + 1..i + 3).ok_or(PairingError::BadEncoding)?;
+                // from_str_radix alone would also accept a sign, as in "%+5".
+                if !hex.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(PairingError::BadEncoding);
+                }
                 let hex = std::str::from_utf8(hex).map_err(|_| PairingError::BadEncoding)?;
                 out.push(u8::from_str_radix(hex, 16).map_err(|_| PairingError::BadEncoding)?);
                 i += 3;
@@ -315,6 +321,8 @@ mod tests {
         assert_eq!(ip_only.base_urls(), ["http://100.64.0.1:1"]);
         let v6 = PairingLink::new("x", None, Some("fd7a:115c:a1e0::1"), 8440, "t").unwrap();
         assert_eq!(v6.base_urls(), ["http://[fd7a:115c:a1e0::1]:8440"]);
+        let v6_host = PairingLink::new("x", Some("fd7a:115c:a1e0::2"), None, 8440, "t").unwrap();
+        assert_eq!(v6_host.base_urls(), ["http://[fd7a:115c:a1e0::2]:8440"]);
     }
 
     #[test]
@@ -398,7 +406,7 @@ mod tests {
             PairingLink::parse("meshfiles://pair?v=1&ip=100.64.0.1&port=1&token=a&token=b"),
             Err(PairingError::DuplicateParam("token".into()))
         );
-        for bad in ["%", "%4", "%zz", "%FF%FE"] {
+        for bad in ["%", "%4", "%zz", "%+5", "%FF%FE"] {
             let uri = format!("meshfiles://pair?v=1&alias={bad}&ip=100.64.0.1&port=1&token=t");
             assert_eq!(PairingLink::parse(&uri), Err(PairingError::BadEncoding), "{bad}");
         }
