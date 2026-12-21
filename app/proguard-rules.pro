@@ -25,3 +25,8 @@
 -keepclassmembers class * extends com.sun.jna.* { public *; }
 -keep class uniffi.** { *; }
 -dontwarn java.awt.*
+
+# Enum constant names are persisted by name (e.g. StartupMode in
+# PreferencesStore) and sent over the wire (e.g. MediaCategory), so
+# they must not be obfuscated or the stored/wire values would change.
+-keepclassmembernames enum * { *; }
