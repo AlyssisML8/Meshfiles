@@ -87,6 +87,9 @@ fun HomeScreen(
     onTestPeer: suspend (String, Int, String) -> Result<MeshNode>,
     onUpsertPeer: (MeshNode) -> Unit,
     onRemovePeer: (String) -> Unit,
+    onStartPairing: (String) -> String?,
+    onStartManualPairing: (alias: String, address: String, port: String, token: String) -> String?,
+    onShowMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -99,7 +102,10 @@ fun HomeScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var editingPeer by remember { mutableStateOf<MeshNode?>(null) }
-    var showAddPeer by remember { mutableStateOf(false) }
+    var showAddDevice by remember { mutableStateOf(false) }
+    var showPasteLink by remember { mutableStateOf(false) }
+    var showManualEntry by remember { mutableStateOf(false) }
+    var showCameraScanner by remember { mutableStateOf(false) }
 
     val hasAllFiles = remember(permissionRevision) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -237,12 +243,12 @@ fun HomeScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     FilledTonalButton(
-                        onClick = { showAddPeer = true },
+                        onClick = { showAddDevice = true },
                         modifier = Modifier.testTag("add_peer_button"),
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Add peer")
+                        Text("Add device")
                     }
                 }
             }
@@ -341,17 +347,47 @@ fun HomeScreen(
         }
     }
 
-    if (showAddPeer || editingPeer != null) {
+    if (editingPeer != null) {
         PeerEditorDialog(
             initial = editingPeer,
-            onDismiss = {
-                showAddPeer = false
-                editingPeer = null
-            },
+            onDismiss = { editingPeer = null },
             onTest = onTestPeer,
             onSave = onUpsertPeer,
             onDelete = onRemovePeer,
         )
+    }
+
+    if (showAddDevice) {
+        AddDeviceDialog(
+            onScanQr = {
+                showAddDevice = false
+                GoogleCodeScanner.start(
+                    context = context,
+                    onResult = { raw ->
+                        onStartPairing(raw)?.let { onShowMessage("Not a MeshFiles pairing QR code ($it)") }
+                    },
+                    onUnavailable = { showCameraScanner = true },
+                )
+            },
+            onPasteLink = {
+                showAddDevice = false
+                showPasteLink = true
+            },
+            onManual = {
+                showAddDevice = false
+                showManualEntry = true
+            },
+            onDismiss = { showAddDevice = false },
+        )
+    }
+    if (showPasteLink) {
+        PastePairingLinkDialog(onSubmit = onStartPairing, onDismiss = { showPasteLink = false })
+    }
+    if (showManualEntry) {
+        ManualPairingDialog(onSubmit = onStartManualPairing, onDismiss = { showManualEntry = false })
+    }
+    if (showCameraScanner) {
+        QrScannerDialog(onScanned = onStartPairing, onDismiss = { showCameraScanner = false })
     }
 }
 

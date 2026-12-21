@@ -48,7 +48,7 @@ class MeshHttpClient {
     }
 
     fun health(address: String, port: Int, token: String): Result<MeshNode> = runCatching {
-        val baseUrl = "http://$address:$port"
+        val baseUrl = MeshNode.baseUrlFor(address, port)
         val latency = ping(baseUrl)
         val req = Request.Builder()
             .url("$baseUrl/health")

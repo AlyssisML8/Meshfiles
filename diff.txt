@@ -1,0 +1,831 @@
+[1mdiff --git a/app/build.gradle.kts b/app/build.gradle.kts[m
+[1mindex 4891941..e73c636 100644[m
+[1m--- a/app/build.gradle.kts[m
+[1m+++ b/app/build.gradle.kts[m
+[36m@@ -87,10 +87,10 @@[m [mdependencies {[m
+   implementation(platform(libs.firebase.bom))[m
+   // implementation(libs.accompanist.permissions)[m
+   implementation(libs.androidx.activity.compose)[m
+[31m-  // implementation(libs.androidx.camera.camera2)[m
+[31m-  // implementation(libs.androidx.camera.core)[m
+[31m-  // implementation(libs.androidx.camera.lifecycle)[m
+[31m-  // implementation(libs.androidx.camera.view)[m
+[32m+[m[32m  implementation(libs.androidx.camera.camera2)[m
+[32m+[m[32m  implementation(libs.androidx.camera.core)[m
+[32m+[m[32m  implementation(libs.androidx.camera.lifecycle)[m
+[32m+[m[32m  implementation(libs.androidx.camera.view)[m
+   implementation(libs.androidx.compose.material.icons.core)[m
+   implementation(libs.androidx.compose.material.icons.extended)[m
+   implementation(libs.androidx.compose.material3)[m
+[36m@@ -108,6 +108,9 @@[m [mdependencies {[m
+   implementation(libs.coil.compose)[m
+   implementation(libs.media3.exoplayer)[m
+   implementation(libs.media3.ui)[m
+[32m+[m[32m  // Pairing: QR rendering/decoding (pure JVM), Google Code Scanner, and the CameraX fallback scanner.[m
+[32m+[m[32m  implementation(libs.zxing.core)[m
+[32m+[m[32m  implementation(libs.play.services.code.scanner)[m
+   // implementation(libs.converter.moshi)[m
+   // implementation(libs.firebase.ai)[m
+   // Uncomment to use Firestore:[m
+[1mdiff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml[m
+[1mindex 7c5a0ea..c818861 100644[m
+[1m--- a/app/src/main/AndroidManifest.xml[m
+[1m+++ b/app/src/main/AndroidManifest.xml[m
+[36m@@ -12,6 +12,12 @@[m
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />[m
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />[m
+     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />[m
+[32m+[m[32m    <!-- Only requested at runtime by the CameraX fallback scanner; Google Code Scanner needs no permission. -->[m
+[32m+[m[32m    <uses-permission android:name="android.permission.CAMERA" />[m
+[32m+[m
+[32m+[m[32m    <uses-feature[m
+[32m+[m[32m        android:name="android.hardware.camera"[m
+[32m+[m[32m        android:required="false" />[m
+ [m
+     <application[m
+         android:name=".MeshFilesApp"[m
+[36m@@ -29,14 +35,29 @@[m
+             android:name=".MainActivity"[m
+             android:exported="true"[m
+             android:label="@string/app_name"[m
+[32m+[m[32m            android:launchMode="singleTask"[m
+             android:theme="@style/Theme.MyApplication"[m
+             android:windowSoftInputMode="adjustResize">[m
+             <intent-filter>[m
+                 <action android:name="android.intent.action.MAIN" />[m
+                 <category android:name="android.intent.category.LAUNCHER" />[m
+             </intent-filter>[m
+[32m+[m[32m            <!-- meshfiles://pair?... : opens the "Add device" confirmation. Never adds a peer without it. -->[m
+[32m+[m[32m            <intent-filter>[m
+[32m+[m[32m                <action android:name="android.intent.action.VIEW" />[m
+[32m+[m[32m                <category android:name="android.intent.category.DEFAULT" />[m
+[32m+[m[32m                <category android:name="android.intent.category.BROWSABLE" />[m
+[32m+[m[32m                <data[m
+[32m+[m[32m                    android:scheme="meshfiles"[m
+[32m+[m[32m                    android:host="pair" />[m
+[32m+[m[32m            </intent-filter>[m
+         </activity>[m
+ [m
+[32m+[m[32m        <!-- Google Code Scanner: download the barcode UI module at install time. -->[m
+[32m+[m[32m        <meta-data[m
+[32m+[m[32m            android:name="com.google.mlkit.vision.DEPENDENCIES"[m
+[32m+[m[32m            android:value="barcode_ui" />[m
+[32m+[m
+         <service[m
+             android:name=".service.MeshServerService"[m
+             android:enabled="true"[m
+[1mdiff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt[m
+[1mindex 7e05267..c02269b 100644[m
+[1m--- a/app/src/main/java/com/example/MainActivity.kt[m
+[1m+++ b/app/src/main/java/com/example/MainActivity.kt[m
+[36m@@ -1,5 +1,6 @@[m
+ package com.example[m
+ [m
+[32m+[m[32mimport android.content.Intent[m
+ import android.os.Bundle[m
+ import androidx.activity.ComponentActivity[m
+ import androidx.activity.compose.setContent[m
+[36m@@ -32,11 +33,12 @@[m [mimport androidx.compose.ui.Modifier[m
+ import androidx.compose.ui.platform.LocalContext[m
+ import androidx.compose.ui.platform.testTag[m
+ import androidx.compose.ui.res.stringResource[m
+[32m+[m[32mimport androidx.lifecycle.ViewModelProvider[m
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle[m
+[31m-import androidx.lifecycle.viewmodel.compose.viewModel[m
+ import com.example.data.contracts.FileItem[m
+ import com.example.data.contracts.MediaCategory[m
+ import com.example.data.contracts.SearchScope[m
+[32m+[m[32mimport com.example.data.pairing.PairingLink[m
+ import com.example.ui.AppTab[m
+ import com.example.ui.MeshViewModel[m
+ import com.example.ui.screens.BrowseScreen[m
+[36m@@ -44,6 +46,7 @@[m [mimport com.example.ui.screens.FileInfoDialog[m
+ import com.example.ui.screens.GalleryViewerScreen[m
+ import com.example.ui.screens.HomeScreen[m
+ import com.example.ui.screens.OfflineScreen[m
+[32m+[m[32mimport com.example.ui.screens.PairingConfirmDialog[m
+ import com.example.ui.screens.SearchScreen[m
+ import com.example.ui.screens.SelectionBottomActionBar[m
+ import com.example.ui.screens.SettingsScreen[m
+[36m@@ -51,18 +54,39 @@[m [mimport com.example.ui.screens.TextInputDialog[m
+ import com.example.ui.theme.MeshFilesTheme[m
+ [m
+ class MainActivity : ComponentActivity() {[m
+[32m+[m[32m    // Created here (not inside setContent) so that a meshfiles://pair link can reach it before the first frame.[m
+[32m+[m[32m    private val vm: MeshViewModel by lazy {[m
+[32m+[m[32m        ViewModelProvider(this, MeshViewModel.Factory((application as MeshFilesApp).container))[MeshViewModel::class.java][m
+[32m+[m[32m    }[m
+[32m+[m
+     override fun onCreate(savedInstanceState: Bundle?) {[m
+         super.onCreate(savedInstanceState)[m
+         enableEdgeToEdge()[m
+[31m-        val container = (application as MeshFilesApp).container[m
+[32m+[m[32m        // On recreation (rotation, ...) the original intent is delivered again: only a fresh launch handles it.[m
+[32m+[m[32m        if (savedInstanceState == null) handlePairingIntent(intent)[m
+         setContent {[m
+[31m-            val vm: MeshViewModel = viewModel(factory = MeshViewModel.Factory(container))[m
+             val settings by vm.settings.collectAsStateWithLifecycle()[m
+             MeshFilesTheme(dynamicColor = settings.dynamicColor) {[m
+                 MeshFilesRoot(vm)[m
+             }[m
+         }[m
+     }[m
+[32m+[m
+[32m+[m[32m    override fun onNewIntent(intent: Intent) {[m
+[32m+[m[32m        super.onNewIntent(intent)[m
+[32m+[m[32m        setIntent(intent)[m
+[32m+[m[32m        handlePairingIntent(intent)[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /** meshfiles://pair?... opens the confirmation dialog. It never saves anything by itself. */[m
+[32m+[m[32m    private fun handlePairingIntent(intent: Intent?) {[m
+[32m+[m[32m        if (intent == null || intent.action != Intent.ACTION_VIEW) return[m
+[32m+[m[32m        val data = intent.data ?: return[m
+[32m+[m[32m        if (!PairingLink.SCHEME.equals(data.scheme, ignoreCase = true)) return[m
+[32m+[m[32m        val error = vm.startPairing(data.toString())[m
+[32m+[m[32m        intent.data = null // consumed[m
+[32m+[m[32m        if (error != null) vm.showMessage("Invalid pairing link: $error")[m
+[32m+[m[32m    }[m
+ }[m
+ [m
+ @Composable[m
+[36m@@ -83,6 +107,8 @@[m [mprivate fun MeshFilesRoot(vm: MeshViewModel) {[m
+     val galleryState by vm.gallery.collectAsStateWithLifecycle()[m
+     val settingsOpen by vm.settingsOpen.collectAsStateWithLifecycle()[m
+     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()[m
+[32m+[m[32m    val pairingDraft by vm.pairing.collectAsStateWithLifecycle()[m
+[32m+[m[32m    val localPairing by vm.localPairing.collectAsStateWithLifecycle()[m
+ [m
+     val snackbarHostState = remember { SnackbarHostState() }[m
+     var renameTarget by remember { mutableStateOf<FileItem?>(null) }[m
+[36m@@ -177,6 +203,9 @@[m [mprivate fun MeshFilesRoot(vm: MeshViewModel) {[m
+                         onTestPeer = vm::testPeer,[m
+                         onUpsertPeer = vm::upsertPeer,[m
+                         onRemovePeer = vm::removePeer,[m
+[32m+[m[32m                        onStartPairing = vm::startPairing,[m
+[32m+[m[32m                        onStartManualPairing = vm::startManualPairing,[m
+[32m+[m[32m                        onShowMessage = vm::showMessage,[m
+                     )[m
+                     AppTab.BROWSE -> BrowseScreen([m
+                         node = activeNode,[m
+[36m@@ -279,6 +308,7 @@[m [mprivate fun MeshFilesRoot(vm: MeshViewModel) {[m
+                 settings = settings,[m
+                 serverStatus = serverStatus,[m
+                 sharedRoots = sharedRoots,[m
+[32m+[m[32m                localPairing = localPairing,[m
+                 onClose = { vm.setSettingsOpen(false) },[m
+                 onToggleServer = vm::toggleLocalServer,[m
+                 onCopyToken = { vm.copyToken(context, it) },[m
+[36m@@ -293,10 +323,24 @@[m [mprivate fun MeshFilesRoot(vm: MeshViewModel) {[m
+                 onSetDynamicColor = vm::setDynamicColor,[m
+                 onSetUseMockDemo = vm::setUseMockDemo,[m
+                 onSetDeviceIdentity = vm::setDeviceIdentity,[m
+[32m+[m[32m                onRefreshLocalPairing = vm::refreshLocalPairing,[m
+[32m+[m[32m                onCopyPairingLink = { vm.copyPairingLink(context) },[m
+[32m+[m[32m                onSetMagicDnsHost = vm::setMagicDnsHost,[m
+             )[m
+         }[m
+     }[m
+ [m
+[32m+[m[32m    // Confirmation for a scanned / pasted / typed / deep-linked device. Lives at the root so it works from any screen.[m
+[32m+[m[32m    pairingDraft?.let { draft ->[m
+[32m+[m[32m        PairingConfirmDialog([m
+[32m+[m[32m            draft = draft,[m
+[32m+[m[32m            peers = nodes.filter { !it.isLocal && !it.id.startsWith("demo_") },[m
+[32m+[m[32m            onConfirm = vm::confirmPairing,[m
+[32m+[m[32m            onRetry = vm::retryPairing,[m
+[32m+[m[32m            onDismiss = vm::cancelPairing,[m
+[32m+[m[32m        )[m
+[32m+[m[32m    }[m
+[32m+[m
+     renameTarget?.let { target ->[m
+         TextInputDialog([m
+             title = "Rename",[m
+[1mdiff --git a/app/src/main/java/com/example/data/contracts/Models.kt b/app/src/main/java/com/example/data/contracts/Models.kt[m
+[1mindex e43d43c..c16a9a9 100644[m
+[1m--- a/app/src/main/java/com/example/data/contracts/Models.kt[m
+[1m+++ b/app/src/main/java/com/example/data/contracts/Models.kt[m
+[36m@@ -81,7 +81,15 @@[m [mdata class MeshNode([m
+     val indexCount: Int = 0,[m
+ ) {[m
+     val baseUrl: String[m
+[31m-        get() = "http://$address:$port"[m
+[32m+[m[32m        get() = baseUrlFor(address, port)[m
+[32m+[m
+[32m+[m[32m    companion object {[m
+[32m+[m[32m        /** `http://host:port`, with IPv6 literals bracketed. */[m
+[32m+[m[32m        fun baseUrlFor(address: String, port: Int): String {[m
+[32m+[m[32m            val host = if (':' in address && !address.startsWith("[")) "[$address]" else address[m
+[32m+[m[32m            return "http://$host:$port"[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+ }[m
+ [m
+ @Immutable[m
+[36m@@ -199,6 +207,8 @@[m [mdata class AppSettings([m
+     val dynamicColor: Boolean = true,[m
+     val useMockDemo: Boolean = false,[m
+     val tailnetDomain: String = "",[m
+[32m+[m[32m    /** Optional MagicDNS name for this device, put in the pairing link. Blank means "pair by IP only". */[m
+[32m+[m[32m    val magicDnsHost: String = "",[m
+ )[m
+ [m
+ val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)[m
+[1mdiff --git a/app/src/main/java/com/example/data/pairing/PairingLink.kt b/app/src/main/java/com/example/data/pairing/PairingLink.kt[m
+[1mindex a4a1be1..3a80a4b 100644[m
+[1m--- a/app/src/main/java/com/example/data/pairing/PairingLink.kt[m
+[1m+++ b/app/src/main/java/com/example/data/pairing/PairingLink.kt[m
+[36m@@ -102,6 +102,12 @@[m [mdata class PairingLink([m
+         private const val MAX_TOKEN_BYTES = 256[m
+         private val KNOWN_KEYS = setOf("v", "alias", "host", "ip", "port", "token")[m
+ [m
+[32m+[m[32m        /** True for an RFC 1123 hostname or an IP literal. Never does a DNS lookup. */[m
+[32m+[m[32m        fun isValidHostName(host: String): Boolean = isValidHost(host)[m
+[32m+[m
+[32m+[m[32m        /** True for an IPv4 or IPv6 literal. Never does a DNS lookup. */[m
+[32m+[m[32m        fun isIpAddress(value: String): Boolean = isIpLiteral(value)[m
+[32m+[m
+         /** Builds a validated link. Fails with the same errors [parse] would raise. */[m
+         fun create(alias: String, host: String?, ip: String?, port: Int, token: String): PairingLink {[m
+             val link = PairingLink([m
+[1mdiff --git a/app/src/main/java/com/example/data/rust/MeshHttpClient.kt b/app/src/main/java/com/example/data/rust/MeshHttpClient.kt[m
+[1mindex e4cd2c4..d4edbe8 100644[m
+[1m--- a/app/src/main/java/com/example/data/rust/MeshHttpClient.kt[m
+[1m+++ b/app/src/main/java/com/example/data/rust/MeshHttpClient.kt[m
+[36m@@ -48,7 +48,7 @@[m [mclass MeshHttpClient {[m
+     }[m
+ [m
+     fun health(address: String, port: Int, token: String): Result<MeshNode> = runCatching {[m
+[31m-        val baseUrl = "http://$address:$port"[m
+[32m+[m[32m        val baseUrl = MeshNode.baseUrlFor(address, port)[m
+         val latency = ping(baseUrl)[m
+         val req = Request.Builder()[m
+             .url("$baseUrl/health")[m
+[1mdiff --git a/app/src/main/java/com/example/data/rust/PreferencesStore.kt b/app/src/main/java/com/example/data/rust/PreferencesStore.kt[m
+[1mindex df04abc..27a22fb 100644[m
+[1m--- a/app/src/main/java/com/example/data/rust/PreferencesStore.kt[m
+[1m+++ b/app/src/main/java/com/example/data/rust/PreferencesStore.kt[m
+[36m@@ -8,6 +8,7 @@[m [mimport com.example.data.contracts.PinnedFolder[m
+ import com.example.data.contracts.PinnedShortcut[m
+ import com.example.data.contracts.SharedRootConfig[m
+ import com.example.data.contracts.StartupMode[m
+[32m+[m[32mimport com.example.data.pairing.MagicDnsName[m
+ import org.json.JSONArray[m
+ import org.json.JSONObject[m
+ import java.security.SecureRandom[m
+[36m@@ -50,6 +51,8 @@[m [mclass PreferencesStore(private val context: Context) {[m
+                 dynamicColor = o.optBoolean("dynamicColor", true),[m
+                 useMockDemo = o.optBoolean("useMockDemo", false),[m
+                 tailnetDomain = tailnet,[m
+[32m+[m[32m                magicDnsHost = (MagicDnsName.parseUserInput(o.optString("magicDnsHost", "")) as? MagicDnsName.UserHost.Valid)[m
+[32m+[m[32m                    ?.host.orEmpty(),[m
+             )[m
+         }.getOrElse { freshSettings(generateToken()) }[m
+     }[m
+[36m@@ -79,6 +82,7 @@[m [mclass PreferencesStore(private val context: Context) {[m
+             put("dynamicColor", s.dynamicColor)[m
+             put("useMockDemo", s.useMockDemo)[m
+             put("tailnetDomain", s.tailnetDomain)[m
+[32m+[m[32m            put("magicDnsHost", s.magicDnsHost)[m
+         }[m
+         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()[m
+     }[m
+[1mdiff --git a/app/src/main/java/com/example/ui/MeshViewModel.kt b/app/src/main/java/com/example/ui/MeshViewModel.kt[m
+[1mindex 92a9591..03e4dcf 100644[m
+[1m--- a/app/src/main/java/com/example/ui/MeshViewModel.kt[m
+[1m+++ b/app/src/main/java/com/example/ui/MeshViewModel.kt[m
+[36m@@ -29,8 +29,23 @@[m [mimport com.example.data.contracts.SharedRootConfig[m
+ import com.example.data.contracts.SortField[m
+ import com.example.data.contracts.StartupMode[m
+ import com.example.data.mock.DemoMeshFixtures[m
+[32m+[m[32mimport com.example.data.pairing.LocalPairing[m
+[32m+[m[32mimport com.example.data.pairing.LocalPairingBuilder[m
+[32m+[m[32mimport com.example.data.pairing.LocalPairingResult[m
+[32m+[m[32mimport com.example.data.pairing.MagicDnsName[m
+[32m+[m[32mimport com.example.data.pairing.OkHttpHealthFetcher[m
+[32m+[m[32mimport com.example.data.pairing.PairedNodeFactory[m
+[32m+[m[32mimport com.example.data.pairing.PairingConflict[m
+[32m+[m[32mimport com.example.data.pairing.PairingConflictDetector[m
+[32m+[m[32mimport com.example.data.pairing.PairingException[m
+[32m+[m[32mimport com.example.data.pairing.PairingLink[m
+[32m+[m[32mimport com.example.data.pairing.PairingProbe[m
+[32m+[m[32mimport com.example.data.pairing.ProbeOutcome[m
+[32m+[m[32mimport com.example.data.pairing.ReverseDnsResolver[m
+[32m+[m[32mimport com.example.data.rust.TailscaleAddress[m
+ import com.example.di.AppContainer[m
+ import com.example.ui.util.FormatUtils[m
+[32m+[m[32mimport kotlinx.coroutines.Dispatchers[m
+ import kotlinx.coroutines.Job[m
+ import kotlinx.coroutines.delay[m
+ import kotlinx.coroutines.flow.MutableStateFlow[m
+[36m@@ -41,6 +56,7 @@[m [mimport kotlinx.coroutines.flow.combine[m
+ import kotlinx.coroutines.flow.stateIn[m
+ import kotlinx.coroutines.flow.update[m
+ import kotlinx.coroutines.launch[m
+[32m+[m[32mimport kotlinx.coroutines.withContext[m
+ import java.io.File[m
+ [m
+ enum class AppTab { HOME, BROWSE, OFFLINE }[m
+[36m@@ -81,6 +97,27 @@[m [mdata class GalleryUiState([m
+     val activeIndex: Int = 0,[m
+ )[m
+ [m
+[32m+[m[32m/** A scanned, pasted or typed pairing link waiting for the user's confirmation. */[m
+[32m+[m[32m@Immutable[m
+[32m+[m[32mdata class PairingDraft([m
+[32m+[m[32m    val link: PairingLink,[m
+[32m+[m[32m    /** Null while `/health` is still being checked. */[m
+[32m+[m[32m    val outcome: ProbeOutcome? = null,[m
+[32m+[m[32m    /** Every address this phone is known by, to recognise our own link. */[m
+[32m+[m[32m    val selfAddresses: List<String> = emptyList(),[m
+[32m+[m[32m    val selfPort: Int = 0,[m
+[32m+[m[32m)[m
+[32m+[m
+[32m+[m[32m/** What the "Show pairing QR" / "Copy link" actions can use right now. */[m
+[32m+[m[32m@Immutable[m
+[32m+[m[32mdata class LocalPairingUi([m
+[32m+[m[32m    val detecting: Boolean = true,[m
+[32m+[m[32m    /** A reverse-DNS lookup for our MagicDNS name is still running. */[m
+[32m+[m[32m    val resolvingHost: Boolean = false,[m
+[32m+[m[32m    val pairing: LocalPairing? = null,[m
+[32m+[m[32m    val unavailableReason: String? = null,[m
+[32m+[m[32m)[m
+[32m+[m
+ class MeshViewModel(private val container: AppContainer) : ViewModel() {[m
+     private val _activeTab = MutableStateFlow(AppTab.HOME)[m
+     val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()[m
+[36m@@ -116,6 +153,30 @@[m [mclass MeshViewModel(private val container: AppContainer) : ViewModel() {[m
+     private val _gallery = MutableStateFlow(GalleryUiState())[m
+     val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()[m
+ [m
+[32m+[m[32m    // --- Pairing ---[m
+[32m+[m[32m    private class TailscaleSnapshot(val ip: String?, val ptrHost: String?, val detecting: Boolean, val resolving: Boolean)[m
+[32m+[m
+[32m+[m[32m    private val tailscaleSnapshot = MutableStateFlow(TailscaleSnapshot(null, null, detecting = true, resolving = false))[m
+[32m+[m[32m    private val reverseDns = ReverseDnsResolver()[m
+[32m+[m[32m    private val pairingProbe by lazy { PairingProbe(OkHttpHealthFetcher(container.httpClient.okHttp)) }[m
+[32m+[m[32m    private var lastPtr: Pair<String, String>? = null[m
+[32m+[m[32m    private var localPairingJob: Job? = null[m
+[32m+[m[32m    private var pairingJob: Job? = null[m
+[32m+[m
+[32m+[m[32m    private val _pairing = MutableStateFlow<PairingDraft?>(null)[m
+[32m+[m[32m    val pairing: StateFlow<PairingDraft?> = _pairing.asStateFlow()[m
+[32m+[m
+[32m+[m[32m    val localPairing: StateFlow<LocalPairingUi> = combine(container.settings, tailscaleSnapshot) { s, t ->[m
+[32m+[m[32m        if (t.detecting) {[m
+[32m+[m[32m            LocalPairingUi(detecting = true)[m
+[32m+[m[32m        } else {[m
+[32m+[m[32m            when (val r = LocalPairingBuilder.build(s.localAlias, s.magicDnsHost, t.ptrHost, t.ip, s.serverPort, s.serverToken)) {[m
+[32m+[m[32m                is LocalPairingResult.Ready -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, pairing = r.pairing)[m
+[32m+[m[32m                is LocalPairingResult.Unavailable -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, unavailableReason = r.reason)[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalPairingUi())[m
+[32m+[m
+     private var searchJob: Job? = null[m
+     private val directoryCache = object : LinkedHashMap<String, List<FileItem>>(48, 0.75f, true) {[m
+         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<FileItem>>?): Boolean =[m
+[36m@@ -711,7 +772,7 @@[m [mclass MeshViewModel(private val container: AppContainer) : ViewModel() {[m
+     fun regenerateServerToken() {[m
+         val token = container.serverController.regenerateToken()[m
+         container.updateSettings { it.copy(serverToken = token) }[m
+[31m-        showMessage("Generated new auth token")[m
+[32m+[m[32m        showMessage("New auth token is active. Paired devices must pair again.")[m
+     }[m
+ [m
+     fun copyToken(context: Context, token: String) {[m
+[36m@@ -720,6 +781,141 @@[m [mclass MeshViewModel(private val container: AppContainer) : ViewModel() {[m
+         showMessage("Auth token copied")[m
+     }[m
+ [m
+[32m+[m[32m    // --- Pairing: this device's own link ---[m
+[32m+[m
+[32m+[m[32m    /**[m
+[32m+[m[32m     * Re-detects the Tailscale IP and, unless the user set a hostname, looks up our `*.ts.net` name.[m
+[32m+[m[32m     * The link is usable immediately (IP only); the name is added when the lookup answers, so opening[m
+[32m+[m[32m     * the QR sheet never waits for DNS.[m
+[32m+[m[32m     */[m
+[32m+[m[32m    fun refreshLocalPairing() {[m
+[32m+[m[32m        localPairingJob?.cancel()[m
+[32m+[m[32m        localPairingJob = viewModelScope.launch {[m
+[32m+[m[32m            val ip = withContext(Dispatchers.IO) { TailscaleAddress.detectIPv4() }[m
+[32m+[m[32m            val userHostSet = MagicDnsName.parseUserInput(settings.value.magicDnsHost) is MagicDnsName.UserHost.Valid[m
+[32m+[m[32m            val lookupNeeded = ip != null && !userHostSet[m
+[32m+[m[32m            val known = lastPtr?.takeIf { it.first == ip }?.second[m
+[32m+[m[32m            tailscaleSnapshot.value = TailscaleSnapshot(ip, known, detecting = false, resolving = lookupNeeded)[m
+[32m+[m[32m            if (ip != null && lookupNeeded) {[m
+[32m+[m[32m                val host = withContext(Dispatchers.IO) { reverseDns.resolveTsNet(ip) }[m
+[32m+[m[32m                if (host != null) lastPtr = ip to host[m
+[32m+[m[32m                tailscaleSnapshot.value = TailscaleSnapshot(ip, host, detecting = false, resolving = false)[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /** Returns an error message to show next to the field, or null when saved. */[m
+[32m+[m[32m    fun setMagicDnsHost(raw: String): String? = when (val parsed = MagicDnsName.parseUserInput(raw)) {[m
+[32m+[m[32m        is MagicDnsName.UserHost.Invalid -> parsed.message[m
+[32m+[m[32m        is MagicDnsName.UserHost.Cleared -> {[m
+[32m+[m[32m            container.updateSettings { it.copy(magicDnsHost = "") }[m
+[32m+[m[32m            refreshLocalPairing()[m
+[32m+[m[32m            showMessage("MagicDNS hostname cleared. Pairing links will use the IP only.")[m
+[32m+[m[32m            null[m
+[32m+[m[32m        }[m
+[32m+[m[32m        is MagicDnsName.UserHost.Valid -> {[m
+[32m+[m[32m            container.updateSettings { it.copy(magicDnsHost = parsed.host) }[m
+[32m+[m[32m            refreshLocalPairing()[m
+[32m+[m[32m            showMessage("MagicDNS hostname saved")[m
+[32m+[m[32m            null[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    fun copyPairingLink(context: Context) {[m
+[32m+[m[32m        val ui = localPairing.value[m
+[32m+[m[32m        val link = ui.pairing?.link[m
+[32m+[m[32m        if (link == null) {[m
+[32m+[m[32m            showMessage(ui.unavailableReason ?: "Still detecting the Tailscale address, try again in a moment")[m
+[32m+[m[32m            return[m
+[32m+[m[32m        }[m
+[32m+[m[32m        val cm = context.getSystemService(ClipboardManager::class.java)[m
+[32m+[m[32m        val clip = ClipData.newPlainText("MeshFiles pairing link", link.toUri())[m
+[32m+[m[32m        // Ask Android 13+ not to show the token in the clipboard preview.[m
+[32m+[m[32m        clip.description.extras = android.os.PersistableBundle().apply {[m
+[32m+[m[32m            putBoolean("android.content.extra.IS_SENSITIVE", true)[m
+[32m+[m[32m        }[m
+[32m+[m[32m        cm.setPrimaryClip(clip)[m
+[32m+[m[32m        showMessage("Pairing link copied. It contains your auth token, so only share it with devices you trust.")[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // --- Pairing: adding another device ---[m
+[32m+[m
+[32m+[m[32m    /** Parses a scanned, pasted or deep-linked URI. Returns an error message, or null when the confirmation was opened. */[m
+[32m+[m[32m    fun startPairing(raw: String): String? {[m
+[32m+[m[32m        val link = try {[m
+[32m+[m[32m            PairingLink.parse(raw)[m
+[32m+[m[32m        } catch (e: PairingException) {[m
+[32m+[m[32m            return e.error.message[m
+[32m+[m[32m        }[m
+[32m+[m[32m        beginPairing(link)[m
+[32m+[m[32m        return null[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /** Manual entry goes through the same validation and confirmation as a link. */[m
+[32m+[m[32m    fun startManualPairing(alias: String, address: String, portText: String, token: String): String? {[m
+[32m+[m[32m        val target = address.trim()[m
+[32m+[m[32m        val port = portText.trim().toIntOrNull() ?: return "Port must be a number from 1 to 65535"[m
+[32m+[m[32m        val isIp = PairingLink.isIpAddress(target)[m
+[32m+[m[32m        return try {[m
+[32m+[m[32m            beginPairing([m
+[32m+[m[32m                PairingLink.create([m
+[32m+[m[32m                    alias = alias.trim().ifEmpty { target }.take(64),[m
+[32m+[m[32m                    host = if (isIp) null else target,[m
+[32m+[m[32m                    ip = if (isIp) target else null,[m
+[32m+[m[32m                    port = port,[m
+[32m+[m[32m                    token = token,[m
+[32m+[m[32m                ),[m
+[32m+[m[32m            )[m
+[32m+[m[32m            null[m
+[32m+[m[32m        } catch (e: PairingException) {[m
+[32m+[m[32m            e.error.message[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    private fun beginPairing(link: PairingLink) {[m
+[32m+[m[32m        pairingJob?.cancel()[m
+[32m+[m[32m        _pairing.value = PairingDraft(link, selfPort = settings.value.serverPort)[m
+[32m+[m[32m        pairingJob = viewModelScope.launch {[m
+[32m+[m[32m            val (outcome, self) = withContext(Dispatchers.IO) {[m
+[32m+[m[32m                pairingProbe.probe(link) to selfAddresses()[m
+[32m+[m[32m            }[m
+[32m+[m[32m            _pairing.update { d -> if (d != null && d.link == link) d.copy(outcome = outcome, selfAddresses = self) else d }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    private fun selfAddresses(): List<String> = listOfNotNull([m
+[32m+[m[32m        TailscaleAddress.detectIPv4(),[m
+[32m+[m[32m        settings.value.magicDnsHost.ifBlank { null },[m
+[32m+[m[32m        lastPtr?.second,[m
+[32m+[m[32m        nodeById("local")?.address,[m
+[32m+[m[32m    ).distinct()[m
+[32m+[m
+[32m+[m[32m    fun retryPairing() {[m
+[32m+[m[32m        _pairing.value?.link?.let { beginPairing(it) }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    fun cancelPairing() {[m
+[32m+[m[32m        pairingJob?.cancel()[m
+[32m+[m[32m        _pairing.value = null[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    /** Saves the pending device. Replaces an existing peer only if the conflict check says so; the UI has asked about it. */[m
+[32m+[m[32m    fun confirmPairing(alias: String) {[m
+[32m+[m[32m        val draft = _pairing.value ?: return[m
+[32m+[m[32m        val outcome = draft.outcome ?: return[m
+[32m+[m[32m        if (outcome is ProbeOutcome.Unauthorized) return[m
+[32m+[m[32m        val peers = container.nodeDiscovery.nodes.value.filter { !it.isLocal && !it.id.startsWith("demo_") }[m
+[32m+[m[32m        val conflict = PairingConflictDetector.detect(draft.link, alias, peers, draft.selfAddresses, draft.selfPort)[m
+[32m+[m[32m        if (conflict is PairingConflict.OwnDevice) return[m
+[32m+[m[32m        val replacing = (conflict as? PairingConflict.ExistingPeer)?.peer[m
+[32m+[m[32m        val node = PairedNodeFactory.build(draft.link, alias, outcome, replacing)[m
+[32m+[m[32m        _pairing.value = null[m
+[32m+[m[32m        viewModelScope.launch {[m
+[32m+[m[32m            container.nodeDiscovery.upsertPeer(node)[m
+[32m+[m[32m            showMessage(if (replacing != null) "Updated ${node.alias}" else "Added ${node.alias}")[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+     fun setPrefetchWindow(radius: Int) {[m
+         container.updateSettings { it.copy(prefetchWindow = radius.coerceIn(1, 5)) }[m
+     }[m
+[1mdiff --git a/app/src/main/java/com/example/ui/screens/HomeScreen.kt b/app/src/main/java/com/example/ui/screens/HomeScreen.kt[m
+[1mindex 16fd9d7..7a2bad7 100644[m
+[1m--- a/app/src/main/java/com/example/ui/screens/HomeScreen.kt[m
+[1m+++ b/app/src/main/java/com/example/ui/screens/HomeScreen.kt[m
+[36m@@ -87,6 +87,9 @@[m [mfun HomeScreen([m
+     onTestPeer: suspend (String, Int, String) -> Result<MeshNode>,[m
+     onUpsertPeer: (MeshNode) -> Unit,[m
+     onRemovePeer: (String) -> Unit,[m
+[32m+[m[32m    onStartPairing: (String) -> String?,[m
+[32m+[m[32m    onStartManualPairing: (alias: String, address: String, port: String, token: String) -> String?,[m
+[32m+[m[32m    onShowMessage: (String) -> Unit,[m
+ ) {[m
+     val context = LocalContext.current[m
+     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current[m
+[36m@@ -99,7 +102,10 @@[m [mfun HomeScreen([m
+         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }[m
+     }[m
+     var editingPeer by remember { mutableStateOf<MeshNode?>(null) }[m
+[31m-    var showAddPeer by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var showAddDevice by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var showPasteLink by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var showManualEntry by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var showCameraScanner by remember { mutableStateOf(false) }[m
+ [m
+     val hasAllFiles = remember(permissionRevision) {[m
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {[m
+[36m@@ -237,12 +243,12 @@[m [mfun HomeScreen([m
+                         fontWeight = FontWeight.SemiBold,[m
+                     )[m
+                     FilledTonalButton([m
+[31m-                        onClick = { showAddPeer = true },[m
+[32m+[m[32m                        onClick = { showAddDevice = true },[m
+                         modifier = Modifier.testTag("add_peer_button"),[m
+                     ) {[m
+                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))[m
+                         Spacer(Modifier.width(4.dp))[m
+[31m-                        Text("Add peer")[m
+[32m+[m[32m                        Text("Add device")[m
+                     }[m
+                 }[m
+             }[m
+[36m@@ -341,18 +347,48 @@[m [mfun HomeScreen([m
+         }[m
+     }[m
+ [m
+[31m-    if (showAddPeer || editingPeer != null) {[m
+[32m+[m[32m    if (editingPeer != null) {[m
+         PeerEditorDialog([m
+             initial = editingPeer,[m
+[31m-            onDismiss = {[m
+[31m-                showAddPeer = false[m
+[31m-                editingPeer = null[m
+[31m-            },[m
+[32m+[m[32m            onDismiss = { editingPeer = null },[m
+             onTest = onTestPeer,[m
+             onSave = onUpsertPeer,[m
+             onDelete = onRemovePeer,[m
+         )[m
+     }[m
+[32m+[m
+[32m+[m[32m    if (showAddDevice) {[m
+[32m+[m[32m        AddDeviceDialog([m
+[32m+[m[32m            onScanQr = {[m
+[32m+[m[32m                showAddDevice = false[m
+[32m+[m[32m                GoogleCodeScanner.start([m
+[32m+[m[32m                    context = context,[m
+[32m+[m[32m                    onResult = { raw ->[m
+[32m+[m[32m                        onStartPairing(raw)?.let { onShowMessage("Not a MeshFiles pairing QR code ($it)") }[m
+[32m+[m[32m                    },[m
+[32m+[m[32m                    onUnavailable = { showCameraScanner = true },[m
+[32m+[m[32m                )[m
+[32m+[m[32m            },[m
+[32m+[m[32m            onPasteLink = {[m
+[32m+[m[32m                showAddDevice = false[m
+[32m+[m[32m                showPasteLink = true[m
+[32m+[m[32m            },[m
+[32m+[m[32m            onManual = {[m
+[32m+[m[32m                showAddDevice = false[m
+[32m+[m[32m                showManualEntry = true[m
+[32m+[m[32m            },[m
+[32m+[m[32m            onDismiss = { showAddDevice = false },[m
+[32m+[m[32m        )[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if (showPasteLink) {[m
+[32m+[m[32m        PastePairingLinkDialog(onSubmit = onStartPairing, onDismiss = { showPasteLink = false })[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if (showManualEntry) {[m
+[32m+[m[32m        ManualPairingDialog(onSubmit = onStartManualPairing, onDismiss = { showManualEntry = false })[m
+[32m+[m[32m    }[m
+[32m+[m[32m    if (showCameraScanner) {[m
+[32m+[m[32m        QrScannerDialog(onScanned = onStartPairing, onDismiss = { showCameraScanner = false })[m
+[32m+[m[32m    }[m
+ }[m
+ [m
+ @Composable[m
+[1mdiff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt[m
+[1mindex be621af..a2d7e5a 100644[m
+[1m--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt[m
+[1m+++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt[m
+[36m@@ -17,6 +17,8 @@[m [mimport androidx.compose.material.icons.Icons[m
+ import androidx.compose.material.icons.automirrored.rounded.ArrowBack[m
+ import androidx.compose.material.icons.rounded.Add[m
+ import androidx.compose.material.icons.rounded.ContentCopy[m
+[32m+[m[32mimport androidx.compose.material.icons.rounded.Link[m
+[32m+[m[32mimport androidx.compose.material.icons.rounded.QrCode2[m
+ import androidx.compose.material.icons.rounded.Refresh[m
+ import androidx.compose.material.icons.rounded.Terminal[m
+ import androidx.compose.material3.AlertDialog[m
+[36m@@ -24,9 +26,11 @@[m [mimport androidx.compose.material3.Button[m
+ import androidx.compose.material3.CardDefaults[m
+ import androidx.compose.material3.ElevatedCard[m
+ import androidx.compose.material3.ExperimentalMaterial3Api[m
+[32m+[m[32mimport androidx.compose.material3.FilledTonalButton[m
+ import androidx.compose.material3.Icon[m
+ import androidx.compose.material3.IconButton[m
+ import androidx.compose.material3.MaterialTheme[m
+[32m+[m[32mimport androidx.compose.material3.OutlinedButton[m
+ import androidx.compose.material3.OutlinedTextField[m
+ import androidx.compose.material3.RadioButton[m
+ import androidx.compose.material3.Scaffold[m
+[36m@@ -36,6 +40,7 @@[m [mimport androidx.compose.material3.Text[m
+ import androidx.compose.material3.TextButton[m
+ import androidx.compose.material3.TopAppBar[m
+ import androidx.compose.runtime.Composable[m
+[32m+[m[32mimport androidx.compose.runtime.LaunchedEffect[m
+ import androidx.compose.runtime.getValue[m
+ import androidx.compose.runtime.mutableStateOf[m
+ import androidx.compose.runtime.remember[m
+[36m@@ -56,6 +61,7 @@[m [mimport com.example.data.contracts.StartupMode[m
+ import com.example.data.rust.MeshFilesNativeBridge[m
+ import com.example.data.rust.TailscaleAddress[m
+ import com.example.service.ShizukuHelper[m
+[32m+[m[32mimport com.example.ui.LocalPairingUi[m
+ import com.example.ui.util.FormatUtils[m
+ import kotlin.math.abs[m
+ import kotlin.math.roundToInt[m
+[36m@@ -66,6 +72,7 @@[m [mfun SettingsScreen([m
+     settings: AppSettings,[m
+     serverStatus: ServerStatus,[m
+     sharedRoots: List<SharedRootConfig>,[m
+[32m+[m[32m    localPairing: LocalPairingUi,[m
+     onClose: () -> Unit,[m
+     onToggleServer: (Boolean) -> Unit,[m
+     onCopyToken: (String) -> Unit,[m
+[36m@@ -80,11 +87,19 @@[m [mfun SettingsScreen([m
+     onSetDynamicColor: (Boolean) -> Unit,[m
+     onSetUseMockDemo: (Boolean) -> Unit,[m
+     onSetDeviceIdentity: (alias: String, prefix: String, tailnetDomain: String) -> Unit,[m
+[32m+[m[32m    onRefreshLocalPairing: () -> Unit,[m
+[32m+[m[32m    onCopyPairingLink: () -> Unit,[m
+[32m+[m[32m    onSetMagicDnsHost: (String) -> String?,[m
+ ) {[m
+     BackHandler { onClose() }[m
+     val context = LocalContext.current[m
+     val shizukuStatus = remember { ShizukuHelper.check(context) }[m
+     var showAddRoot by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var showPairingQr by remember { mutableStateOf(false) }[m
+[32m+[m[32m    var confirmRegenerate by remember { mutableStateOf(false) }[m
+[32m+[m
+[32m+[m[32m    // Warm up the Tailscale IP / MagicDNS lookup so the QR sheet is ready when it is opened.[m
+[32m+[m[32m    LaunchedEffect(Unit) { onRefreshLocalPairing() }[m
+ [m
+     // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.[m
+     val tailscaleIp = remember { TailscaleAddress.detectIPv4() }[m
+[36m@@ -232,6 +247,33 @@[m [mfun SettingsScreen([m
+                         serverStatus.lastError?.let { err ->[m
+                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)[m
+                         }[m
+[32m+[m[32m                        var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }[m
+[32m+[m[32m                        var magicError by remember { mutableStateOf<String?>(null) }[m
+[32m+[m[32m                        val shownMagicError = magicError[m
+[32m+[m[32m                        OutlinedTextField([m
+[32m+[m[32m                            value = magicField,[m
+[32m+[m[32m                            onValueChange = {[m
+[32m+[m[32m                                magicField = it[m
+[32m+[m[32m                                magicError = null[m
+[32m+[m[32m                            },[m
+[32m+[m[32m                            label = { Text("MagicDNS hostname (optional)") },[m
+[32m+[m[32m                            placeholder = { Text("my-phone.tail1234.ts.net") },[m
+[32m+[m[32m                            singleLine = true,[m
+[32m+[m[32m                            isError = shownMagicError != null,[m
+[32m+[m[32m                            supportingText = {[m
+[32m+[m[32m                                Text([m
+[32m+[m[32m                                    shownMagicError[m
+[32m+[m[32m                                        ?: "Put in the pairing link. Leave blank to pair by Tailscale IP, or to detect the name automatically.",[m
+[32m+[m[32m                                )[m
+[32m+[m[32m                            },[m
+[32m+[m[32m                            trailingIcon = {[m
+[32m+[m[32m                                TextButton([m
+[32m+[m[32m                                    onClick = { magicError = onSetMagicDnsHost(magicField) },[m
+[32m+[m[32m                                    enabled = magicField.trim() != settings.magicDnsHost,[m
+[32m+[m[32m                                ) { Text("Save") }[m
+[32m+[m[32m                            },[m
+[32m+[m[32m                            modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),[m
+[32m+[m[32m                        )[m
+                         Row([m
+                             modifier = Modifier.fillMaxWidth(),[m
+                             verticalAlignment = Alignment.CenterVertically,[m
+[36m@@ -248,9 +290,30 @@[m [mfun SettingsScreen([m
+                             IconButton(onClick = { onCopyToken(settings.serverToken) }) {[m
+                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")[m
+                             }[m
+[31m-                            IconButton(onClick = onRegenerateToken) {[m
+[31m-                                Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate auth token")[m
+[31m-                            }[m
+[32m+[m[32m                        }[m
+[32m+[m[32m                        FilledTonalButton([m
+[32m+[m[32m                            onClick = { showPairingQr = true },[m
+[32m+[m[32m                            modifier = Modifier.fillMaxWidth().testTag("settings_show_pairing_qr"),[m
+[32m+[m[32m                        ) {[m
+[32m+[m[32m                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))[m
+[32m+[m[32m                            Spacer(Modifier.width(8.dp))[m
+[32m+[m[32m                            Text("Show pairing QR")[m
+[32m+[m[32m                        }[m
+[32m+[m[32m                        OutlinedButton([m
+[32m+[m[32m                            onClick = onCopyPairingLink,[m
+[32m+[m[32m                            modifier = Modifier.fillMaxWidth().testTag("settings_copy_pairing_link"),[m
+[32m+[m[32m                        ) {[m
+[32m+[m[32m                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))[m
+[32m+[m[32m                            Spacer(Modifier.width(8.dp))[m
+[32m+[m[32m                            Text("Copy pairing link")[m
+[32m+[m[32m                        }[m
+[32m+[m[32m                        TextButton([m
+[32m+[m[32m                            onClick = { confirmRegenerate = true },[m
+[32m+[m[32m                            modifier = Modifier.testTag("settings_regenerate_token"),[m
+[32m+[m[32m                        ) {[m
+[32m+[m[32m                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))[m
+[32m+[m[32m                            Spacer(Modifier.width(8.dp))[m
+[32m+[m[32m                            Text("Regenerate token")[m
+                         }[m
+                     }[m
+                 }[m
+[36m@@ -430,6 +493,38 @@[m [mfun SettingsScreen([m
+         }[m
+     }[m
+ [m
+[32m+[m[32m    if (showPairingQr) {[m
+[32m+[m[32m        ShowPairingQrDialog([m
+[32m+[m[32m            state = localPairing,[m
+[32m+[m[32m            serverRunning = serverStatus.running,[m
+[32m+[m[32m            onRefresh = onRefreshLocalPairing,[m
+[32m+[m[32m            onCopyLink = onCopyPairingLink,[m
+[32m+[m[32m            onDismiss = { showPairingQr = false },[m
+[32m+[m[32m        )[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    if (confirmRegenerate) {[m
+[32m+[m[32m        AlertDialog([m
+[32m+[m[32m            onDismissRequest = { confirmRegenerate = false },[m
+[32m+[m[32m            title = { Text("Regenerate auth token?") },[m
+[32m+[m[32m            text = {[m
+[32m+[m[32m                Text([m
+[32m+[m[32m                    "Devices already paired with this phone will stop working until you pair them again " +[m
+[32m+[m[32m                        "with a new QR code or link. The new token takes effect right away.",[m
+[32m+[m[32m                )[m
+[32m+[m[32m            },[m
+[32m+[m[32m            confirmButton = {[m
+[32m+[m[32m                Button([m
+[32m+[m[32m                    onClick = {[m
+[32m+[m[32m                        confirmRegenerate = false[m
+[32m+[m[32m                        onRegenerateToken()[m
+[32m+[m[32m                    },[m
+[32m+[m[32m                ) { Text("Regenerate") }[m
+[32m+[m[32m            },[m
+[32m+[m[32m            dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text("Cancel") } },[m
+[32m+[m[32m        )[m
+[32m+[m[32m    }[m
+[32m+[m
+     if (showAddRoot) {[m
+         var label by remember { mutableStateOf("") }[m
+         var path by remember { mutableStateOf("/storage/emulated/0/") }[m
+[1mdiff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml[m
+[1mindex e7714d6..1c5b5d3 100644[m
+[1m--- a/gradle/libs.versions.toml[m
+[1m+++ b/gradle/libs.versions.toml[m
+[36m@@ -41,6 +41,8 @@[m [mgoogleServices = "4.5.0"[m
+ credentials = "1.5.0"[m
+ googleid = "1.1.1"[m
+ media3 = "1.5.1"[m
+[32m+[m[32mzxingCore = "3.5.4"[m
+[32m+[m[32mplayServicesCodeScanner = "16.1.0"[m
+ [m
+ [m
+ [libraries][m
+[36m@@ -97,6 +99,8 @@[m [mandroidx-credentials-play-services = { group = "androidx.credentials", name = "c[m
+ googleid = { group = "com.google.android.libraries.identity.googleid", name = "googleid", version.ref = "googleid" }[m
+ media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }[m
+ media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }[m
+[32m+[m[32mzxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }[m
+[32m+[m[32mplay-services-code-scanner = { group = "com.google.android.gms", name = "play-services-code-scanner", version.ref = "playServicesCodeScanner" }[m
+ [m
+ [m
+ [plugins][m

@@ -29,8 +29,23 @@ import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.SortField
 import com.example.data.contracts.StartupMode
 import com.example.data.mock.DemoMeshFixtures
+import com.example.data.pairing.LocalPairing
+import com.example.data.pairing.LocalPairingBuilder
+import com.example.data.pairing.LocalPairingResult
+import com.example.data.pairing.MagicDnsName
+import com.example.data.pairing.OkHttpHealthFetcher
+import com.example.data.pairing.PairedNodeFactory
+import com.example.data.pairing.PairingConflict
+import com.example.data.pairing.PairingConflictDetector
+import com.example.data.pairing.PairingException
+import com.example.data.pairing.PairingLink
+import com.example.data.pairing.PairingProbe
+import com.example.data.pairing.ProbeOutcome
+import com.example.data.pairing.ReverseDnsResolver
+import com.example.data.rust.TailscaleAddress
 import com.example.di.AppContainer
 import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +56,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class AppTab { HOME, BROWSE, OFFLINE }
@@ -81,6 +97,27 @@ data class GalleryUiState(
     val activeIndex: Int = 0,
 )
 
+/** A scanned, pasted or typed pairing link waiting for the user's confirmation. */
+@Immutable
+data class PairingDraft(
+    val link: PairingLink,
+    /** Null while `/health` is still being checked. */
+    val outcome: ProbeOutcome? = null,
+    /** Every address this phone is known by, to recognise our own link. */
+    val selfAddresses: List<String> = emptyList(),
+    val selfPort: Int = 0,
+)
+
+/** What the "Show pairing QR" / "Copy link" actions can use right now. */
+@Immutable
+data class LocalPairingUi(
+    val detecting: Boolean = true,
+    /** A reverse-DNS lookup for our MagicDNS name is still running. */
+    val resolvingHost: Boolean = false,
+    val pairing: LocalPairing? = null,
+    val unavailableReason: String? = null,
+)
+
 class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private val _activeTab = MutableStateFlow(AppTab.HOME)
     val activeTab: StateFlow<AppTab> = _activeTab.asStateFlow()
@@ -115,6 +152,30 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _gallery = MutableStateFlow(GalleryUiState())
     val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
+
+    // --- Pairing ---
+    private class TailscaleSnapshot(val ip: String?, val ptrHost: String?, val detecting: Boolean, val resolving: Boolean)
+
+    private val tailscaleSnapshot = MutableStateFlow(TailscaleSnapshot(null, null, detecting = true, resolving = false))
+    private val reverseDns = ReverseDnsResolver()
+    private val pairingProbe by lazy { PairingProbe(OkHttpHealthFetcher(container.httpClient.okHttp)) }
+    private var lastPtr: Pair<String, String>? = null
+    private var localPairingJob: Job? = null
+    private var pairingJob: Job? = null
+
+    private val _pairing = MutableStateFlow<PairingDraft?>(null)
+    val pairing: StateFlow<PairingDraft?> = _pairing.asStateFlow()
+
+    val localPairing: StateFlow<LocalPairingUi> = combine(container.settings, tailscaleSnapshot) { s, t ->
+        if (t.detecting) {
+            LocalPairingUi(detecting = true)
+        } else {
+            when (val r = LocalPairingBuilder.build(s.localAlias, s.magicDnsHost, t.ptrHost, t.ip, s.serverPort, s.serverToken)) {
+                is LocalPairingResult.Ready -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, pairing = r.pairing)
+                is LocalPairingResult.Unavailable -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, unavailableReason = r.reason)
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalPairingUi())
 
     private var searchJob: Job? = null
     private val directoryCache = object : LinkedHashMap<String, List<FileItem>>(48, 0.75f, true) {
@@ -711,13 +772,148 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun regenerateServerToken() {
         val token = container.serverController.regenerateToken()
         container.updateSettings { it.copy(serverToken = token) }
-        showMessage("Generated new auth token")
+        showMessage("New auth token is active. Paired devices must pair again.")
     }
 
     fun copyToken(context: Context, token: String) {
         val cm = context.getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("MeshFiles Token", token))
         showMessage("Auth token copied")
+    }
+
+    // --- Pairing: this device's own link ---
+
+    /**
+     * Re-detects the Tailscale IP and, unless the user set a hostname, looks up our `*.ts.net` name.
+     * The link is usable immediately (IP only); the name is added when the lookup answers, so opening
+     * the QR sheet never waits for DNS.
+     */
+    fun refreshLocalPairing() {
+        localPairingJob?.cancel()
+        localPairingJob = viewModelScope.launch {
+            val ip = withContext(Dispatchers.IO) { TailscaleAddress.detectIPv4() }
+            val userHostSet = MagicDnsName.parseUserInput(settings.value.magicDnsHost) is MagicDnsName.UserHost.Valid
+            val lookupNeeded = ip != null && !userHostSet
+            val known = lastPtr?.takeIf { it.first == ip }?.second
+            tailscaleSnapshot.value = TailscaleSnapshot(ip, known, detecting = false, resolving = lookupNeeded)
+            if (ip != null && lookupNeeded) {
+                val host = withContext(Dispatchers.IO) { reverseDns.resolveTsNet(ip) }
+                if (host != null) lastPtr = ip to host
+                tailscaleSnapshot.value = TailscaleSnapshot(ip, host, detecting = false, resolving = false)
+            }
+        }
+    }
+
+    /** Returns an error message to show next to the field, or null when saved. */
+    fun setMagicDnsHost(raw: String): String? = when (val parsed = MagicDnsName.parseUserInput(raw)) {
+        is MagicDnsName.UserHost.Invalid -> parsed.message
+        is MagicDnsName.UserHost.Cleared -> {
+            container.updateSettings { it.copy(magicDnsHost = "") }
+            refreshLocalPairing()
+            showMessage("MagicDNS hostname cleared. Pairing links will use the IP only.")
+            null
+        }
+        is MagicDnsName.UserHost.Valid -> {
+            container.updateSettings { it.copy(magicDnsHost = parsed.host) }
+            refreshLocalPairing()
+            showMessage("MagicDNS hostname saved")
+            null
+        }
+    }
+
+    fun copyPairingLink(context: Context) {
+        val ui = localPairing.value
+        val link = ui.pairing?.link
+        if (link == null) {
+            showMessage(ui.unavailableReason ?: "Still detecting the Tailscale address, try again in a moment")
+            return
+        }
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        val clip = ClipData.newPlainText("MeshFiles pairing link", link.toUri())
+        // Ask Android 13+ not to show the token in the clipboard preview.
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        cm.setPrimaryClip(clip)
+        showMessage("Pairing link copied. It contains your auth token, so only share it with devices you trust.")
+    }
+
+    // --- Pairing: adding another device ---
+
+    /** Parses a scanned, pasted or deep-linked URI. Returns an error message, or null when the confirmation was opened. */
+    fun startPairing(raw: String): String? {
+        val link = try {
+            PairingLink.parse(raw)
+        } catch (e: PairingException) {
+            return e.error.message
+        }
+        beginPairing(link)
+        return null
+    }
+
+    /** Manual entry goes through the same validation and confirmation as a link. */
+    fun startManualPairing(alias: String, address: String, portText: String, token: String): String? {
+        val target = address.trim()
+        val port = portText.trim().toIntOrNull() ?: return "Port must be a number from 1 to 65535"
+        val isIp = PairingLink.isIpAddress(target)
+        return try {
+            beginPairing(
+                PairingLink.create(
+                    alias = alias.trim().ifEmpty { target }.take(64),
+                    host = if (isIp) null else target,
+                    ip = if (isIp) target else null,
+                    port = port,
+                    token = token,
+                ),
+            )
+            null
+        } catch (e: PairingException) {
+            e.error.message
+        }
+    }
+
+    private fun beginPairing(link: PairingLink) {
+        pairingJob?.cancel()
+        _pairing.value = PairingDraft(link, selfPort = settings.value.serverPort)
+        pairingJob = viewModelScope.launch {
+            val (outcome, self) = withContext(Dispatchers.IO) {
+                pairingProbe.probe(link) to selfAddresses()
+            }
+            _pairing.update { d -> if (d != null && d.link == link) d.copy(outcome = outcome, selfAddresses = self) else d }
+        }
+    }
+
+    private fun selfAddresses(): List<String> = listOfNotNull(
+        TailscaleAddress.detectIPv4(),
+        settings.value.magicDnsHost.ifBlank { null },
+        lastPtr?.second,
+        nodeById("local")?.address,
+    ).distinct()
+
+    fun retryPairing() {
+        _pairing.value?.link?.let { beginPairing(it) }
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        _pairing.value = null
+    }
+
+    /** Saves the pending device. Replaces an existing peer only if the conflict check says so; the UI has asked about it. */
+    fun confirmPairing(alias: String) {
+        val draft = _pairing.value ?: return
+        val outcome = draft.outcome ?: return
+        if (outcome is ProbeOutcome.Unauthorized) return
+        val peers = container.nodeDiscovery.nodes.value.filter { !it.isLocal && !it.id.startsWith("demo_") }
+        val conflict = PairingConflictDetector.detect(draft.link, alias, peers, draft.selfAddresses, draft.selfPort)
+        if (conflict is PairingConflict.OwnDevice) return
+        val replacing = (conflict as? PairingConflict.ExistingPeer)?.peer
+        val node = PairedNodeFactory.build(draft.link, alias, outcome, replacing)
+        _pairing.value = null
+        viewModelScope.launch {
+            container.nodeDiscovery.upsertPeer(node)
+            showMessage(if (replacing != null) "Updated ${node.alias}" else "Added ${node.alias}")
+        }
     }
 
     fun setPrefetchWindow(radius: Int) {

@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
@@ -24,9 +26,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -36,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +61,7 @@ import com.example.data.contracts.StartupMode
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.TailscaleAddress
 import com.example.service.ShizukuHelper
+import com.example.ui.LocalPairingUi
 import com.example.ui.util.FormatUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -66,6 +72,7 @@ fun SettingsScreen(
     settings: AppSettings,
     serverStatus: ServerStatus,
     sharedRoots: List<SharedRootConfig>,
+    localPairing: LocalPairingUi,
     onClose: () -> Unit,
     onToggleServer: (Boolean) -> Unit,
     onCopyToken: (String) -> Unit,
@@ -80,11 +87,19 @@ fun SettingsScreen(
     onSetDynamicColor: (Boolean) -> Unit,
     onSetUseMockDemo: (Boolean) -> Unit,
     onSetDeviceIdentity: (alias: String, prefix: String, tailnetDomain: String) -> Unit,
+    onRefreshLocalPairing: () -> Unit,
+    onCopyPairingLink: () -> Unit,
+    onSetMagicDnsHost: (String) -> String?,
 ) {
     BackHandler { onClose() }
     val context = LocalContext.current
     val shizukuStatus = remember { ShizukuHelper.check(context) }
     var showAddRoot by remember { mutableStateOf(false) }
+    var showPairingQr by remember { mutableStateOf(false) }
+    var confirmRegenerate by remember { mutableStateOf(false) }
+
+    // Warm up the Tailscale IP / MagicDNS lookup so the QR sheet is ready when it is opened.
+    LaunchedEffect(Unit) { onRefreshLocalPairing() }
 
     // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.
     val tailscaleIp = remember { TailscaleAddress.detectIPv4() }
@@ -232,6 +247,33 @@ fun SettingsScreen(
                         serverStatus.lastError?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
+                        var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
+                        var magicError by remember { mutableStateOf<String?>(null) }
+                        val shownMagicError = magicError
+                        OutlinedTextField(
+                            value = magicField,
+                            onValueChange = {
+                                magicField = it
+                                magicError = null
+                            },
+                            label = { Text("MagicDNS hostname (optional)") },
+                            placeholder = { Text("my-phone.tail1234.ts.net") },
+                            singleLine = true,
+                            isError = shownMagicError != null,
+                            supportingText = {
+                                Text(
+                                    shownMagicError
+                                        ?: "Put in the pairing link. Leave blank to pair by Tailscale IP, or to detect the name automatically.",
+                                )
+                            },
+                            trailingIcon = {
+                                TextButton(
+                                    onClick = { magicError = onSetMagicDnsHost(magicField) },
+                                    enabled = magicField.trim() != settings.magicDnsHost,
+                                ) { Text("Save") }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -248,9 +290,30 @@ fun SettingsScreen(
                             IconButton(onClick = { onCopyToken(settings.serverToken) }) {
                                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
                             }
-                            IconButton(onClick = onRegenerateToken) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate auth token")
-                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { showPairingQr = true },
+                            modifier = Modifier.fillMaxWidth().testTag("settings_show_pairing_qr"),
+                        ) {
+                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Show pairing QR")
+                        }
+                        OutlinedButton(
+                            onClick = onCopyPairingLink,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_copy_pairing_link"),
+                        ) {
+                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Copy pairing link")
+                        }
+                        TextButton(
+                            onClick = { confirmRegenerate = true },
+                            modifier = Modifier.testTag("settings_regenerate_token"),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Regenerate token")
                         }
                     }
                 }
@@ -428,6 +491,38 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showPairingQr) {
+        ShowPairingQrDialog(
+            state = localPairing,
+            serverRunning = serverStatus.running,
+            onRefresh = onRefreshLocalPairing,
+            onCopyLink = onCopyPairingLink,
+            onDismiss = { showPairingQr = false },
+        )
+    }
+
+    if (confirmRegenerate) {
+        AlertDialog(
+            onDismissRequest = { confirmRegenerate = false },
+            title = { Text("Regenerate auth token?") },
+            text = {
+                Text(
+                    "Devices already paired with this phone will stop working until you pair them again " +
+                        "with a new QR code or link. The new token takes effect right away.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRegenerate = false
+                        onRegenerateToken()
+                    },
+                ) { Text("Regenerate") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text("Cancel") } },
+        )
     }
 
     if (showAddRoot) {

@@ -81,7 +81,15 @@ data class MeshNode(
     val indexCount: Int = 0,
 ) {
     val baseUrl: String
-        get() = "http://$address:$port"
+        get() = baseUrlFor(address, port)
+
+    companion object {
+        /** `http://host:port`, with IPv6 literals bracketed. */
+        fun baseUrlFor(address: String, port: Int): String {
+            val host = if (':' in address && !address.startsWith("[")) "[$address]" else address
+            return "http://$host:$port"
+        }
+    }
 }
 
 @Immutable
@@ -199,6 +207,8 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val useMockDemo: Boolean = false,
     val tailnetDomain: String = "",
+    /** Optional MagicDNS name for this device, put in the pairing link. Blank means "pair by IP only". */
+    val magicDnsHost: String = "",
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

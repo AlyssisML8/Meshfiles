@@ -102,6 +102,12 @@ data class PairingLink(
         private const val MAX_TOKEN_BYTES = 256
         private val KNOWN_KEYS = setOf("v", "alias", "host", "ip", "port", "token")
 
+        /** True for an RFC 1123 hostname or an IP literal. Never does a DNS lookup. */
+        fun isValidHostName(host: String): Boolean = isValidHost(host)
+
+        /** True for an IPv4 or IPv6 literal. Never does a DNS lookup. */
+        fun isIpAddress(value: String): Boolean = isIpLiteral(value)
+
         /** Builds a validated link. Fails with the same errors [parse] would raise. */
         fun create(alias: String, host: String?, ip: String?, port: Int, token: String): PairingLink {
             val link = PairingLink(

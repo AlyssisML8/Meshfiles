@@ -8,6 +8,7 @@ import com.example.data.contracts.PinnedFolder
 import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StartupMode
+import com.example.data.pairing.MagicDnsName
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -50,6 +51,8 @@ class PreferencesStore(private val context: Context) {
                 dynamicColor = o.optBoolean("dynamicColor", true),
                 useMockDemo = o.optBoolean("useMockDemo", false),
                 tailnetDomain = tailnet,
+                magicDnsHost = (MagicDnsName.parseUserInput(o.optString("magicDnsHost", "")) as? MagicDnsName.UserHost.Valid)
+                    ?.host.orEmpty(),
             )
         }.getOrElse { freshSettings(generateToken()) }
     }
@@ -79,6 +82,7 @@ class PreferencesStore(private val context: Context) {
             put("dynamicColor", s.dynamicColor)
             put("useMockDemo", s.useMockDemo)
             put("tailnetDomain", s.tailnetDomain)
+            put("magicDnsHost", s.magicDnsHost)
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -32,11 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.SearchScope
+import com.example.data.pairing.PairingLink
 import com.example.ui.AppTab
 import com.example.ui.MeshViewModel
 import com.example.ui.screens.BrowseScreen
@@ -44,6 +46,7 @@ import com.example.ui.screens.FileInfoDialog
 import com.example.ui.screens.GalleryViewerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OfflineScreen
+import com.example.ui.screens.PairingConfirmDialog
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SelectionBottomActionBar
 import com.example.ui.screens.SettingsScreen
@@ -51,17 +54,38 @@ import com.example.ui.screens.TextInputDialog
 import com.example.ui.theme.MeshFilesTheme
 
 class MainActivity : ComponentActivity() {
+    // Created here (not inside setContent) so that a meshfiles://pair link can reach it before the first frame.
+    private val vm: MeshViewModel by lazy {
+        ViewModelProvider(this, MeshViewModel.Factory((application as MeshFilesApp).container))[MeshViewModel::class.java]
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = (application as MeshFilesApp).container
+        // On recreation (rotation, ...) the original intent is delivered again: only a fresh launch handles it.
+        if (savedInstanceState == null) handlePairingIntent(intent)
         setContent {
-            val vm: MeshViewModel = viewModel(factory = MeshViewModel.Factory(container))
             val settings by vm.settings.collectAsStateWithLifecycle()
             MeshFilesTheme(dynamicColor = settings.dynamicColor) {
                 MeshFilesRoot(vm)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePairingIntent(intent)
+    }
+
+    /** meshfiles://pair?... opens the confirmation dialog. It never saves anything by itself. */
+    private fun handlePairingIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        if (!PairingLink.SCHEME.equals(data.scheme, ignoreCase = true)) return
+        val error = vm.startPairing(data.toString())
+        intent.data = null // consumed
+        if (error != null) vm.showMessage("Invalid pairing link: $error")
     }
 }
 
@@ -83,6 +107,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val galleryState by vm.gallery.collectAsStateWithLifecycle()
     val settingsOpen by vm.settingsOpen.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
+    val pairingDraft by vm.pairing.collectAsStateWithLifecycle()
+    val localPairing by vm.localPairing.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
@@ -177,6 +203,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onTestPeer = vm::testPeer,
                         onUpsertPeer = vm::upsertPeer,
                         onRemovePeer = vm::removePeer,
+                        onStartPairing = vm::startPairing,
+                        onStartManualPairing = vm::startManualPairing,
+                        onShowMessage = vm::showMessage,
                     )
                     AppTab.BROWSE -> BrowseScreen(
                         node = activeNode,
@@ -279,6 +308,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 settings = settings,
                 serverStatus = serverStatus,
                 sharedRoots = sharedRoots,
+                localPairing = localPairing,
                 onClose = { vm.setSettingsOpen(false) },
                 onToggleServer = vm::toggleLocalServer,
                 onCopyToken = { vm.copyToken(context, it) },
@@ -293,8 +323,22 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetDynamicColor = vm::setDynamicColor,
                 onSetUseMockDemo = vm::setUseMockDemo,
                 onSetDeviceIdentity = vm::setDeviceIdentity,
+                onRefreshLocalPairing = vm::refreshLocalPairing,
+                onCopyPairingLink = { vm.copyPairingLink(context) },
+                onSetMagicDnsHost = vm::setMagicDnsHost,
             )
         }
+    }
+
+    // Confirmation for a scanned / pasted / typed / deep-linked device. Lives at the root so it works from any screen.
+    pairingDraft?.let { draft ->
+        PairingConfirmDialog(
+            draft = draft,
+            peers = nodes.filter { !it.isLocal && !it.id.startsWith("demo_") },
+            onConfirm = vm::confirmPairing,
+            onRetry = vm::retryPairing,
+            onDismiss = vm::cancelPairing,
+        )
     }
 
     renameTarget?.let { target ->
