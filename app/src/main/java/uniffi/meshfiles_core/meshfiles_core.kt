@@ -730,6 +730,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -755,6 +757,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_meshfiles_core_fn_constructor_meshfilesengine_new(uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_configure_indexer(`ptr`: Pointer,`configJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_index_count(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_is_server_running(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -881,6 +885,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun ffi_meshfiles_core_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer(
+    ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_index_count(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_is_server_running(
@@ -914,7 +920,10 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_index_count() != 58701.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer() != 29397.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_index_count() != 30807.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_is_server_running() != 62387.toShort()) {
@@ -923,10 +932,10 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_rebuild_index() != 14518.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_search_local() != 39942.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_search_local() != 18860.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_start_local_server() != 26468.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_start_local_server() != 45530.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_stop_local_server() != 27332.toShort()) {
@@ -1256,7 +1265,17 @@ private class JavaLangRefCleanable(
 public interface MeshFilesEngineInterface {
     
     /**
-     * Number of entries in the running server's file index.
+     * Configures the standalone file indexer from a serialized `ServerConfig`
+     * (only `shared_roots` and `state_dir` are used) without starting the HTTP
+     * server, so local search works while "Share this device" is stopped.
+     * Loading the persisted snapshot and a background rebuild start at once;
+     * reconfiguring with the same roots/state is a no-op, and starting the
+     * server later with the same config reuses this indexer.
+     */
+    fun `configureIndexer`(`configJson`: kotlin.String)
+    
+    /**
+     * Number of entries in the shared file index.
      */
     fun `indexCount`(): kotlin.ULong
     
@@ -1268,7 +1287,7 @@ public interface MeshFilesEngineInterface {
     fun `rebuildIndex`()
     
     /**
-     * Runs a search against the local index. `query_json` is a serialized
+     * Runs a search against the shared local index. `query_json` is a serialized
      * `SearchQuery`; the result is a serialized `SearchResponse`.
      */
     fun `searchLocal`(`queryJson`: kotlin.String): kotlin.String
@@ -1276,7 +1295,9 @@ public interface MeshFilesEngineInterface {
     /**
      * Starts (or restarts) the embedded server. `config_json` is a serialized
      * `ServerConfig`. Returns the bound `ip:port`. Any previous instance is fully
-     * stopped first so the same port can be reused.
+     * stopped first so the same port can be reused. The server serves the
+     * shared indexer configured for this config; stopping it keeps that
+     * indexer alive for local search.
      */
     fun `startLocalServer`(`configJson`: kotlin.String): kotlin.String
     
@@ -1383,7 +1404,27 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
-     * Number of entries in the running server's file index.
+     * Configures the standalone file indexer from a serialized `ServerConfig`
+     * (only `shared_roots` and `state_dir` are used) without starting the HTTP
+     * server, so local search works while "Share this device" is stopped.
+     * Loading the persisted snapshot and a background rebuild start at once;
+     * reconfiguring with the same roots/state is a no-op, and starting the
+     * server later with the same config reuses this indexer.
+     */
+    @Throws(EngineException::class)override fun `configureIndexer`(`configJson`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_configure_indexer(
+        it, FfiConverterString.lower(`configJson`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Number of entries in the shared file index.
      */
     @Throws(EngineException::class)override fun `indexCount`(): kotlin.ULong {
             return FfiConverterULong.lift(
@@ -1426,7 +1467,7 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
-     * Runs a search against the local index. `query_json` is a serialized
+     * Runs a search against the shared local index. `query_json` is a serialized
      * `SearchQuery`; the result is a serialized `SearchResponse`.
      */
     @Throws(EngineException::class)override fun `searchLocal`(`queryJson`: kotlin.String): kotlin.String {
@@ -1445,7 +1486,9 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
     /**
      * Starts (or restarts) the embedded server. `config_json` is a serialized
      * `ServerConfig`. Returns the bound `ip:port`. Any previous instance is fully
-     * stopped first so the same port can be reused.
+     * stopped first so the same port can be reused. The server serves the
+     * shared indexer configured for this config; stopping it keeps that
+     * indexer alive for local search.
      */
     @Throws(EngineException::class)override fun `startLocalServer`(`configJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -1544,6 +1587,12 @@ sealed class EngineException: kotlin.Exception() {
             get() = ""
     }
     
+    class IndexNotConfigured(
+        ) : EngineException() {
+        override val message
+            get() = ""
+    }
+    
     class Failed(
         
         val `reason`: kotlin.String
@@ -1572,7 +1621,8 @@ public object FfiConverterTypeEngineError : FfiConverterRustBuffer<EngineExcepti
                 FfiConverterString.read(buf),
                 )
             2 -> EngineException.NotRunning()
-            3 -> EngineException.Failed(
+            3 -> EngineException.IndexNotConfigured()
+            4 -> EngineException.Failed(
                 FfiConverterString.read(buf),
                 )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
@@ -1587,6 +1637,10 @@ public object FfiConverterTypeEngineError : FfiConverterRustBuffer<EngineExcepti
                 + FfiConverterString.allocationSize(value.`reason`)
             )
             is EngineException.NotRunning -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is EngineException.IndexNotConfigured -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
@@ -1609,8 +1663,12 @@ public object FfiConverterTypeEngineError : FfiConverterRustBuffer<EngineExcepti
                 buf.putInt(2)
                 Unit
             }
-            is EngineException.Failed -> {
+            is EngineException.IndexNotConfigured -> {
                 buf.putInt(3)
+                Unit
+            }
+            is EngineException.Failed -> {
+                buf.putInt(4)
                 FfiConverterString.write(value.`reason`, buf)
                 Unit
             }
