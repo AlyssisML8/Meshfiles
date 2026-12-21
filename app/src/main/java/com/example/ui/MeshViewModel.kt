@@ -116,6 +116,8 @@ data class LocalPairingUi(
     val resolvingHost: Boolean = false,
     val pairing: LocalPairing? = null,
     val unavailableReason: String? = null,
+    val detectedTailscaleIp: String? = null,
+    val detectedMagicDnsHost: String? = null,
 )
 
 class MeshViewModel(private val container: AppContainer) : ViewModel() {
@@ -154,7 +156,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     val gallery: StateFlow<GalleryUiState> = _gallery.asStateFlow()
 
     // --- Pairing ---
-    private class TailscaleSnapshot(val ip: String?, val ptrHost: String?, val detecting: Boolean, val resolving: Boolean)
+    private data class TailscaleSnapshot(
+        val ip: String?,
+        val ptrHost: String?,
+        val detecting: Boolean,
+        val resolving: Boolean,
+    )
 
     private val tailscaleSnapshot = MutableStateFlow(TailscaleSnapshot(null, null, detecting = true, resolving = false))
     private val reverseDns = ReverseDnsResolver()
@@ -168,11 +175,27 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     val localPairing: StateFlow<LocalPairingUi> = combine(container.settings, tailscaleSnapshot) { s, t ->
         if (t.detecting) {
-            LocalPairingUi(detecting = true)
+            LocalPairingUi(
+                detecting = true,
+                detectedTailscaleIp = t.ip,
+                detectedMagicDnsHost = t.ptrHost,
+            )
         } else {
             when (val r = LocalPairingBuilder.build(s.localAlias, s.magicDnsHost, t.ptrHost, t.ip, s.serverPort, s.serverToken)) {
-                is LocalPairingResult.Ready -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, pairing = r.pairing)
-                is LocalPairingResult.Unavailable -> LocalPairingUi(detecting = false, resolvingHost = t.resolving, unavailableReason = r.reason)
+                is LocalPairingResult.Ready -> LocalPairingUi(
+                    detecting = false,
+                    resolvingHost = t.resolving,
+                    pairing = r.pairing,
+                    detectedTailscaleIp = t.ip,
+                    detectedMagicDnsHost = t.ptrHost,
+                )
+                is LocalPairingResult.Unavailable -> LocalPairingUi(
+                    detecting = false,
+                    resolvingHost = t.resolving,
+                    unavailableReason = r.reason,
+                    detectedTailscaleIp = t.ip,
+                    detectedMagicDnsHost = t.ptrHost,
+                )
             }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalPairingUi())
@@ -821,6 +844,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun refreshLocalPairing() {
         localPairingJob?.cancel()
         localPairingJob = viewModelScope.launch {
+            tailscaleSnapshot.value = tailscaleSnapshot.value.copy(detecting = true, resolving = false)
             val ip = withContext(Dispatchers.IO) { TailscaleAddress.detectIPv4() }
             val userHostSet = MagicDnsName.parseUserInput(settings.value.magicDnsHost) is MagicDnsName.UserHost.Valid
             val lookupNeeded = ip != null && !userHostSet
@@ -840,7 +864,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         is MagicDnsName.UserHost.Cleared -> {
             container.updateSettings { it.copy(magicDnsHost = "") }
             refreshLocalPairing()
-            showMessage("MagicDNS hostname cleared. Pairing links will use the IP only.")
+            showMessage("MagicDNS override cleared. Automatic detection restored.")
             null
         }
         is MagicDnsName.UserHost.Valid -> {
@@ -971,14 +995,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun setDynamicColor(enabled: Boolean) = container.updateSettings { it.copy(dynamicColor = enabled) }
 
     /** Saves this device's own alias / command-bar prefix / tailnet domain (all editable in Settings). */
-    fun setDeviceIdentity(alias: String, prefix: String, tailnetDomain: String) {
+    fun setDeviceIdentity(alias: String, prefix: String) {
         val cleanAlias = alias.trim()
         if (cleanAlias.isEmpty()) return
         val cleanPrefix = prefix.trim().lowercase().take(6)
             .ifBlank { cleanAlias.filter { it.isLetterOrDigit() }.take(3).lowercase() }
-        val cleanDomain = tailnetDomain.trim().trim('.').lowercase()
         container.updateSettings {
-            it.copy(localAlias = cleanAlias, localPrefix = cleanPrefix, tailnetDomain = cleanDomain)
+            it.copy(localAlias = cleanAlias, localPrefix = cleanPrefix)
         }
         viewModelScope.launch { container.nodeDiscovery.refreshAll() }
         showMessage("Device identity saved")

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -35,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,6 +49,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,6 +62,7 @@ import com.example.data.contracts.CACHE_LIMIT_STEPS_GB
 import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StartupMode
+import com.example.data.pairing.MagicDnsName
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.TailscaleAddress
 import com.example.service.ShizukuHelper
@@ -86,7 +91,7 @@ fun SettingsScreen(
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetUseMockDemo: (Boolean) -> Unit,
-    onSetDeviceIdentity: (alias: String, prefix: String, tailnetDomain: String) -> Unit,
+    onSetDeviceIdentity: (alias: String, prefix: String) -> Unit,
     onRefreshLocalPairing: () -> Unit,
     onCopyPairingLink: () -> Unit,
     onSetMagicDnsHost: (String) -> String?,
@@ -102,8 +107,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) { onRefreshLocalPairing() }
 
     // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.
-    val tailscaleIp = remember { TailscaleAddress.detectIPv4() }
-    val reachableHost = remember(settings.localAlias, settings.tailnetDomain, tailscaleIp) {
+    val reachableHost = remember(settings.localAlias, settings.tailnetDomain, localPairing.detectedTailscaleIp) {
         TailscaleAddress.advertisedHost(settings)
     }
 
@@ -142,21 +146,11 @@ fun SettingsScreen(
                 ) {
                     var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
                     var prefixField by remember(settings.localPrefix) { mutableStateOf(settings.localPrefix) }
-                    var domainField by remember(settings.tailnetDomain) { mutableStateOf(settings.tailnetDomain) }
-                    val changed = aliasField != settings.localAlias ||
-                        prefixField != settings.localPrefix ||
-                        domainField != settings.tailnetDomain
+                    val changed = aliasField != settings.localAlias || prefixField != settings.localPrefix
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = if (tailscaleIp != null) "Tailscale IP: $tailscaleIp"
-                            else "Tailscale not detected. Open the Tailscale app and connect.",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = if (tailscaleIp != null) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.error,
-                        )
                         OutlinedTextField(
                             value = aliasField,
                             onValueChange = { aliasField = it },
@@ -164,31 +158,15 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = prefixField,
-                                onValueChange = { prefixField = it.take(6).lowercase() },
-                                label = { Text("Prefix") },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.35f),
-                            )
-                            OutlinedTextField(
-                                value = domainField,
-                                onValueChange = { domainField = it.trim() },
-                                label = { Text("Tailnet domain (optional)") },
-                                placeholder = { Text("tail1234.ts.net") },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.65f),
-                            )
-                        }
-                        Text(
-                            text = "Leave the tailnet domain empty to be reached by Tailscale IP. " +
-                                "If you set it, the alias must match this device's name in Tailscale.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        OutlinedTextField(
+                            value = prefixField,
+                            onValueChange = { prefixField = it.take(6).lowercase() },
+                            label = { Text("Prefix") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                         Button(
-                            onClick = { onSetDeviceIdentity(aliasField, prefixField, domainField) },
+                            onClick = { onSetDeviceIdentity(aliasField, prefixField) },
                             enabled = changed && aliasField.isNotBlank(),
                             modifier = Modifier.testTag("settings_identity_save"),
                         ) {
@@ -247,33 +225,194 @@ fun SettingsScreen(
                         serverStatus.lastError?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
+                        var editingMagicOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
                         var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
                         var magicError by remember { mutableStateOf<String?>(null) }
-                        val shownMagicError = magicError
-                        OutlinedTextField(
-                            value = magicField,
-                            onValueChange = {
-                                magicField = it
-                                magicError = null
-                            },
-                            label = { Text("MagicDNS hostname (optional)") },
-                            placeholder = { Text("my-phone.tail1234.ts.net") },
-                            singleLine = true,
-                            isError = shownMagicError != null,
-                            supportingText = {
-                                Text(
-                                    shownMagicError
-                                        ?: "Put in the pairing link. Leave blank to pair by Tailscale IP, or to detect the name automatically.",
-                                )
-                            },
-                            trailingIcon = {
-                                TextButton(
-                                    onClick = { magicError = onSetMagicDnsHost(magicField) },
-                                    enabled = magicField.trim() != settings.magicDnsHost,
-                                ) { Text("Save") }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
-                        )
+                        val manualHost = (MagicDnsName.parseUserInput(settings.magicDnsHost) as? MagicDnsName.UserHost.Valid)
+                            ?.host
+                        val detectedIp = localPairing.detectedTailscaleIp
+                        val detectedHost = localPairing.detectedMagicDnsHost
+                        val isRefreshing = localPairing.detecting || localPairing.resolvingHost
+
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth().testTag("settings_tailscale_status"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    when {
+                                        manualHost != null -> {
+                                            StatusPill(
+                                                "Manual override",
+                                                MaterialTheme.colorScheme.secondaryContainer,
+                                                MaterialTheme.colorScheme.onSecondaryContainer,
+                                            )
+                                            if (detectedIp == null && !localPairing.detecting) {
+                                                StatusPill(
+                                                    "Tailscale offline",
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        localPairing.detecting -> StatusPill(
+                                            "Detecting",
+                                            MaterialTheme.colorScheme.surfaceVariant,
+                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        detectedIp == null -> StatusPill(
+                                            "Tailscale offline",
+                                            MaterialTheme.colorScheme.surfaceVariant,
+                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        detectedHost != null -> StatusPill(
+                                            "Auto-detected",
+                                            MaterialTheme.colorScheme.tertiaryContainer,
+                                            MaterialTheme.colorScheme.onTertiaryContainer,
+                                        )
+                                        else -> StatusPill(
+                                            "Using IP",
+                                            MaterialTheme.colorScheme.secondaryContainer,
+                                            MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    if (isRefreshing) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    } else {
+                                        IconButton(
+                                            onClick = onRefreshLocalPairing,
+                                            modifier = Modifier.size(36.dp).testTag("settings_refresh_tailscale"),
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale detection")
+                                        }
+                                    }
+                                }
+                                when {
+                                    manualHost != null -> Text(
+                                        "Pairing uses this custom hostname${if (detectedIp != null) " with your Tailscale IP as fallback." else "."}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    localPairing.detecting -> Text(
+                                        "Checking for a Tailscale interface…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    detectedIp == null -> Text(
+                                        "No Tailscale interface IP found. Connect Tailscale to share this device.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    detectedHost != null -> Text(
+                                        "MagicDNS hostname and Tailscale IP detected.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    localPairing.resolvingHost -> Text(
+                                        "Checking MagicDNS reverse lookup…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    else -> Text(
+                                        "MagicDNS unavailable — pairing uses your Tailscale IP automatically",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (manualHost != null) {
+                                    ConnectionValue("MagicDNS override", manualHost)
+                                } else {
+                                    detectedHost?.let { ConnectionValue("MagicDNS", it) }
+                                }
+                                detectedIp?.let { ConnectionValue("Tailscale IP", it) }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            editingMagicOverride = !editingMagicOverride
+                                            magicField = settings.magicDnsHost
+                                            magicError = null
+                                        },
+                                        modifier = Modifier.testTag("settings_magicdns_override_toggle"),
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (manualHost == null) "Override" else "Edit override")
+                                    }
+                                    if (manualHost != null) {
+                                        TextButton(
+                                            onClick = {
+                                                magicError = onSetMagicDnsHost("")
+                                                if (magicError == null) {
+                                                    magicField = ""
+                                                    editingMagicOverride = false
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("settings_magicdns_reset"),
+                                        ) {
+                                            Text("Reset to auto")
+                                        }
+                                    }
+                                }
+                                if (editingMagicOverride) {
+                                    OutlinedTextField(
+                                        value = magicField,
+                                        onValueChange = {
+                                            magicField = it
+                                            magicError = null
+                                        },
+                                        label = { Text("MagicDNS hostname") },
+                                        placeholder = { Text("my-phone.tail1234.ts.net") },
+                                        singleLine = true,
+                                        isError = magicError != null,
+                                        supportingText = {
+                                            magicError?.let { Text(it) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                magicField = settings.magicDnsHost
+                                                magicError = null
+                                                editingMagicOverride = false
+                                            },
+                                        ) {
+                                            Text("Cancel")
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                magicError = onSetMagicDnsHost(magicField)
+                                                if (magicError == null) editingMagicOverride = false
+                                            },
+                                            enabled = magicField.trim().isNotEmpty() &&
+                                                magicField.trim() != settings.magicDnsHost,
+                                        ) {
+                                            Text("Save")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -571,6 +710,40 @@ private fun SectionHeader(title: String) {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(bottom = 6.dp),
     )
+}
+
+@Composable
+private fun StatusPill(label: String, containerColor: Color, contentColor: Color) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = containerColor,
+        contentColor = contentColor,
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun ConnectionValue(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
