@@ -30,8 +30,17 @@ class LocalStorageEngine(
     @Volatile
     private var cachedIndex: List<FileItem> = emptyList()
 
+    /** Folder child counts collected by the last [rebuildIndex]; replaced as a whole, never mutated. */
+    @Volatile
+    private var folderCounts = FolderCounts()
+
     /** `java.nio.file` (one stat per entry) exists from API 26; older phones use the lean fallback. */
     private val useNio = Build.VERSION.SDK_INT >= 26
+
+    /** The indexed count while [dir] is unchanged since indexing, otherwise a bare `readdir`. */
+    private fun folderCount(dir: File, modifiedEpochMs: Long): Int? =
+        folderCounts.lookup(dir.absolutePath, modifiedEpochMs)
+            ?: LocalDirectoryLister.countChildren(dir, useNio)
 
     fun storageStats(): Pair<Long, Long> {
         val dir = Environment.getExternalStorageDirectory() ?: context.filesDir
@@ -79,6 +88,7 @@ class LocalStorageEngine(
             if (clean.isEmpty()) {
                 return@runCatching rootsProvider().filter { it.enabled }.map { r ->
                     val dir = File(r.path)
+                    val modified = LocalDirectoryLister.modifiedMs(dir, useNio)
                     FileItem(
                         nodeId = nodeId,
                         nodeAlias = nodeAlias,
@@ -86,12 +96,12 @@ class LocalStorageEngine(
                         path = r.id,
                         isDirectory = true,
                         sizeBytes = 0L,
-                        modifiedEpochMs = dir.lastModified(),
+                        modifiedEpochMs = modified,
                         mimeType = "inode/directory",
                         category = MediaCategory.Other,
                         isHidden = false,
                         isLocal = true,
-                        childCount = if (withChildCounts) LocalDirectoryLister.countChildren(dir, useNio) else null,
+                        childCount = if (withChildCounts) folderCount(dir, modified) else null,
                         cacheTier = CacheTier.NONE,
                         absoluteLocalPath = dir.absolutePath,
                     )
@@ -124,7 +134,7 @@ class LocalStorageEngine(
                     isHidden = e.name.startsWith('.'),
                     isLocal = true,
                     childCount = if (e.isDirectory && withChildCounts) {
-                        LocalDirectoryLister.countChildren(File(absolute), useNio)
+                        folderCount(File(absolute), e.modifiedEpochMs)
                     } else {
                         null
                     },
@@ -141,14 +151,15 @@ class LocalStorageEngine(
 
     /**
      * Child counts for folders that were listed without one, as `item.key -> count`.
-     * Each count is a bare `readdir` (no per-entry stat); callers batch this off the main thread.
+     * Indexed folders that have not changed cost nothing; the rest take a bare `readdir`
+     * (no per-entry stat). Callers batch this off the main thread.
      */
     fun countFolderChildren(items: List<FileItem>): Map<String, Int> {
         val out = HashMap<String, Int>()
         for (item in items) {
             if (!item.isDirectory || item.childCount != null) continue
             val path = item.absoluteLocalPath ?: continue
-            LocalDirectoryLister.countChildren(File(path), useNio)?.let { out[item.key] = it }
+            folderCount(File(path), item.modifiedEpochMs)?.let { out[item.key] = it }
         }
         return out
     }
@@ -226,28 +237,37 @@ class LocalStorageEngine(
     }
 
     fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 25000): Int {
-        val list = mutableListOf<FileItem>()
-        for (root in rootsProvider().filter { it.enabled }) {
-            val base = runCatching { File(root.path).canonicalFile }.getOrNull() ?: continue
-            if (!base.exists() || !base.isDirectory) continue
-            val stack = ArrayDeque<Pair<File, String>>()
-            stack.add(base to root.id)
-            while (stack.isNotEmpty() && list.size < maxEntries) {
-                val (dir, vPath) = stack.removeFirst()
-                val files = dir.listFiles() ?: continue
-                for (f in files) {
-                    if (list.size >= maxEntries) break
-                    val childVPath = "$vPath/${f.name}"
-                    val hidden = f.name.startsWith('.')
-                    list.add(toFileItem(nodeId, nodeAlias, f, childVPath, hidden))
-                    if (f.isDirectory && !f.name.equals("Android", ignoreCase = true)) {
-                        stack.add(f to childVPath)
-                    }
-                }
-            }
+        val roots = rootsProvider().filter { it.enabled }.mapNotNull { root ->
+            runCatching { root.id to File(root.path).canonicalFile }.getOrNull()
         }
-        cachedIndex = list
-        return list.size
+        val tree = LocalTreeIndex.walk(roots, maxEntries, useNio)
+        folderCounts = tree.counts
+        cachedIndex = tree.nodes.map { node ->
+            val e = node.entry
+            val mime = if (e.isDirectory) "inode/directory" else guessMime(e.name)
+            FileItem(
+                nodeId = nodeId,
+                nodeAlias = nodeAlias,
+                name = e.name,
+                path = node.virtualPath,
+                isDirectory = e.isDirectory,
+                sizeBytes = e.sizeBytes,
+                modifiedEpochMs = e.modifiedEpochMs,
+                mimeType = mime,
+                category = if (e.isDirectory) MediaCategory.Other else MediaCategory.fromName(e.name, mime),
+                isHidden = e.name.startsWith('.'),
+                isLocal = true,
+                // null (shown as "Folder") for folders the traversal never read.
+                childCount = if (e.isDirectory) {
+                    tree.counts.lookup(node.absolutePath, e.modifiedEpochMs)
+                } else {
+                    null
+                },
+                cacheTier = CacheTier.NONE,
+                absoluteLocalPath = node.absolutePath,
+            )
+        }
+        return tree.nodes.size
     }
 
     fun indexCount(): Int = cachedIndex.size

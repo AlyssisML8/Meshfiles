@@ -491,7 +491,12 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
                     }
                 }
             };
-            SearchHit { entry: entry.clone(), score, highlight_spans }
+            let mut entry = entry.clone();
+            if entry.kind == FileKind::Directory {
+                // Same map lookup `/list` uses, so search and browse report the same count.
+                entry.child_count = Some(index.child_count(&entry.path));
+            }
+            SearchHit { entry, score, highlight_spans }
         })
         .collect();
 
@@ -831,6 +836,24 @@ mod bench {
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
             path_prefix: None, category: None, include_hidden: false, limit: 100 }
+    }
+
+    #[test]
+    fn folder_counts_come_from_the_index_and_match_in_browse_and_search() {
+        // These paths do not exist on disk, so a correct count can only come from the index.
+        let idx = Index::new(vec![
+            entry("main/photos", "photos", FileKind::Directory, false, 1),
+            entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1),
+            entry("main/photos/.thumb", ".thumb", FileKind::File, true, 1),
+            entry("main/photos/empty", "empty", FileKind::Directory, false, 1),
+        ]);
+        let (listed, _) = idx.list("main", false).unwrap();
+        assert_eq!(listed[0].child_count, Some(3)); // includes the hidden file
+        let (_, _, hits) = search_index(&idx, &q(SearchMode::Literal, "photos")).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.child_count, Some(3));
+        let (_, _, hits) = search_index(&idx, &q(SearchMode::Literal, "empty")).unwrap();
+        assert_eq!(hits[0].entry.child_count, Some(0));
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse

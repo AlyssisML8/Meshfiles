@@ -46,6 +46,20 @@ object LocalDirectoryLister {
     fun read(dir: File, includeHidden: Boolean, useNio: Boolean): List<RawEntry>? =
         if (useNio) readNio(dir, includeHidden) else readLegacy(dir, includeHidden)
 
+    /** Mtime read the same way [read] reads it, so the two values compare equal. 0 if unreadable. */
+    fun modifiedMs(file: File, useNio: Boolean): Long =
+        if (useNio) {
+            try {
+                Files.getLastModifiedTime(file.toPath()).toMillis()
+            } catch (_: IOException) {
+                0L
+            } catch (_: SecurityException) {
+                0L
+            }
+        } else {
+            file.lastModified()
+        }
+
     /** Immediate child count via a bare `readdir` (no per-entry stat). `null` if unreadable. */
     fun countChildren(dir: File, useNio: Boolean): Int? =
         if (useNio) {
