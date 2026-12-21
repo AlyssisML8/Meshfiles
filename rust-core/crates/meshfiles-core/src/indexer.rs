@@ -44,6 +44,9 @@ struct Index {
     entries: Vec<FileEntry>,
     lower: Vec<String>,
     children: HashMap<String, Vec<usize>>,
+    /// Precomputed `(etag with hidden entries, etag without)` per directory, so a
+    /// conditional `/list` can answer `304` without cloning or hashing anything.
+    etags: HashMap<String, (u64, u64)>,
 }
 
 impl Index {
@@ -66,7 +69,24 @@ impl Index {
                 children.entry(entry.path.clone()).or_default();
             }
         }
-        Self { entries, lower, children }
+        let etags = children
+            .iter()
+            .map(|(dir, ids)| {
+                let count_of = |e: &FileEntry| {
+                    if e.kind == FileKind::Directory { children.get(&e.path).map_or(0, |c| c.len() as u64) } else { 0 }
+                };
+                let all = etag_of(ids.iter().map(|&i| &entries[i]).map(|e| (e, count_of(e))));
+                let visible = etag_of(ids.iter().map(|&i| &entries[i]).filter(|e| !e.hidden).map(|e| (e, count_of(e))));
+                (dir.clone(), (all, visible))
+            })
+            .collect();
+        Self { entries, lower, children, etags }
+    }
+
+    /// O(1) ETag for a directory listing; identical to the ETag `list` would return.
+    fn etag(&self, path: &str, include_hidden: bool) -> Option<String> {
+        let (all, visible) = *self.etags.get(path)?;
+        Some(format_etag(if include_hidden { all } else { visible }))
     }
 
     fn list(&self, path: &str, include_hidden: bool) -> Option<(Vec<FileEntry>, String)> {
@@ -83,7 +103,7 @@ impl Index {
                 entry
             })
             .collect::<Vec<_>>();
-        let etag = directory_etag(&entries);
+        let etag = self.etag(path, include_hidden)?;
         Some((entries, etag))
     }
 
@@ -93,22 +113,31 @@ impl Index {
 }
 
 fn directory_etag(entries: &[FileEntry]) -> String {
-    // Metadata-only FNV fingerprint: avoids filesystem stats and cryptographic hashing.
+    format_etag(etag_of(entries.iter().map(|e| (e, e.child_count.unwrap_or(0)))))
+}
+
+fn format_etag(hash: u64) -> String {
+    format!("\"{hash:016x}\"")
+}
+
+/// Metadata-only FNV fingerprint (name, size, mtime, child count, kind): no filesystem
+/// stats and no cryptographic hashing.
+fn etag_of<'a>(items: impl Iterator<Item = (&'a FileEntry, u64)>) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
-    for entry in entries {
+    for (entry, child_count) in items {
         for byte in entry.name.as_bytes()
             .iter()
             .copied()
             .chain(entry.size_bytes.to_le_bytes())
             .chain(entry.modified_epoch_ms.to_le_bytes())
-            .chain(entry.child_count.unwrap_or(0).to_le_bytes())
+            .chain(child_count.to_le_bytes())
             .chain([entry.kind as u8])
         {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x100000001b3);
         }
     }
-    format!("\"{hash:016x}\"")
+    hash
 }
 
 /// Read-optimized Everything-style in-memory index.
@@ -150,6 +179,12 @@ impl FileIndexer {
     ) -> Option<(Vec<FileEntry>, String)> {
         let index = self.index.read().await.clone();
         index.list(path.trim_matches('/'), include_hidden)
+    }
+
+    /// ETag of one directory's listing without materialising it (`None` if not indexed).
+    pub async fn dir_etag(&self, path: &str, include_hidden: bool) -> Option<String> {
+        let index = self.index.read().await.clone();
+        index.etag(path.trim_matches('/'), include_hidden)
     }
 
     pub async fn root_entries(&self, include_hidden: bool) -> (Vec<FileEntry>, String) {
@@ -668,6 +703,29 @@ mod tests {
     }
 
     #[test]
+    fn precomputed_etag_matches_listing_etag_for_both_hidden_modes() {
+        let index = Index::new(vec![
+            entry("main/photos", "photos", FileKind::Directory, false, 5),
+            entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1),
+            entry("main/photos/.thumb", ".thumb", FileKind::File, true, 2),
+            entry("main/.cache", ".cache", FileKind::Directory, true, 3),
+            entry("main/b.txt", "b.txt", FileKind::File, false, 4),
+        ]);
+        for dir in ["main", "main/photos", "main/.cache"] {
+            for hidden in [false, true] {
+                let (listed, etag) = index.list(dir, hidden).unwrap();
+                assert_eq!(index.etag(dir, hidden).unwrap(), etag, "{dir} hidden={hidden}");
+                assert_eq!(directory_etag(&listed), etag, "{dir} hidden={hidden}");
+            }
+        }
+        // Hidden entries change the "all" etag but not the visible one.
+        let visible_before = index.etag("main/photos", false).unwrap();
+        let with_hidden = index.etag("main/photos", true).unwrap();
+        assert_ne!(visible_before, with_hidden);
+        assert!(index.etag("main/missing", false).is_none());
+    }
+
+    #[test]
     fn directory_diff_reports_only_insert_remove_and_metadata_changes() {
         let previous = vec![
             entry("main/a.txt", "a.txt", FileKind::File, false, 1),
@@ -773,6 +831,23 @@ mod bench {
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
             path_prefix: None, category: None, include_hidden: false, limit: 100 }
+    }
+
+    /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse
+    #[test]
+    #[ignore]
+    fn bench_browse_304_vs_full_listing() {
+        let idx = synthetic(1_000_000); // 500 dirs x 2000 files
+        let dir = "main/dir7";
+        let n = idx.children[dir].len();
+        let runs = 200;
+        let t = Instant::now();
+        for _ in 0..runs { std::hint::black_box(idx.list(dir, false)); }
+        let full = t.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        let t = Instant::now();
+        for _ in 0..runs { std::hint::black_box(idx.etag(dir, false)); }
+        let fast = t.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        println!("{n} entries in folder: full list+etag {full:.3} ms, precomputed etag (304 path) {fast:.5} ms");
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_search

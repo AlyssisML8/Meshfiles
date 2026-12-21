@@ -113,13 +113,16 @@ class RealStorageEngine(
         includeHidden: Boolean,
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.list(node.id, node.alias, path, includeHidden)
+            localEngine.list(node.id, node.alias, path, includeHidden, withChildCounts = false)
         } else {
             httpClient.list(node, path, includeHidden).map { entries ->
                 entries.map { item -> item.copy(cacheTier = diskCache.tierFor(item.key)) }
             }
         }
     }
+
+    override suspend fun fillFolderCounts(node: MeshNode, items: List<FileItem>): Map<String, Int> =
+        if (node.isLocal) withContext(Dispatchers.IO) { localEngine.countFolderChildren(items) } else emptyMap()
 
     override suspend fun createFolder(
         node: MeshNode,

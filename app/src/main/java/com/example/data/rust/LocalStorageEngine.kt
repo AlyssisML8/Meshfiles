@@ -1,6 +1,7 @@
 package com.example.data.rust
 
 import android.content.Context
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.webkit.MimeTypeMap
@@ -29,6 +30,9 @@ class LocalStorageEngine(
     @Volatile
     private var cachedIndex: List<FileItem> = emptyList()
 
+    /** `java.nio.file` (one stat per entry) exists from API 26; older phones use the lean fallback. */
+    private val useNio = Build.VERSION.SDK_INT >= 26
+
     fun storageStats(): Pair<Long, Long> {
         val dir = Environment.getExternalStorageDirectory() ?: context.filesDir
         return runCatching {
@@ -56,7 +60,19 @@ class LocalStorageEngine(
         return target
     }
 
-    fun list(nodeId: String, nodeAlias: String, virtualPath: String, includeHidden: Boolean): Result<List<FileItem>> {
+    /**
+     * Lists one folder with a single filesystem pass (see [LocalDirectoryLister]).
+     * With [withChildCounts] = false (browse UI) folders come back with `childCount = null` and the
+     * caller fills them afterwards via [countFolderChildren]; the fallback HTTP server keeps `true`
+     * so peers still receive counts.
+     */
+    fun list(
+        nodeId: String,
+        nodeAlias: String,
+        virtualPath: String,
+        includeHidden: Boolean,
+        withChildCounts: Boolean = true,
+    ): Result<List<FileItem>> {
         val started = System.nanoTime()
         val result = runCatching {
             val clean = virtualPath.trim().trim('/')
@@ -75,7 +91,7 @@ class LocalStorageEngine(
                         category = MediaCategory.Other,
                         isHidden = false,
                         isLocal = true,
-                        childCount = dir.listFiles()?.size,
+                        childCount = if (withChildCounts) LocalDirectoryLister.countChildren(dir, useNio) else null,
                         cacheTier = CacheTier.NONE,
                         absoluteLocalPath = dir.absolutePath,
                     )
@@ -83,20 +99,58 @@ class LocalStorageEngine(
             }
 
             val dir = resolveLocalFile(clean) ?: error("Invalid or restricted path: $clean")
-            if (!dir.exists()) error("Folder not found: $clean")
-            if (!dir.isDirectory) error("Not a folder: $clean")
-
-            val children = dir.listFiles().orEmpty()
-            children.mapNotNull { file ->
-                val hidden = file.name.startsWith('.')
-                if (hidden && !includeHidden) return@mapNotNull null
-                toFileItem(nodeId, nodeAlias, file, "$clean/${file.name}", hidden)
-            }.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
+            // Only on failure do we pay extra stats, to explain *why* the folder could not be read.
+            val raw = LocalDirectoryLister.read(dir, includeHidden, useNio) ?: error(
+                when {
+                    !dir.exists() -> "Folder not found: $clean"
+                    !dir.isDirectory -> "Not a folder: $clean"
+                    else -> "Cannot read folder: $clean"
+                },
+            )
+            val base = dir.path
+            raw.sortedWith(LocalDirectoryLister.folderFirstByName).map { e ->
+                val absolute = "$base${File.separator}${e.name}"
+                val mime = if (e.isDirectory) "inode/directory" else guessMime(e.name)
+                FileItem(
+                    nodeId = nodeId,
+                    nodeAlias = nodeAlias,
+                    name = e.name,
+                    path = "$clean/${e.name}",
+                    isDirectory = e.isDirectory,
+                    sizeBytes = e.sizeBytes,
+                    modifiedEpochMs = e.modifiedEpochMs,
+                    mimeType = mime,
+                    category = if (e.isDirectory) MediaCategory.Other else MediaCategory.fromName(e.name, mime),
+                    isHidden = e.name.startsWith('.'),
+                    isLocal = true,
+                    childCount = if (e.isDirectory && withChildCounts) {
+                        LocalDirectoryLister.countChildren(File(absolute), useNio)
+                    } else {
+                        null
+                    },
+                    cacheTier = CacheTier.NONE,
+                    absoluteLocalPath = absolute,
+                )
+            }
         }
         if (BuildConfig.DEBUG) {
             Log.d("MeshFilesBrowse", "local list ${(System.nanoTime() - started) / 1_000_000} ms path=$virtualPath")
         }
         return result
+    }
+
+    /**
+     * Child counts for folders that were listed without one, as `item.key -> count`.
+     * Each count is a bare `readdir` (no per-entry stat); callers batch this off the main thread.
+     */
+    fun countFolderChildren(items: List<FileItem>): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        for (item in items) {
+            if (!item.isDirectory || item.childCount != null) continue
+            val path = item.absoluteLocalPath ?: continue
+            LocalDirectoryLister.countChildren(File(path), useNio)?.let { out[item.key] = it }
+        }
+        return out
     }
 
     fun createFolder(nodeId: String, nodeAlias: String, parentPath: String, folderName: String): Result<FileItem> =

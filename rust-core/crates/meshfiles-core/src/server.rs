@@ -192,6 +192,13 @@ async fn list_handler(
     if !include_hidden && raw_path.split('/').any(|segment| segment.starts_with('.')) {
             return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found");
     }
+    // Fast path: compare against the precomputed ETag so a 304 allocates nothing.
+    if let Some(current) = state.indexer.dir_etag(&raw_path, include_hidden).await {
+        if is_not_modified(q.etag.as_deref(), &headers, &current) {
+            tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
+            return (StatusCode::NOT_MODIFIED, [(header::ETAG, current)]).into_response();
+        }
+    }
     let Some((entries, etag)) = state.indexer.list_directory(&raw_path, include_hidden).await else {
             return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found in current index");
     };

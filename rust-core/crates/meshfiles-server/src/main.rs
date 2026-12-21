@@ -2,6 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::Parser;
+use meshfiles_core::pairing::PairingLink;
 use meshfiles_core::start_server;
 use meshfiles_core::types::{ServerConfig, SharedRoot};
 use serde::Deserialize;
@@ -26,8 +27,17 @@ struct Args {
     #[arg(long, default_value = "mesh-node")]
     alias: String,
 
+    /// Address other devices reach this server at: a Tailscale IP or a MagicDNS name
     #[arg(long, default_value = "")]
     address: String,
+
+    /// MagicDNS name for pairing links (e.g. mybox.tail1234.ts.net)
+    #[arg(long)]
+    host: Option<String>,
+
+    /// Print the meshfiles://pair?... link and an ASCII QR code, then exit
+    #[arg(long, default_value_t = false)]
+    print_pair: bool,
 
     /// Repeatable shared root directory (format: path or id=label=path)
     #[arg(long = "root")]
@@ -74,6 +84,38 @@ fn parse_root(spec: &str, idx: usize) -> SharedRoot {
     }
 }
 
+/// Builds the pairing link from CLI/config values and prints it with a terminal QR code.
+fn print_pairing(
+    alias: &str,
+    host: Option<&str>,
+    address: &str,
+    port: u16,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut host, mut ip) = (host.map(str::to_owned), None::<String>);
+    let address = address.trim();
+    if !address.is_empty() {
+        if address.parse::<std::net::IpAddr>().is_ok() {
+            ip = Some(address.to_owned());
+        } else if host.is_none() {
+            host = Some(address.to_owned());
+        }
+    }
+    let link = PairingLink::new(alias, host.as_deref(), ip.as_deref(), port, token)
+        .map_err(|e| format!("cannot build pairing link: {e} (pass --address <tailscale-ip> and/or --host <magicdns-name>)"))?;
+    let uri = link.to_uri();
+    let qr = qrcode::QrCode::with_error_correction_level(uri.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| format!("cannot render QR code: {e}"))?;
+    let art = qr
+        .render::<qrcode::render::unicode::Dense1x2>()
+        .dark_color(qrcode::render::unicode::Dense1x2::Light)
+        .light_color(qrcode::render::unicode::Dense1x2::Dark)
+        .quiet_zone(true)
+        .build();
+    println!("{uri}\n\n{art}\n\nScan with MeshFiles > Add device > Scan QR. The link contains your auth token: keep it private.");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -116,6 +158,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .and_then(|c| c.advertised_address.clone())
         .unwrap_or(args.address);
+    if args.print_pair {
+        print_pairing(&device_alias, args.host.as_deref(), &advertised_address, port, &auth_token)?;
+        return Ok(());
+    }
     let state_dir = file_cfg
         .as_ref()
         .and_then(|c| c.state_dir.clone())

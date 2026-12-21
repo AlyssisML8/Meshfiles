@@ -189,7 +189,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { loadDirectory(b.activeNodeId, b.currentPath) }
     }
 
+    private var folderCountJob: Job? = null
+
     private suspend fun loadDirectory(nodeId: String, path: String) {
+        folderCountJob?.cancel()
         val node = nodeById(nodeId) ?: return
         val clean = path.trim('/')
         val cacheKey = "$nodeId::$clean"
@@ -229,7 +232,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     "remote revalidation ${(System.nanoTime() - refreshStarted) / 1_000_000} ms outcome=$outcome path=$clean",
                 )
             }
-            val merged = mergeDirectoryEntries(cached, list)
+            // Local folders arrive without item counts (that would cost a readdir each). Reuse the
+            // previous count while the folder's mtime is unchanged, then fill the rest in the background.
+            val withCounts = if (node.isLocal) carryOverFolderCounts(cached, list) else list
+            val merged = mergeDirectoryEntries(cached, withCounts)
             synchronized(directoryCache) { directoryCache[cacheKey] = merged }
             _browse.update { state ->
                 if (requestId != directoryRequestId) return@update state
@@ -242,6 +248,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     recentPaths = container.prefs.loadRecentPaths(),
                 )
             }
+            if (node.isLocal) fillLocalFolderCounts(node, cacheKey, requestId, merged)
         }.onFailure { err ->
             _browse.update { state ->
                 if (requestId != directoryRequestId) return@update state
@@ -250,6 +257,48 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     isRefreshing = false,
                     error = err.message ?: "Unable to refresh folder",
                 )
+            }
+        }
+    }
+
+    private fun carryOverFolderCounts(previous: List<FileItem>?, fresh: List<FileItem>): List<FileItem> {
+        if (previous.isNullOrEmpty()) return fresh
+        val old = previous.associateBy { it.key }
+        return fresh.map { item ->
+            if (!item.isDirectory || item.childCount != null) {
+                item
+            } else {
+                old[item.key]
+                    ?.takeIf { it.childCount != null && it.modifiedEpochMs == item.modifiedEpochMs }
+                    ?.let { item.copy(childCount = it.childCount) }
+                    ?: item
+            }
+        }
+    }
+
+    /** Fills missing folder item counts in small batches after the list is already on screen. */
+    private fun fillLocalFolderCounts(node: MeshNode, cacheKey: String, requestId: Long, entries: List<FileItem>) {
+        val pending = entries.filter { it.isDirectory && it.childCount == null }
+        if (pending.isEmpty()) return
+        folderCountJob = viewModelScope.launch {
+            val started = System.nanoTime()
+            var filled = 0
+            for (batch in pending.chunked(24)) {
+                if (requestId != directoryRequestId) return@launch // user already moved on
+                val counts = container.storageEngine.fillFolderCounts(node, batch)
+                if (counts.isEmpty()) continue
+                filled += counts.size
+                fun List<FileItem>.withCounts() =
+                    map { e -> counts[e.key]?.let { e.copy(childCount = it) } ?: e }
+                _browse.update { s ->
+                    if (requestId != directoryRequestId) s else s.copy(entries = s.entries.withCounts())
+                }
+                synchronized(directoryCache) {
+                    directoryCache[cacheKey]?.let { directoryCache[cacheKey] = it.withCounts() }
+                }
+            }
+            if (BuildConfig.DEBUG) {
+                Log.d("MeshFilesBrowse", "folder counts filled $filled in ${(System.nanoTime() - started) / 1_000_000} ms path=${cacheKey.substringAfter("::")}")
             }
         }
     }

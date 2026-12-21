@@ -306,7 +306,7 @@ fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
                 InfoRow("Type", if (item.isDirectory) "Folder" else item.mimeType)
                 InfoRow(
                     "Size",
-                    if (item.isDirectory) FormatUtils.plural(item.childCount ?: 0, "item")
+                    if (item.isDirectory) item.childCount?.let { FormatUtils.plural(it, "item") } ?: "Folder"
                     else FormatUtils.formatBytes(item.sizeBytes),
                 )
                 InfoRow("Modified", FormatUtils.formatDate(item.modifiedEpochMs))

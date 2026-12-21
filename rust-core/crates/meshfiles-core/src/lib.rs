@@ -2,6 +2,7 @@ pub mod cache;
 pub mod client;
 pub mod error;
 pub mod indexer;
+pub mod pairing;
 pub mod prefetch;
 pub mod security;
 pub mod server;
@@ -645,6 +646,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second.status(), StatusCode::NOT_MODIFIED);
+    }
+
+    #[tokio::test]
+    async fn stale_etag_gets_fresh_listing_and_current_etag_gets_304() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("shared");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(root.join("a.jpg"), b"a").unwrap();
+        let state = test_state(&root, &state_dir);
+        state.indexer.rebuild().await.unwrap();
+        let indexer = state.indexer.clone();
+        let app = build_router(state);
+        let get = |uri: String| {
+            let app = app.clone();
+            async move {
+                app.oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("X-MeshFiles-Token", "secret-mesh-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        let first = get("/list?path=main".into()).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let etag = first.headers()["etag"].to_str().unwrap().to_string();
+
+        // `etag=` query parameter (what the Android client sends) also yields 304 with the ETag header.
+        let unchanged = get(format!("/list?path=main&etag={}", etag.replace('"', "%22"))).await;
+        assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(unchanged.headers()["etag"].to_str().unwrap(), etag);
+
+        // Hidden-mode listings have their own ETag, so a visible-only ETag never validates them.
+        fs::write(root.join(".secret"), b"s").unwrap();
+        indexer.rebuild().await.unwrap();
+        let visible = get(format!("/list?path=main&etag={}", etag.replace('"', "%22"))).await;
+        assert_eq!(visible.status(), StatusCode::NOT_MODIFIED, "hidden file must not change the visible listing");
+        let hidden = get(format!("/list?path=main&hidden=true&etag={}", etag.replace('"', "%22"))).await;
+        assert_eq!(hidden.status(), StatusCode::OK);
+
+        // A visible change invalidates the old ETag and returns a new one.
+        fs::write(root.join("b.jpg"), b"b").unwrap();
+        indexer.rebuild().await.unwrap();
+        let changed = get(format!("/list?path=main&etag={}", etag.replace('"', "%22"))).await;
+        assert_eq!(changed.status(), StatusCode::OK);
+        assert_ne!(changed.headers()["etag"].to_str().unwrap(), etag);
+        let body: serde_json::Value =
+            serde_json::from_slice(&changed.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["total_items"], 2);
     }
 
     #[tokio::test]
