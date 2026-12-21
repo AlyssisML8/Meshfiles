@@ -87,6 +87,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
+    var copyDestinationOpen by remember { mutableStateOf(false) }
+    var moveDestinationOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(snackbarMsg) {
         val msg = snackbarMsg ?: return@LaunchedEffect
@@ -110,6 +112,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onSave = vm::saveSelectedToDownloads,
                         onPreload = { vm.preloadSelected(pin = false) },
                         onPin = { vm.preloadSelected(pin = true) },
+                        onCopy = { copyDestinationOpen = true },
+                        onMove = { moveDestinationOpen = true },
                         onRename = { renameTarget = it },
                         onShare = { vm.shareItemExternally(context, it) },
                         onInfo = { infoTarget = it },
@@ -192,6 +196,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                                 vm.shareItemExternally(context, item)
                             }
                         },
+                        resolveThumbnailUrl = vm::resolveThumbnailUrl,
+                        resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
                         onSetSort = vm::setSort,
                         onSetCommandBarOpen = vm::setCommandBarOpen,
@@ -301,6 +307,34 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             onConfirm = {
                 vm.renameItem(target, it)
                 renameTarget = null
+            },
+        )
+    }
+
+    if (copyDestinationOpen) {
+        TextInputDialog(
+            title = "Copy to folder",
+            initial = browseState.currentPath,
+            label = "Destination path",
+            confirmText = "Copy",
+            onDismiss = { copyDestinationOpen = false },
+            onConfirm = {
+                vm.copySelectedTo(it)
+                copyDestinationOpen = false
+            },
+        )
+    }
+
+    if (moveDestinationOpen) {
+        TextInputDialog(
+            title = "Move to folder",
+            initial = browseState.currentPath,
+            label = "Destination path",
+            confirmText = "Move",
+            onDismiss = { moveDestinationOpen = false },
+            onConfirm = {
+                vm.moveSelectedTo(it)
+                moveDestinationOpen = false
             },
         )
     }

@@ -15,9 +15,12 @@ interface StorageEngine {
     suspend fun listDirectory(node: MeshNode, path: String, includeHidden: Boolean): Result<List<FileItem>>
     suspend fun createFolder(node: MeshNode, parentPath: String, folderName: String): Result<FileItem>
     suspend fun renameEntry(node: MeshNode, item: FileItem, newName: String): Result<FileItem>
+    suspend fun copyEntries(node: MeshNode, items: List<FileItem>, destination: String): Result<Int>
+    suspend fun moveEntries(node: MeshNode, items: List<FileItem>, destination: String): Result<Int>
     suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit>
     suspend fun saveToDownloads(node: MeshNode, items: List<FileItem>): Result<Int>
     fun resolveMediaUrl(node: MeshNode, item: FileItem): String
+    fun resolveThumbnailUrl(node: MeshNode, item: FileItem): String
     fun resolveAuthHeaders(node: MeshNode): Map<String, String>
 }
 

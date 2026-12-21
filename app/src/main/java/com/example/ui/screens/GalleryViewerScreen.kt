@@ -379,7 +379,7 @@ private fun ZoomableImagePage(
                     },
                 )
             }
-            .transformable(state = transformState, enabled = scale > 1f || true),
+            .transformable(state = transformState, enabled = scale > 1f),
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(

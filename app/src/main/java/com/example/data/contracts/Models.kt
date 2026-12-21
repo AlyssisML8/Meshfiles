@@ -1,5 +1,6 @@
 package com.example.data.contracts
 
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.StateFlow
 
 enum class MediaCategory {
@@ -83,6 +84,7 @@ data class MeshNode(
         get() = "http://$address:$port"
 }
 
+@Immutable
 data class FileItem(
     val nodeId: String,
     val nodeAlias: String,

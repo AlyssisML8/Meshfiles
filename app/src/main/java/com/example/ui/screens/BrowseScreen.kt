@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -11,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +41,8 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CreateNewFolder
@@ -67,17 +76,26 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.BuildConfig
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
+import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.PreloadState
@@ -86,6 +104,8 @@ import com.example.ui.BrowseUiState
 import com.example.ui.theme.StatusCached
 import com.example.ui.theme.StatusPinned
 import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +121,8 @@ fun BrowseScreen(
     onOpenSearchFolder: () -> Unit,
     onOpenFolder: (String, String) -> Unit,
     onOpenMedia: (FileItem) -> Unit,
+    resolveThumbnailUrl: (FileItem) -> String,
+    resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
     onSetSort: (SortField) -> Unit,
     onSetCommandBarOpen: (Boolean) -> Unit,
@@ -174,9 +196,6 @@ fun BrowseScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            if (node != null) {
-                                NodeStatusPill(node = node)
-                            }
                         }
                     },
                     actions = {
@@ -207,7 +226,16 @@ fun BrowseScreen(
                             DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
                                 SortField.entries.forEach { field ->
                                     DropdownMenuItem(
-                                        text = { Text(field.label) },
+                                            text = {
+                                                Text(
+                                                    if (state.sortField == field) {
+                                                        "${field.label} ${if (state.sortAscending) "↑ Ascending" else "↓ Descending"}"
+                                                    } else field.label
+                                                )
+                                            },
+                                            leadingIcon = if (state.sortField == field) {
+                                                { Icon(Icons.Rounded.CheckCircle, contentDescription = null) }
+                                            } else null,
                                         onClick = {
                                             onSetSort(field)
                                             sortExpanded = false
@@ -247,6 +275,12 @@ fun BrowseScreen(
             // Breadcrumbs or Fuzzy Go-To Folder command bar
             if (state.commandBarOpen) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    Text(
+                        "Open location",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
+                    )
                     OutlinedTextField(
                         value = commandText,
                         onValueChange = { commandText = it },
@@ -353,6 +387,11 @@ fun BrowseScreen(
                     )
                 }
             }
+            if (state.isRefreshing) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
@@ -380,7 +419,18 @@ fun BrowseScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(state.entries, key = { it.key }) { item ->
+                        items(
+                            state.entries,
+                            key = { it.key },
+                            contentType = { item ->
+                                when {
+                                    item.isDirectory -> "folder"
+                                    item.category == MediaCategory.Images -> "image"
+                                    item.category == MediaCategory.Videos -> "video"
+                                    else -> "file"
+                                }
+                            },
+                        ) { item ->
                             val selected = state.selectedKeys.contains(item.key)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileGridTile(
@@ -388,6 +438,12 @@ fun BrowseScreen(
                                 isLocal = isLocal,
                                 cacheTier = tier,
                                 selected = selected,
+                                thumbnailUrl = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveThumbnailUrl(item) else "",
+                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
@@ -400,7 +456,18 @@ fun BrowseScreen(
                     else -> LazyColumn(
                         contentPadding = PaddingValues(bottom = 88.dp),
                     ) {
-                        items(state.entries, key = { it.key }) { item ->
+                        items(
+                            state.entries,
+                            key = { it.key },
+                            contentType = { item ->
+                                when {
+                                    item.isDirectory -> "folder"
+                                    item.category == MediaCategory.Images -> "image"
+                                    item.category == MediaCategory.Videos -> "video"
+                                    else -> "file"
+                                }
+                            },
+                        ) { item ->
                             val selected = state.selectedKeys.contains(item.key)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileListRow(
@@ -409,6 +476,12 @@ fun BrowseScreen(
                                 cacheTier = tier,
                                 selected = selected,
                                 compact = compactDensity,
+                                thumbnailUrl = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveThumbnailUrl(item) else "",
+                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
+                                    item.category == MediaCategory.Videos
+                                ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
@@ -461,6 +534,8 @@ fun SelectionBottomActionBar(
     onSave: () -> Unit,
     onPreload: () -> Unit,
     onPin: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
     onRename: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onInfo: (FileItem) -> Unit,
@@ -482,7 +557,10 @@ fun SelectionBottomActionBar(
                 ActionBarButton(Icons.Rounded.Download, "Save", onSave)
                 ActionBarButton(Icons.Rounded.CloudDownload, "Preload", onPreload)
                 ActionBarButton(Icons.Rounded.PushPin, "Pin", onPin)
-            } else if (singleSelected != null) {
+            }
+            ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
+            ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
+            if (isLocal && singleSelected != null) {
                 ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
             }
             if (singleSelected != null) {
@@ -572,6 +650,8 @@ private fun FileListRow(
     cacheTier: CacheTier,
     selected: Boolean,
     compact: Boolean,
+    thumbnailUrl: String,
+    thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -592,13 +672,21 @@ private fun FileListRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = if (selected) Icons.Rounded.CheckCircle else categoryIcon(item),
-                contentDescription = null,
-                tint = if (selected || item.isDirectory) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(if (compact) 24.dp else 28.dp),
-            )
+            Box(
+                modifier = Modifier.size(if (compact) 40.dp else 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                    )
+                } else {
+                    FileThumbnail(item, thumbnailUrl, thumbnailHeaders, Modifier.fillMaxSize())
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.name,
@@ -646,6 +734,8 @@ private fun FileGridTile(
     isLocal: Boolean,
     cacheTier: CacheTier,
     selected: Boolean,
+    thumbnailUrl: String,
+    thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -662,14 +752,23 @@ private fun FileGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (selected) Icons.Rounded.CheckCircle else categoryIcon(item),
-                    contentDescription = null,
-                    tint = if (selected || item.isDirectory) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(36.dp),
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(36.dp),
+                    )
+                } else {
+                    FileThumbnail(item, thumbnailUrl, thumbnailHeaders, Modifier.fillMaxSize())
+                }
                 if (!isLocal && cacheTier == CacheTier.PINNED) {
                     Icon(
                         Icons.Rounded.PushPin,
@@ -679,12 +778,111 @@ private fun FileGridTile(
                     )
                 }
             }
+
             Text(
                 item.name,
                 style = MaterialTheme.typography.labelMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun FileThumbnail(
+    item: FileItem,
+    url: String,
+    headers: Map<String, String>,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val videoFrame = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
+        produceState<android.graphics.Bitmap?>(initialValue = null, item.key, url, headers) {
+            val started = SystemClock.elapsedRealtime()
+            value = withContext(Dispatchers.IO) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                        retriever.setDataSource(url, headers)
+                    } else {
+                        val localPath = if (url.startsWith("file:")) Uri.parse(url).path ?: url else url
+                        retriever.setDataSource(localPath)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            0,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            320,
+                            320,
+                        )
+                    } else {
+                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    retriever.release()
+                }
+            }
+            if (BuildConfig.DEBUG) {
+                Log.d("MeshFilesBrowse", "video thumbnail ${SystemClock.elapsedRealtime() - started} ms path=${item.path}")
+            }
+        }.value
+    } else null
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Icon(
+            imageVector = categoryIcon(item),
+            contentDescription = null,
+            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(30.dp),
+        )
+        when {
+            item.category == MediaCategory.Images && !item.isDirectory && url.isNotBlank() -> {
+                val request = remember(item.key, item.modifiedEpochMs, url, headers) {
+                    var startedAt = 0L
+                    ImageRequest.Builder(context)
+                        .data(url)
+                        .apply { headers.forEach { (key, value) -> addHeader(key, value) } }
+                        .memoryCacheKey("${item.key}:${item.modifiedEpochMs}")
+                        .diskCacheKey("${item.key}:${item.modifiedEpochMs}")
+                        .size(320, 320)
+                        .crossfade(false)
+                        .listener(
+                            onStart = { startedAt = SystemClock.elapsedRealtime() },
+                            onSuccess = { _, _ ->
+                                if (BuildConfig.DEBUG) {
+                                    Log.d(
+                                        "MeshFilesBrowse",
+                                        "thumbnail ${SystemClock.elapsedRealtime() - startedAt} ms path=${item.path}",
+                                    )
+                                }
+                            },
+                            onError = { _, _ ->
+                                if (BuildConfig.DEBUG) {
+                                    Log.d("MeshFilesBrowse", "thumbnail failed path=${item.path}")
+                                }
+                            },
+                        )
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            item.category == MediaCategory.Videos && videoFrame != null -> {
+                Image(
+                    bitmap = videoFrame.asImageBitmap(),
+                    contentDescription = item.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }

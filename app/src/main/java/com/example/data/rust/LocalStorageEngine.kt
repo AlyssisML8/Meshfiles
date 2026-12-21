@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Environment
 import android.os.StatFs
 import android.webkit.MimeTypeMap
+import android.util.Log
+import com.example.BuildConfig
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
@@ -54,8 +56,9 @@ class LocalStorageEngine(
         return target
     }
 
-    fun list(nodeId: String, nodeAlias: String, virtualPath: String, includeHidden: Boolean): Result<List<FileItem>> =
-        runCatching {
+    fun list(nodeId: String, nodeAlias: String, virtualPath: String, includeHidden: Boolean): Result<List<FileItem>> {
+        val started = System.nanoTime()
+        val result = runCatching {
             val clean = virtualPath.trim().trim('/')
             if (clean.isEmpty()) {
                 return@runCatching rootsProvider().filter { it.enabled }.map { r ->
@@ -90,6 +93,11 @@ class LocalStorageEngine(
                 toFileItem(nodeId, nodeAlias, file, "$clean/${file.name}", hidden)
             }.sortedWith(compareBy<FileItem> { !it.isDirectory }.thenBy { it.name.lowercase() })
         }
+        if (BuildConfig.DEBUG) {
+            Log.d("MeshFilesBrowse", "local list ${(System.nanoTime() - started) / 1_000_000} ms path=$virtualPath")
+        }
+        return result
+    }
 
     fun createFolder(nodeId: String, nodeAlias: String, parentPath: String, folderName: String): Result<FileItem> =
         runCatching {
@@ -118,6 +126,44 @@ class LocalStorageEngine(
             toFileItem(nodeId, nodeAlias, dst, nextVirtual, safeName.startsWith('.'))
         }
 
+    fun copy(items: List<FileItem>, destinationVirtual: String): Result<Int> = runCatching {
+        val destination = resolveLocalFile(destinationVirtual)
+            ?: error("Invalid destination")
+        require(destination.isDirectory) { "Destination is not a folder" }
+        var copied = 0
+        items.forEach { item ->
+            val src = resolveLocalFile(item.path) ?: error("Invalid source path: ${item.path}")
+            val dst = File(destination, src.name)
+            if (src.isDirectory) {
+                require(!dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) { "Cannot copy folder into itself" }
+                src.copyRecursively(dst, overwrite = false)
+            } else {
+                src.copyTo(dst, overwrite = false)
+            }
+            copied++
+        }
+        copied
+    }
+
+    fun move(items: List<FileItem>, destinationVirtual: String): Result<Int> = runCatching {
+        val destination = resolveLocalFile(destinationVirtual)
+            ?: error("Invalid destination")
+        require(destination.isDirectory) { "Destination is not a folder" }
+        var moved = 0
+        items.forEach { item ->
+            val src = resolveLocalFile(item.path) ?: error("Invalid source path: ${item.path}")
+            val dst = File(destination, src.name)
+            require(
+                dst.canonicalPath != src.canonicalPath &&
+                    !(src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator))
+            ) { "Cannot move an item into itself" }
+            require(!dst.exists()) { "An item with that name already exists" }
+            if (!src.renameTo(dst)) error("Could not move ${item.name}")
+            moved++
+        }
+        moved
+    }
+
     fun delete(items: List<FileItem>): Result<Unit> = runCatching {
         items.forEach { item ->
             val file = resolveLocalFile(item.path) ?: return@forEach
@@ -125,7 +171,7 @@ class LocalStorageEngine(
         }
     }
 
-    fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 6000): Int {
+    fun rebuildIndex(nodeId: String, nodeAlias: String, maxEntries: Int = 25000): Int {
         val list = mutableListOf<FileItem>()
         for (root in rootsProvider().filter { it.enabled }) {
             val base = runCatching { File(root.path).canonicalFile }.getOrNull() ?: continue

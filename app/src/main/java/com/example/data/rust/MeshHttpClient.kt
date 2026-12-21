@@ -1,5 +1,7 @@
 package com.example.data.rust
 
+import android.util.Log
+import com.example.BuildConfig
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
@@ -21,6 +23,13 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class MeshHttpClient {
+    private data class CachedDirectory(val entries: List<FileItem>, val etag: String)
+
+    private val directoryCache = object : LinkedHashMap<String, CachedDirectory>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDirectory>?): Boolean =
+            size > 48
+    }
+
     val okHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -70,25 +79,48 @@ class MeshHttpClient {
     }
 
     fun list(node: MeshNode, path: String, includeHidden: Boolean): Result<List<FileItem>> = runCatching {
+        val started = System.nanoTime()
+        val cacheKey = "${node.id}:${node.address}:${node.port}:$path:$includeHidden"
+        val cached = synchronized(directoryCache) { directoryCache[cacheKey] }
         val url = "${node.baseUrl}/list".toHttpUrlOrNull()?.newBuilder()
             ?.addQueryParameter("path", path)
             ?.addQueryParameter("hidden", includeHidden.toString())
+            ?.apply { cached?.etag?.let { addQueryParameter("etag", it) } }
             ?.build() ?: error("Invalid peer URL")
-        val req = Request.Builder()
+        val request = Request.Builder()
             .url(url)
             .header("X-MeshFiles-Token", node.authToken)
+            .apply { cached?.etag?.let { header("If-None-Match", it) } }
             .get()
             .build()
-        okHttp.newCall(req).execute().use { resp ->
+        okHttp.newCall(request).execute().use { resp ->
+            if (resp.code == 304) {
+                if (BuildConfig.DEBUG) {
+                    Log.d("MeshFilesBrowse", "remote list ${(System.nanoTime() - started) / 1_000_000} ms status=304 path=$path")
+                }
+                return@runCatching cached?.entries ?: error("Peer returned 304 without a cached folder")
+            }
             if (resp.code == 401) error("Unauthorized token")
             if (!resp.isSuccessful) error("List failed (${resp.code})")
             val root = JSONObject(resp.body?.string().orEmpty())
             val arr = root.optJSONArray("entries") ?: JSONArray()
-            buildList {
+            val fresh = buildList {
                 for (i in 0 until arr.length()) {
                     add(parseEntry(node, arr.getJSONObject(i)))
                 }
             }
+            val previousByKey = cached?.entries?.associateBy { it.key }.orEmpty()
+            val stableEntries = fresh.map { item ->
+                previousByKey[item.key]?.takeIf { it == item } ?: item
+            }
+            val snapshot = CachedDirectory(stableEntries, resp.header("ETag") ?: root.optString("etag"))
+            synchronized(directoryCache) {
+                if (snapshot.etag.isNotBlank()) directoryCache[cacheKey] = snapshot
+            }
+            if (BuildConfig.DEBUG) {
+                Log.d("MeshFilesBrowse", "remote list ${(System.nanoTime() - started) / 1_000_000} ms status=updated path=$path")
+            }
+            stableEntries
         }
     }
 
@@ -202,6 +234,30 @@ class MeshHttpClient {
         }
     }
 
+    fun copy(node: MeshNode, sourcePath: String, destinationPath: String): Result<Unit> = runCatching {
+        val payload = JSONObject().put("from", sourcePath).put("to", destinationPath).toString()
+        val req = Request.Builder()
+            .url("${node.baseUrl}/copy")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Copy failed (${resp.code})")
+        }
+    }
+
+    fun move(node: MeshNode, sourcePath: String, destinationPath: String): Result<Unit> = runCatching {
+        val payload = JSONObject().put("from", sourcePath).put("to", destinationPath).toString()
+        val req = Request.Builder()
+            .url("${node.baseUrl}/move")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Move failed (${resp.code})")
+        }
+    }
+
     fun delete(node: MeshNode, path: String): Result<Unit> = runCatching {
         val encoded = URLEncoder.encode(path, "UTF-8")
         val req = Request.Builder()
@@ -217,6 +273,11 @@ class MeshHttpClient {
     fun mediaUrl(node: MeshNode, path: String): String {
         val encoded = URLEncoder.encode(path, "UTF-8")
         return "${node.baseUrl}/file?path=$encoded"
+    }
+
+    fun thumbnailUrl(node: MeshNode, path: String): String {
+        val encoded = URLEncoder.encode(path, "UTF-8")
+        return "${node.baseUrl}/thumb?path=$encoded"
     }
 
     private fun parseEntry(node: MeshNode, o: JSONObject): FileItem {

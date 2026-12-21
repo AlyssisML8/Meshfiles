@@ -1,12 +1,16 @@
 package com.example.data.rust
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchScope
+import com.example.data.contracts.MediaCategory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.File
 import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -87,6 +91,14 @@ class MeshLocalServer(
 
             val pathOnly = target.substringBefore('?')
             val queryParams = parseQuery(target.substringAfter('?', ""))
+            val bodyBytes = if (method == "POST" && (pathOnly == "/copy" || pathOnly == "/move")) {
+                headers["content-length"]?.toIntOrNull()
+                    ?.coerceIn(0, 1_048_576)
+                    ?.let { input.readNBytes(it) }
+                    ?: byteArrayOf()
+            } else {
+                byteArrayOf()
+            }
 
             if (method == "GET" && pathOnly == "/ping") {
                 sendText(output, 200, "OK", "text/plain", "ok")
@@ -118,6 +130,11 @@ class MeshLocalServer(
                     val hidden = queryParams["hidden"] == "true"
                     val res = localEngine.list("local", aliasProvider(), p, hidden)
                     res.onSuccess { list ->
+                        val etag = directoryEtag(list)
+                        if (etag == queryParams["etag"] || etag == headers["if-none-match"]) {
+                            sendText(output, 304, "Not Modified", "application/json", "", mapOf("ETag" to etag))
+                            return@onSuccess
+                        }
                         val arr = JSONArray()
                         list.forEach { item ->
                             arr.put(
@@ -135,10 +152,17 @@ class MeshLocalServer(
                         }
                         val body = JSONObject()
                             .put("path", p)
-                            .put("etag", "\"${list.size}\"")
+                            .put("etag", etag)
                             .put("total_items", list.size)
                             .put("entries", arr)
-                        sendJson(output, 200, "OK", body.toString())
+                        sendText(
+                            output,
+                            200,
+                            "OK",
+                            "application/json",
+                            body.toString(),
+                            mapOf("ETag" to etag),
+                        )
                     }.onFailure { err ->
                         sendJson(output, 404, "Not Found", JSONObject().put("error", err.message).toString())
                     }
@@ -151,6 +175,42 @@ class MeshLocalServer(
                         return
                     }
                     serveFileWithRange(output, file, headers["range"])
+                }
+                method == "GET" && pathOnly == "/thumb" -> {
+                    val p = queryParams["path"].orEmpty()
+                    val file = localEngine.resolveLocalFile(p)
+                    if (file == null || !file.exists() || !file.isFile) {
+                        sendJson(output, 404, "Not Found", JSONObject().put("error", "not found").toString())
+                        return
+                    }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) sample *= 2
+                    val decoded = BitmapFactory.decodeFile(
+                        file.absolutePath,
+                        BitmapFactory.Options().apply { inSampleSize = sample },
+                    )
+                    if (decoded == null) {
+                        sendJson(output, 422, "Unprocessable Entity", JSONObject().put("error", "thumbnail could not be generated").toString())
+                        return
+                    }
+                    val scale = minOf(320f / decoded.width, 320f / decoded.height, 1f)
+                    val thumb = if (scale < 1f) {
+                        Bitmap.createScaledBitmap(
+                            decoded,
+                            (decoded.width * scale).toInt().coerceAtLeast(1),
+                            (decoded.height * scale).toInt().coerceAtLeast(1),
+                            true,
+                        )
+                    } else decoded
+                    val bytes = java.io.ByteArrayOutputStream().use {
+                        thumb.compress(Bitmap.CompressFormat.WEBP_LOSSY, 78, it)
+                        it.toByteArray()
+                    }
+                    if (thumb !== decoded) thumb.recycle()
+                    decoded.recycle()
+                    sendBinary(output, 200, "OK", "image/webp", bytes)
                 }
                 method == "GET" && pathOnly == "/search" -> {
                     val t0 = System.currentTimeMillis()
@@ -168,6 +228,13 @@ class MeshLocalServer(
                             else -> SearchScope.ALL
                         },
                         folderPrefix = queryParams["path"],
+                        category = when (queryParams["type"]) {
+                            "images" -> MediaCategory.Images
+                            "videos" -> MediaCategory.Videos
+                            "docs" -> MediaCategory.Docs
+                            "other" -> MediaCategory.Other
+                            else -> null
+                        },
                         includeHidden = queryParams["hidden"] == "true",
                     )
                     val (hits, err) = localEngine.search("local", aliasProvider(), req, req.folderPrefix.orEmpty())
@@ -205,6 +272,31 @@ class MeshLocalServer(
                     val res = localEngine.createFolder("local", aliasProvider(), parent, name)
                     if (res.isSuccess) sendText(output, 201, "Created", "text/plain", "created")
                     else sendJson(output, 400, "Bad Request", JSONObject().put("error", res.exceptionOrNull()?.message).toString())
+                }
+                method == "POST" && (pathOnly == "/copy" || pathOnly == "/move") -> {
+                    val body = runCatching { JSONObject(String(bodyBytes)) }.getOrDefault(JSONObject())
+                    val from = body.optString("from")
+                    val to = body.optString("to")
+                    val src = localEngine.resolveLocalFile(from)
+                    val destination = localEngine.resolveLocalFile(to)
+                    if (src == null || !src.exists() || destination == null || !destination.isDirectory) {
+                        sendJson(output, 400, "Bad Request", JSONObject().put("error", "Invalid source or destination").toString())
+                        return
+                    }
+                    val dst = File(destination, src.name)
+                    if (dst.exists()) {
+                        sendJson(output, 409, "Conflict", JSONObject().put("error", "Destination already exists").toString())
+                        return
+                    }
+                    if (src.isDirectory && dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) {
+                        sendJson(output, 400, "Bad Request", JSONObject().put("error", "Cannot transfer a folder into itself").toString())
+                        return
+                    }
+                    val ok = if (pathOnly == "/move") src.renameTo(dst)
+                    else if (src.isDirectory) src.copyRecursively(dst, overwrite = false)
+                    else src.copyTo(dst, overwrite = false).exists()
+                    if (ok) sendText(output, 200, "OK", "text/plain", "ok")
+                    else sendJson(output, 409, "Conflict", JSONObject().put("error", "Operation failed").toString())
                 }
                 method == "DELETE" && pathOnly == "/delete" -> {
                     val p = queryParams["path"].orEmpty()
@@ -298,9 +390,29 @@ class MeshLocalServer(
         }.toMap()
     }
 
-    private fun sendText(output: BufferedOutputStream, code: Int, reason: String, mime: String, body: String) {
+    private fun directoryEtag(entries: List<com.example.data.contracts.FileItem>): String {
+        var hash = -3750763034362895579L
+        entries.forEach { item ->
+            val metadata =
+                "${item.name}\u0000${item.sizeBytes}\u0000${item.modifiedEpochMs}\u0000${item.childCount}\u0000${item.isDirectory}"
+            metadata.forEach { char ->
+                hash = (hash xor char.code.toLong()) * 1099511628211L
+            }
+        }
+        return "\"${hash.toULong().toString(16)}\""
+    }
+
+    private fun sendText(
+        output: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        mime: String,
+        body: String,
+        headers: Map<String, String> = emptyMap(),
+    ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
-        val hdr = "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        val extra = headers.entries.joinToString("") { (name, value) -> "$name: $value\r\n" }
+        val hdr = "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\n$extra Connection: close\r\n\r\n"
         output.write(hdr.toByteArray())
         output.write(bytes)
         output.flush()
@@ -308,4 +420,18 @@ class MeshLocalServer(
 
     private fun sendJson(output: BufferedOutputStream, code: Int, reason: String, json: String) =
         sendText(output, code, reason, "application/json", json)
+
+    private fun sendBinary(
+        output: BufferedOutputStream,
+        code: Int,
+        reason: String,
+        mime: String,
+        bytes: ByteArray,
+    ) {
+        val hdr =
+            "HTTP/1.1 $code $reason\r\nContent-Type: $mime\r\nCache-Control: private, max-age=86400\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+        output.write(hdr.toByteArray())
+        output.write(bytes)
+        output.flush()
+    }
 }
