@@ -203,7 +203,7 @@ class VideoThumbnailCache(
             hash = hash xor (byte.toInt() and 0xFF).toULong()
             hash *= 0x100000001b3uL
         }
-        return "%016x".format(hash)
+        return hash.toString(16).padStart(16, '0')
     }
 
     private companion object {
