@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
+import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchScope
@@ -225,7 +227,18 @@ fun SearchScreen(
 
             val allItems = remember(state.result.hits) { state.result.hits.map { it.item } }
 
+            // Fresh state per query/filter set: typing or changing a filter
+            // restarts the results at the top.
+            val resultsListState = remember(
+                state.query,
+                state.mode,
+                state.caseSensitive,
+                state.scope,
+                state.category,
+            ) { LazyListState() }
+
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
@@ -240,15 +253,50 @@ fun SearchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = categoryIcon(item),
-                            contentDescription = null,
-                            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(26.dp),
-                        )
+                        Box(
+                            modifier = Modifier.size(36.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = categoryIcon(item),
+                                contentDescription = null,
+                                tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            if (item.category == MediaCategory.Videos && !item.isDirectory) {
+                                VideoPlayBadge()
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
-                            HighlightedText(text = item.name, spans = hit.spans)
+                            val (stem, extension) = splitStemAndExtension(item.name)
+                            val stemEnd = stem.length
+                            val stemSpans = hit.spans.mapNotNull { range ->
+                                val s = range.start.coerceIn(0, stemEnd)
+                                val e = range.end.coerceIn(s, stemEnd)
+                                if (e > s) HighlightRange(s, e) else null
+                            }
+                            val extensionSpans = if (extension.isEmpty()) {
+                                emptyList()
+                            } else {
+                                hit.spans.mapNotNull { range ->
+                                    val s = (maxOf(range.start, stemEnd) - stemEnd)
+                                        .coerceIn(0, extension.length)
+                                    val e = (minOf(range.end, item.name.length) - stemEnd)
+                                        .coerceIn(s, extension.length)
+                                    if (e > s) HighlightRange(s, e) else null
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                HighlightedText(
+                                    text = stem,
+                                    spans = stemSpans,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (extension.isNotEmpty()) {
+                                    HighlightedText(text = extension, spans = extensionSpans)
+                                }
+                            }
                             Text(
                                 text = "${item.nodeAlias} · ${item.path}",
                                 style = MaterialTheme.typography.labelSmall,

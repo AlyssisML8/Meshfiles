@@ -73,8 +73,6 @@ data class BrowseUiState(
     val sortField: SortField = SortField.NAME,
     val sortAscending: Boolean = true,
     val selectedKeys: Set<String> = emptySet(),
-    val commandBarOpen: Boolean = false,
-    val recentPaths: List<String> = emptyList(),
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
 }
@@ -146,7 +144,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (st.useMockDemo) realNodes + DemoMeshFixtures.demoPeers else realNodes
     }.stateIn(viewModelScope, SharingStarted.Eagerly, container.nodeDiscovery.nodes.value)
 
-    private val _browse = MutableStateFlow(BrowseUiState(recentPaths = container.prefs.loadRecentPaths()))
+    private val _browse = MutableStateFlow(BrowseUiState())
     val browse: StateFlow<BrowseUiState> = _browse.asStateFlow()
 
     private val _search = MutableStateFlow(SearchUiState())
@@ -287,7 +285,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openFolder(nodeId: String, path: String) {
         _activeTab.value = AppTab.BROWSE
-        _browse.update { it.copy(selectedKeys = emptySet(), commandBarOpen = false) }
+        _browse.update { it.copy(selectedKeys = emptySet()) }
         viewModelScope.launch { loadDirectory(nodeId, path) }
     }
 
@@ -320,10 +318,6 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (cached != null && BuildConfig.DEBUG) {
             Log.d("MeshFilesBrowse", "cached paint ready ${(System.nanoTime() - paintStarted) / 1_000_000} ms path=$clean")
         }
-        if (clean.isNotEmpty()) {
-            container.prefs.addRecentPath("${node.prefix}:/$clean")
-        }
-
         val refreshStarted = System.nanoTime()
         val res = if (node.id.startsWith("demo_")) {
             Result.success(DemoMeshFixtures.demoEntries(node, clean, includeHidden))
@@ -353,7 +347,6 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     isLoading = false,
                     isRefreshing = false,
                     error = null,
-                    recentPaths = container.prefs.loadRecentPaths(),
                 )
             }
             if (node.isLocal) fillLocalFolderCounts(node, cacheKey, requestId, merged, includeHidden)
@@ -430,10 +423,6 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             clearSelection()
             return true
         }
-        if (b.commandBarOpen) {
-            setCommandBarOpen(false)
-            return true
-        }
         if (b.currentPath.isEmpty()) return false
         val parent = b.currentPath.substringBeforeLast('/', "")
         openFolder(b.activeNodeId, parent)
@@ -444,36 +433,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _browse.update { it.copy(gridView = !it.gridView) }
     }
 
-    fun setSort(field: SortField) {
+    fun setSort(field: SortField, ascending: Boolean) {
         _browse.update { b ->
-            val asc = if (b.sortField == field) !b.sortAscending else true
-            b.copy(sortField = field, sortAscending = asc, entries = applySort(b.entries, field, asc))
+            if (b.sortField == field && b.sortAscending == ascending) b
+            else b.copy(
+                sortField = field,
+                sortAscending = ascending,
+                entries = applySort(b.entries, field, ascending),
+            )
         }
-    }
-
-    fun setCommandBarOpen(open: Boolean) {
-        _browse.update { it.copy(commandBarOpen = open) }
-    }
-
-    fun executeGoTo(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
-            setCommandBarOpen(false)
-            return
-        }
-        val colonIdx = trimmed.indexOf(":/")
-        if (colonIdx > 0) {
-            val prefix = trimmed.substring(0, colonIdx).lowercase()
-            val rel = trimmed.substring(colonIdx + 2).trim('/')
-            val targetNode = nodes.value.firstOrNull {
-                it.prefix.lowercase() == prefix || it.alias.lowercase() == prefix
-            }
-            if (targetNode != null) {
-                openFolder(targetNode.id, rel)
-                return
-            }
-        }
-        openFolder(_browse.value.activeNodeId, trimmed.trim('/'))
     }
 
     fun toggleSelection(item: FileItem) {

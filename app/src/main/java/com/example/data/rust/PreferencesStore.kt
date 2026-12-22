@@ -253,29 +253,12 @@ class PreferencesStore(private val context: Context) {
         prefs.edit().putString(KEY_PINNED_FOLDERS, arr.toString()).apply()
     }
 
-    fun loadRecentPaths(): List<String> {
-        val raw = prefs.getString(KEY_RECENTS, null) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList { for (i in 0 until arr.length()) add(arr.getString(i)) }
-        }.getOrDefault(emptyList())
-    }
-
-    fun addRecentPath(path: String) {
-        if (path.isBlank()) return
-        val next = (listOf(path) + loadRecentPaths().filter { it != path }).take(10)
-        val arr = JSONArray()
-        next.forEach { arr.put(it) }
-        prefs.edit().putString(KEY_RECENTS, arr.toString()).apply()
-    }
-
     companion object {
         private const val KEY_SETTINGS = "settings_json"
         private const val KEY_PEERS = "peers_json"
         private const val KEY_ROOTS = "roots_json"
         private const val KEY_SHORTCUTS = "shortcuts_json"
         private const val KEY_PINNED_FOLDERS = "pinned_folders_json"
-        private const val KEY_RECENTS = "recent_paths_json"
 
         fun generateToken(): String {
             val chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"

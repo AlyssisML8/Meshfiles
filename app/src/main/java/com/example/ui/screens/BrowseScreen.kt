@@ -9,6 +9,7 @@ import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,15 +25,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
@@ -51,12 +53,12 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -67,7 +69,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -86,7 +90,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -96,7 +99,6 @@ import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
-import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.PreloadState
 import com.example.data.contracts.SortField
 import com.example.ui.BrowseUiState
@@ -110,8 +112,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun BrowseScreen(
     node: MeshNode?,
-    allNodes: List<MeshNode>,
-    shortcuts: List<PinnedShortcut>,
     state: BrowseUiState,
     slotStates: Map<String, CacheTier>,
     preloadState: PreloadState,
@@ -124,9 +124,7 @@ fun BrowseScreen(
     resolveMediaUrl: (FileItem) -> String,
     resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
-    onSetSort: (SortField) -> Unit,
-    onSetCommandBarOpen: (Boolean) -> Unit,
-    onGoToPath: (String) -> Unit,
+    onSetSort: (SortField, Boolean) -> Unit,
     onToggleSelect: (FileItem) -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
@@ -141,17 +139,18 @@ fun BrowseScreen(
     onAddShortcut: () -> Unit,
 ) {
     val isLocal = node?.isLocal == true
-    var sortExpanded by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    var overflowExpanded by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
-    var commandText by remember(state.commandBarOpen, state.currentPath, node?.prefix) {
-        mutableStateOf(
-            if (node != null) "${node.prefix}:/${state.currentPath}" else state.currentPath
-        )
-    }
+    // Fresh state per folder: entering a folder (forward or back) starts at
+    // the top instead of inheriting the previous list's scroll offset.
+    // A plain refresh keeps the same path, so its scroll position survives.
+    val listState = remember(state.activeNodeId, state.currentPath) { LazyListState() }
+    val gridState = remember(state.activeNodeId, state.currentPath) { LazyGridState() }
 
-    BackHandler(enabled = state.isSelecting || state.commandBarOpen || state.currentPath.isNotEmpty()) {
+    BackHandler(enabled = state.isSelecting || state.currentPath.isNotEmpty()) {
         onNavigateBack()
     }
 
@@ -165,7 +164,29 @@ fun BrowseScreen(
                         }
                     },
                     title = {
-                        Text(FormatUtils.plural(state.selectedKeys.size, "selected"))
+                        Column {
+                            Text(FormatUtils.plural(state.selectedKeys.size, "selected"))
+                            val selectedItems = remember(state.selectedKeys, state.entries) {
+                                state.entries.filter { it.key in state.selectedKeys }
+                            }
+                            val selectedFolders = selectedItems.count { it.isDirectory }
+                            val selectedFileBytes =
+                                selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+                            val subtitle = when {
+                                selectedFolders > 0 && selectedItems.size > selectedFolders ->
+                                    "${FormatUtils.formatBytes(selectedFileBytes)} · " +
+                                        FormatUtils.plural(selectedFolders, "folder")
+                                selectedFolders > 0 ->
+                                    FormatUtils.plural(selectedFolders, "folder")
+                                else -> FormatUtils.formatBytes(selectedFileBytes)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     },
                     actions = {
                         IconButton(
@@ -219,36 +240,31 @@ fun BrowseScreen(
                                 contentDescription = "Toggle list or grid",
                             )
                         }
+                        IconButton(
+                            onClick = { sortSheetOpen = true },
+                            modifier = Modifier.testTag("browse_sort_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort by")
+                        }
                         Box {
-                            IconButton(onClick = { sortExpanded = true }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort")
+                            IconButton(
+                                onClick = { overflowExpanded = true },
+                                modifier = Modifier.testTag("browse_overflow_menu"),
+                            ) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
                             }
-                            DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
-                                SortField.entries.forEach { field ->
-                                    DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (state.sortField == field) {
-                                                        "${field.label} ${if (state.sortAscending) "↑ Ascending" else "↓ Descending"}"
-                                                    } else field.label
-                                                )
-                                            },
-                                            leadingIcon = if (state.sortField == field) {
-                                                { Icon(Icons.Rounded.CheckCircle, contentDescription = null) }
-                                            } else null,
-                                        onClick = {
-                                            onSetSort(field)
-                                            sortExpanded = false
-                                        },
-                                    )
-                                }
+                            DropdownMenu(
+                                expanded = overflowExpanded,
+                                onDismissRequest = { overflowExpanded = false },
+                            ) {
                                 DropdownMenuItem(
                                     text = { Text("Pin folder shortcut") },
                                     leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, contentDescription = null) },
                                     onClick = {
                                         onAddShortcut()
-                                        sortExpanded = false
+                                        overflowExpanded = false
                                     },
+                                    modifier = Modifier.testTag("browse_pin_folder_shortcut"),
                                 )
                             }
                         }
@@ -272,66 +288,13 @@ fun BrowseScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            // Breadcrumbs or Fuzzy Go-To Folder command bar
-            if (state.commandBarOpen) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Text(
-                        "Open location",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
-                    )
-                    OutlinedTextField(
-                        value = commandText,
-                        onValueChange = { commandText = it },
-                        singleLine = true,
-                        label = { Text("Go to folder (e.g. e7:/DCIM/Camera)") },
-                        trailingIcon = {
-                            IconButton(onClick = { onSetCommandBarOpen(false) }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close command bar")
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { onGoToPath(commandText) }),
-                        modifier = Modifier.fillMaxWidth().testTag("goto_command_input"),
-                    )
-                    val suggestions = remember(commandText, allNodes, state.recentPaths, shortcuts) {
-                        val prefixes = allNodes.map { "${it.prefix}:/" }
-                        val scPaths = shortcuts.map {
-                            val prefix = allNodes.firstOrNull { n -> n.id == it.nodeId }?.prefix ?: "local"
-                            "$prefix:/${it.path}"
-                        }
-                        (prefixes + state.recentPaths + scPaths).distinct().filter {
-                            commandText.isBlank() || it.contains(commandText.trim(), ignoreCase = true)
-                        }.take(6)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        suggestions.forEach { sug ->
-                            AssistChip(
-                                onClick = {
-                                    commandText = sug
-                                    onGoToPath(sug)
-                                },
-                                label = { Text(sug, maxLines = 1) },
-                            )
-                        }
-                    }
-                }
-            } else {
-                BreadcrumbRow(
-                    prefix = node?.prefix ?: "local",
-                    path = state.currentPath,
-                    onSegmentClick = { target ->
-                        if (node != null) onOpenFolder(node.id, target)
-                    },
-                    onEditClick = { onSetCommandBarOpen(true) },
-                )
-            }
+            BreadcrumbRow(
+                prefix = node?.prefix ?: "local",
+                path = state.currentPath,
+                onSegmentClick = { target ->
+                    if (node != null) onOpenFolder(node.id, target)
+                },
+            )
 
             // Remote preload progress banner
             AnimatedVisibility(visible = preloadState.active && !isLocal) {
@@ -414,6 +377,7 @@ fun BrowseScreen(
                         )
                     }
                     state.gridView -> LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Adaptive(112.dp),
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,6 +423,7 @@ fun BrowseScreen(
                         }
                     }
                     else -> LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(bottom = 88.dp),
                     ) {
                         items(
@@ -502,6 +467,54 @@ fun BrowseScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (sortSheetOpen) {
+        val sortOptions = listOf(
+            Triple("Newest first", SortField.MODIFIED, false),
+            Triple("Oldest first", SortField.MODIFIED, true),
+            Triple("Largest first", SortField.SIZE, false),
+            Triple("Smallest first", SortField.SIZE, true),
+            Triple("Name (A → Z)", SortField.NAME, true),
+            Triple("Name (Z → A)", SortField.NAME, false),
+        )
+        ModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    "Sort by",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                sortOptions.forEach { (label, field, ascending) ->
+                    val active = state.sortField == field && state.sortAscending == ascending
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSetSort(field, ascending)
+                                sortSheetOpen = false
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(selected = active, onClick = null)
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -606,7 +619,6 @@ private fun BreadcrumbRow(
     prefix: String,
     path: String,
     onSegmentClick: (String) -> Unit,
-    onEditClick: () -> Unit,
 ) {
     val segments = remember(path) { path.split('/').filter { it.isNotBlank() } }
     Row(
@@ -624,30 +636,37 @@ private fun BreadcrumbRow(
             TextButton(
                 onClick = { onSegmentClick("") },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.wrapContentWidth(),
             ) {
-                Text(prefix, fontWeight = FontWeight.SemiBold)
+                Text(
+                    prefix,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.wrapContentWidth(),
+                )
             }
             segments.forEachIndexed { idx, seg ->
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(16.dp).wrapContentWidth(),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val target = segments.take(idx + 1).joinToString("/")
                 TextButton(
                     onClick = { onSegmentClick(target) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.wrapContentWidth(),
                 ) {
-                    Text(seg, maxLines = 1)
+                    Text(
+                        seg,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.wrapContentWidth(),
+                    )
                 }
             }
-        }
-        IconButton(
-            onClick = onEditClick,
-            modifier = Modifier.testTag("breadcrumb_edit_button"),
-        ) {
-            Icon(Icons.Rounded.Edit, contentDescription = "Go to path", modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -698,12 +717,26 @@ private fun FileListRow(
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val (stem, extension) = splitStemAndExtension(item.name)
+                val nameStyle =
+                    if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stem,
+                        style = nameStyle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (extension.isNotEmpty()) {
+                        Text(
+                            text = extension,
+                            style = nameStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
                 val subtitle = if (item.isDirectory) {
                     item.childCount?.let { FormatUtils.plural(it, "item") } ?: "Folder"
                 } else {
@@ -872,6 +905,9 @@ private fun FileThumbnail(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
+        }
+        if (item.category == MediaCategory.Videos && videoThumbFile != null) {
+            VideoPlayBadge(modifier = Modifier.align(Alignment.Center))
         }
     }
 }

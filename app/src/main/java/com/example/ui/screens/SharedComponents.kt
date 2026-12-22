@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -105,6 +108,38 @@ fun categoryIcon(item: FileItem): ImageVector = when {
     item.category == MediaCategory.Videos -> Icons.Rounded.Movie
     item.category == MediaCategory.Docs -> Icons.Rounded.Description
     else -> Icons.Rounded.InsertDriveFile
+}
+
+/**
+ * Splits [name] at its last dot into stem and extension (dot included).
+ * No usable extension (no dot, leading-dot dotfile, trailing dot) yields
+ * the whole name as stem and an empty extension, so callers ellipsize it
+ * as a single text exactly as before.
+ */
+fun splitStemAndExtension(name: String): Pair<String, String> {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0 && dot < name.length - 1) {
+        name.substring(0, dot) to name.substring(dot)
+    } else {
+        name to ""
+    }
+}
+
+@Composable
+fun VideoPlayBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = "Video",
+            tint = Color.White,
+            modifier = Modifier.size(20.dp),
+        )
+    }
 }
 
 @Composable

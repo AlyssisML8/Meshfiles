@@ -214,8 +214,6 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                     )
                     AppTab.BROWSE -> BrowseScreen(
                         node = activeNode,
-                        allNodes = nodes,
-                        shortcuts = shortcuts,
                         state = browseState,
                         slotStates = slotStates,
                         preloadState = preloadState,
@@ -235,8 +233,6 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
                         onSetSort = vm::setSort,
-                        onSetCommandBarOpen = vm::setCommandBarOpen,
-                        onGoToPath = vm::executeGoTo,
                         onToggleSelect = vm::toggleSelection,
                         onSelectAll = vm::selectAll,
                         onClearSelection = vm::clearSelection,
