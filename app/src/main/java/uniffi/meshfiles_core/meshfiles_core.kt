@@ -732,6 +732,24 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -759,18 +777,36 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_configure_indexer(`ptr`: Pointer,`configJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_copy_local(`ptr`: Pointer,`from`: RustBuffer.ByValue,`destination`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_create_local_folder(`ptr`: Pointer,`parentPath`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_delete_local(`ptr`: Pointer,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_folder_child_counts(`ptr`: Pointer,`pathsJson`: RustBuffer.ByValue,`includeHidden`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_index_count(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_is_server_running(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_list_local(`ptr`: Pointer,`path`: RustBuffer.ByValue,`includeHidden`: Byte,`withChildCounts`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_move_local(`ptr`: Pointer,`from`: RustBuffer.ByValue,`destination`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_rebuild_index(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_rename_local(`ptr`: Pointer,`from`: RustBuffer.ByValue,`to`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_resolve_local_path(`ptr`: Pointer,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_search_local(`ptr`: Pointer,`queryJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_start_local_server(`ptr`: Pointer,`configJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_stop_local_server(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_storage_stats(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_version(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     fun ffi_meshfiles_core_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -887,17 +923,35 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer(
     ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_copy_local(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_create_local_folder(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_delete_local(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_folder_child_counts(
+    ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_index_count(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_is_server_running(
     ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_list_local(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_move_local(
+    ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_rebuild_index(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_rename_local(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_resolve_local_path(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_search_local(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_start_local_server(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_stop_local_server(
+    ): Short
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_storage_stats(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_version(
     ): Short
@@ -923,13 +977,37 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer() != 29397.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_copy_local() != 61359.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_create_local_folder() != 44721.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_delete_local() != 38356.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_folder_child_counts() != 32023.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_index_count() != 30807.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_is_server_running() != 62387.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_list_local() != 35512.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_move_local() != 40425.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_rebuild_index() != 14518.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_rename_local() != 43354.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_resolve_local_path() != 22502.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_search_local() != 18860.toShort()) {
@@ -939,6 +1017,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_stop_local_server() != 27332.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_storage_stats() != 43583.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_version() != 21347.toShort()) {
@@ -1275,6 +1356,30 @@ public interface MeshFilesEngineInterface {
     fun `configureIndexer`(`configJson`: kotlin.String)
     
     /**
+     * Copies `from` into the folder `destination`; returns the new entry.
+     */
+    fun `copyLocal`(`from`: kotlin.String, `destination`: kotlin.String): kotlin.String
+    
+    /**
+     * Creates a folder `name` inside `parent_path`; returns its serialized
+     * `FileEntry`. An already-existing directory is returned as-is.
+     */
+    fun `createLocalFolder`(`parentPath`: kotlin.String, `name`: kotlin.String): kotlin.String
+    
+    /**
+     * Deletes `path` (recursively for folders). Shared roots are rejected.
+     */
+    fun `deleteLocal`(`path`: kotlin.String)
+    
+    /**
+     * Direct-child counts for a batch of virtual folder paths. `paths_json` is
+     * a JSON array of strings; the result is a JSON object `path -> count`
+     * (paths that cannot be read are omitted). Counts come from the shared
+     * index when available, otherwise from a bare `read_dir` (no stats).
+     */
+    fun `folderChildCounts`(`pathsJson`: kotlin.String, `includeHidden`: kotlin.Boolean): kotlin.String
+    
+    /**
      * Number of entries in the shared file index.
      */
     fun `indexCount`(): kotlin.ULong
@@ -1282,9 +1387,35 @@ public interface MeshFilesEngineInterface {
     fun `isServerRunning`(): kotlin.Boolean
     
     /**
+     * Lists one local folder directly from the filesystem (so externally added
+     * files appear at once, unlike the search index) and returns a serialized
+     * `ListResponse`. Empty `path` lists the shared roots. With
+     * `with_child_counts` false, directory entries carry no counts (the caller
+     * fills them via [`Self::folder_child_counts`]), mirroring the old Kotlin
+     * browse flow. All paths are confined to the configured shared roots.
+     */
+    fun `listLocal`(`path`: kotlin.String, `includeHidden`: kotlin.Boolean, `withChildCounts`: kotlin.Boolean): kotlin.String
+    
+    /**
+     * Moves `from` into the folder `destination`; returns the moved entry.
+     */
+    fun `moveLocal`(`from`: kotlin.String, `destination`: kotlin.String): kotlin.String
+    
+    /**
      * Starts an index rebuild in the background (returns immediately).
      */
     fun `rebuildIndex`()
+    
+    /**
+     * Renames/moves `from` to the full virtual path `to`; returns the entry.
+     */
+    fun `renameLocal`(`from`: kotlin.String, `to`: kotlin.String): kotlin.String
+    
+    /**
+     * Resolves a virtual path to its confined absolute filesystem path.
+     * Errors when the entry does not exist or escapes the shared roots.
+     */
+    fun `resolveLocalPath`(`path`: kotlin.String): kotlin.String
     
     /**
      * Runs a search against the shared local index. `query_json` is a serialized
@@ -1305,6 +1436,12 @@ public interface MeshFilesEngineInterface {
      * Stops the embedded server and blocks until its port has been released.
      */
     fun `stopLocalServer`()
+    
+    /**
+     * `(used, total)` disk bytes for the first shared root, as JSON
+     * `{"used":…,"total":…}` (zeros when no root is configured).
+     */
+    fun `storageStats`(): kotlin.String
     
     fun `version`(): kotlin.String
     
@@ -1424,6 +1561,73 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
+     * Copies `from` into the folder `destination`; returns the new entry.
+     */
+    @Throws(EngineException::class)override fun `copyLocal`(`from`: kotlin.String, `destination`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_copy_local(
+        it, FfiConverterString.lower(`from`),FfiConverterString.lower(`destination`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Creates a folder `name` inside `parent_path`; returns its serialized
+     * `FileEntry`. An already-existing directory is returned as-is.
+     */
+    @Throws(EngineException::class)override fun `createLocalFolder`(`parentPath`: kotlin.String, `name`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_create_local_folder(
+        it, FfiConverterString.lower(`parentPath`),FfiConverterString.lower(`name`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Deletes `path` (recursively for folders). Shared roots are rejected.
+     */
+    @Throws(EngineException::class)override fun `deleteLocal`(`path`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_delete_local(
+        it, FfiConverterString.lower(`path`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Direct-child counts for a batch of virtual folder paths. `paths_json` is
+     * a JSON array of strings; the result is a JSON object `path -> count`
+     * (paths that cannot be read are omitted). Counts come from the shared
+     * index when available, otherwise from a bare `read_dir` (no stats).
+     */
+    @Throws(EngineException::class)override fun `folderChildCounts`(`pathsJson`: kotlin.String, `includeHidden`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_folder_child_counts(
+        it, FfiConverterString.lower(`pathsJson`),FfiConverterBoolean.lower(`includeHidden`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Number of entries in the shared file index.
      */
     @Throws(EngineException::class)override fun `indexCount`(): kotlin.ULong {
@@ -1452,6 +1656,43 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
+     * Lists one local folder directly from the filesystem (so externally added
+     * files appear at once, unlike the search index) and returns a serialized
+     * `ListResponse`. Empty `path` lists the shared roots. With
+     * `with_child_counts` false, directory entries carry no counts (the caller
+     * fills them via [`Self::folder_child_counts`]), mirroring the old Kotlin
+     * browse flow. All paths are confined to the configured shared roots.
+     */
+    @Throws(EngineException::class)override fun `listLocal`(`path`: kotlin.String, `includeHidden`: kotlin.Boolean, `withChildCounts`: kotlin.Boolean): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_list_local(
+        it, FfiConverterString.lower(`path`),FfiConverterBoolean.lower(`includeHidden`),FfiConverterBoolean.lower(`withChildCounts`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Moves `from` into the folder `destination`; returns the moved entry.
+     */
+    @Throws(EngineException::class)override fun `moveLocal`(`from`: kotlin.String, `destination`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_move_local(
+        it, FfiConverterString.lower(`from`),FfiConverterString.lower(`destination`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Starts an index rebuild in the background (returns immediately).
      */
     @Throws(EngineException::class)override fun `rebuildIndex`()
@@ -1463,6 +1704,39 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 }
     }
     
+    
+
+    
+    /**
+     * Renames/moves `from` to the full virtual path `to`; returns the entry.
+     */
+    @Throws(EngineException::class)override fun `renameLocal`(`from`: kotlin.String, `to`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_rename_local(
+        it, FfiConverterString.lower(`from`),FfiConverterString.lower(`to`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Resolves a virtual path to its confined absolute filesystem path.
+     * Errors when the entry does not exist or escapes the shared roots.
+     */
+    @Throws(EngineException::class)override fun `resolveLocalPath`(`path`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_resolve_local_path(
+        it, FfiConverterString.lower(`path`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -1514,6 +1788,23 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 }
     }
     
+    
+
+    
+    /**
+     * `(used, total)` disk bytes for the first shared root, as JSON
+     * `{"used":…,"total":…}` (zeros when no root is configured).
+     */
+    @Throws(EngineException::class)override fun `storageStats`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_storage_stats(
+        it, _status)
+}
+    }
+    )
+    }
     
 
     override fun `version`(): kotlin.String {

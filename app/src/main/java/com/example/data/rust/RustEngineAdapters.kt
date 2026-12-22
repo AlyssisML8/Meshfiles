@@ -41,11 +41,14 @@ import java.io.File
 
 class RealNodeDiscoveryEngine(
     private val prefs: PreferencesStore,
-    private val localEngine: LocalStorageEngine,
     private val httpClient: MeshHttpClient,
     private val settingsProvider: () -> com.example.data.contracts.AppSettings,
     private val rustLocalServer: RustLocalServer,
 ) : NodeDiscoveryEngine {
+
+    private companion object {
+        const val TAG = "MeshFilesNodes"
+    }
     private val _nodes = MutableStateFlow<List<MeshNode>>(emptyList())
     override val nodes: StateFlow<List<MeshNode>> = _nodes.asStateFlow()
 
@@ -56,7 +59,13 @@ class RealNodeDiscoveryEngine(
 
     private fun buildLocalNode(): MeshNode {
         val settings = settingsProvider()
-        val (used, total) = localEngine.storageStats()
+        // Display placeholders only: a missing Rust library must not crash node
+        // discovery at startup, so 0 is shown (and the failure logged) here.
+        // Every real local operation (list/search/server) still surfaces the
+        // Rust error explicitly instead of falling back to Kotlin.
+        val (used, total) = runCatching { rustLocalServer.storageStats() }
+            .onFailure { Log.w(TAG, "Rust storage stats unavailable; showing 0", it) }
+            .getOrDefault(0L to 0L)
         return MeshNode(
             id = "local",
             alias = settings.localAlias,
@@ -72,7 +81,9 @@ class RealNodeDiscoveryEngine(
             storageTotalBytes = total,
             // The Rust standalone index is authoritative; 0 only until it is configured/built
             // (local search itself surfaces the real error when Rust is unavailable).
-            indexCount = runCatching { rustLocalServer.indexCount().toInt() }.getOrDefault(0),
+            indexCount = runCatching { rustLocalServer.indexCount().toInt() }
+                .onFailure { Log.w(TAG, "Rust index count unavailable; showing 0", it) }
+                .getOrDefault(0),
         )
     }
 
@@ -111,10 +122,36 @@ class RealNodeDiscoveryEngine(
 }
 
 class RealStorageEngine(
-    private val localEngine: LocalStorageEngine,
+    private val rustLocalServer: RustLocalServer,
     private val httpClient: MeshHttpClient,
     private val diskCache: TwoTierDiskCache,
+    private val rootsProvider: () -> List<SharedRootConfig>,
 ) : StorageEngine {
+
+    private companion object {
+        const val TAG = "MeshFilesStorage"
+    }
+
+    /**
+     * Parses one Rust `FileEntry` (the same shape remote peers return over HTTP)
+     * and marks it local. The absolute path is pure `<root>/<rel>` joining
+     * against the configured roots (Android glue; Rust already confined and
+     * listed the entry) so media/share URLs need no extra resolving.
+     */
+    private fun parseLocalEntry(node: MeshNode, o: JSONObject): FileItem =
+        httpClient.parseEntry(node, o).copy(
+            isLocal = true,
+            absoluteLocalPath = absoluteLocalPathFor(o.getString("path")),
+        )
+
+    /** Rebuilds the on-disk path of a local entry from its virtual `<rootId>/<rel>` path. */
+    private fun absoluteLocalPathFor(virtualPath: String): String? {
+        val slash = virtualPath.indexOf('/')
+        val rootId = if (slash == -1) virtualPath else virtualPath.substring(0, slash)
+        val rel = if (slash == -1) "" else virtualPath.substring(slash + 1)
+        val root = rootsProvider().firstOrNull { it.id == rootId } ?: return null
+        return if (rel.isEmpty()) File(root.path).absolutePath else File(root.path, rel).absolutePath
+    }
 
     override suspend fun listDirectory(
         node: MeshNode,
@@ -122,7 +159,17 @@ class RealStorageEngine(
         includeHidden: Boolean,
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.list(node.id, node.alias, path, includeHidden, withChildCounts = false)
+            // Listed without counts so the folder paints immediately; the
+            // ViewModel fills counts afterwards via fillFolderCounts (Rust).
+            runCatching {
+                val root = JSONObject(rustLocalServer.listLocal(path, includeHidden, withChildCounts = false))
+                val arr = root.optJSONArray("entries") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        add(parseLocalEntry(node, arr.getJSONObject(i)))
+                    }
+                }
+            }
         } else {
             httpClient.list(node, path, includeHidden).map { entries ->
                 entries.map { item -> item.copy(cacheTier = diskCache.tierFor(item.key)) }
@@ -136,7 +183,19 @@ class RealStorageEngine(
         includeHidden: Boolean,
     ): Map<String, Int> =
         if (node.isLocal) withContext(Dispatchers.IO) {
-            localEngine.countFolderChildren(items, includeHidden)
+            val folders = items.filter { it.isDirectory && it.childCount == null }
+            if (folders.isEmpty()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    val byPath = rustLocalServer.folderChildCounts(folders.map { it.path }, includeHidden)
+                    folders.mapNotNull { item ->
+                        byPath[item.path]?.let { item.key to it }
+                    }.toMap()
+                }.onFailure {
+                    Log.w(TAG, "Rust folder counts unavailable; counts stay unset", it)
+                }.getOrDefault(emptyMap())
+            }
         } else {
             emptyMap()
         }
@@ -147,7 +206,9 @@ class RealStorageEngine(
         folderName: String,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.createFolder(node.id, node.alias, parentPath, folderName)
+            runCatching {
+                parseLocalEntry(node, JSONObject(rustLocalServer.createLocalFolder(parentPath, folderName)))
+            }
         } else {
             val target = if (parentPath.isBlank()) folderName else "$parentPath/$folderName"
             httpClient.mkdir(node, target).map {
@@ -174,7 +235,11 @@ class RealStorageEngine(
         newName: String,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.rename(node.id, node.alias, item, newName)
+            runCatching {
+                val parent = item.path.substringBeforeLast('/', "")
+                val dest = if (parent.isEmpty()) newName else "$parent/$newName"
+                parseLocalEntry(node, JSONObject(rustLocalServer.renameLocal(item.path, dest)))
+            }
         } else {
             val parent = item.path.substringBeforeLast('/', "")
             val dest = if (parent.isEmpty()) newName else "$parent/$newName"
@@ -190,7 +255,10 @@ class RealStorageEngine(
         destination: String,
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.copy(items, destination)
+            runCatching {
+                items.forEach { item -> rustLocalServer.copyLocal(item.path, destination) }
+                items.size
+            }
         } else {
             runCatching {
                 items.forEach { item ->
@@ -207,7 +275,10 @@ class RealStorageEngine(
         destination: String,
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
-            localEngine.move(items, destination)
+            runCatching {
+                items.forEach { item -> rustLocalServer.moveLocal(item.path, destination) }
+                items.size
+            }
         } else {
             runCatching {
                 items.forEach { item ->
@@ -221,7 +292,9 @@ class RealStorageEngine(
     override suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (node.isLocal) {
-                localEngine.delete(items)
+                runCatching {
+                    items.forEach { rustLocalServer.deleteLocal(it.path) }
+                }
             } else {
                 runCatching {
                     items.forEach { httpClient.delete(node, it.path).getOrThrow() }
@@ -248,7 +321,8 @@ class RealStorageEngine(
 
     override fun resolveMediaUrl(node: MeshNode, item: FileItem): String {
         if (node.isLocal) {
-            val f = item.absoluteLocalPath?.let { File(it) } ?: localEngine.resolveLocalFile(item.path)
+            val f = item.absoluteLocalPath?.let { File(it) }
+                ?: rustLocalServer.resolveLocalFile(item.path)?.let { File(it) }
             return f?.toURI()?.toString().orEmpty()
         }
         diskCache.getFile(item.key)?.let { return it.toURI().toString() }
@@ -257,7 +331,8 @@ class RealStorageEngine(
 
     override fun resolveThumbnailUrl(node: MeshNode, item: FileItem): String {
         if (node.isLocal) {
-            val f = item.absoluteLocalPath?.let { File(it) } ?: localEngine.resolveLocalFile(item.path)
+            val f = item.absoluteLocalPath?.let { File(it) }
+                ?: rustLocalServer.resolveLocalFile(item.path)?.let { File(it) }
             return f?.toURI()?.toString().orEmpty()
         }
         return httpClient.thumbnailUrl(node, item.path)

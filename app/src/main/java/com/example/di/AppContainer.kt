@@ -9,7 +9,6 @@ import com.example.data.contracts.SearchEngine
 import com.example.data.contracts.ServerController
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StorageEngine
-import com.example.data.rust.LocalStorageEngine
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.MeshHttpClient
 import com.example.data.rust.PreferencesStore
@@ -44,17 +43,18 @@ class AppContainer(context: Context) {
     val shortcuts: StateFlow<List<PinnedShortcut>> = _shortcuts.asStateFlow()
 
     val httpClient = MeshHttpClient()
-    val localStorageEngine = LocalStorageEngine(appContext) { _sharedRoots.value }
 
     /**
-     * The one shared Rust engine: local search/indexing and the embedded HTTP
-     * server (started by MeshServerService) both go through it, so there is a
-     * single Rust index. Lazy — creating it is what loads libmeshfiles_core.so,
-     * and a missing library fails explicitly at first local search/server start
-     * instead of falling back to a Kotlin index.
+     * The one shared Rust engine: local search/indexing, the embedded HTTP
+     * server (started by MeshServerService) and every local filesystem
+     * operation (list/count/create/rename/copy/move/delete/resolve) all go
+     * through it, so there is a single Rust source of truth. Lazy — creating
+     * it is what loads libmeshfiles_core.so, and a missing library fails
+     * explicitly at first local use instead of falling back to Kotlin.
      */
     val rustEngine: MeshFilesEngine by lazy { MeshFilesNativeBridge.createEngine() }
     val rustLocalServer = RustLocalServer(
+        context = appContext,
         engineProvider = { rustEngine },
         stateDir = File(appContext.filesDir, "meshfiles-rust"),
         settingsProvider = { _settings.value },
@@ -67,15 +67,15 @@ class AppContainer(context: Context) {
 
     val nodeDiscovery: NodeDiscoveryEngine = RealNodeDiscoveryEngine(
         prefs = prefs,
-        localEngine = localStorageEngine,
         httpClient = httpClient,
         settingsProvider = { _settings.value },
         rustLocalServer = rustLocalServer,
     )
     val storageEngine: StorageEngine = RealStorageEngine(
-        localEngine = localStorageEngine,
+        rustLocalServer = rustLocalServer,
         httpClient = httpClient,
         diskCache = diskCache,
+        rootsProvider = { _sharedRoots.value },
     )
     val searchEngine: SearchEngine = RealSearchEngine(
         rustLocalServer = rustLocalServer,

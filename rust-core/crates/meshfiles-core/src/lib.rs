@@ -9,16 +9,20 @@ pub mod server;
 pub mod types;
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use tokio::runtime::Runtime;
 use tokio::sync::oneshot;
 
 use crate::error::MeshError;
-use crate::indexer::FileIndexer;
-use crate::server::{build_router, AppState};
-use crate::types::ServerConfig;
+use crate::indexer::{directory_etag, FileIndexer};
+use crate::security::{resolve_confined_path, sanitize_virtual_path};
+use crate::server::{
+    build_entry, build_router, copy_entry, disk_usage, is_root_virtual_path, remove_entry, AppState,
+};
+use crate::types::{FileEntry, FileKind, ListResponse, MediaCategory, ServerConfig, SharedRoot};
 
 uniffi::setup_scaffolding!();
 
@@ -225,6 +229,164 @@ impl MeshFilesEngine {
         let res = self.runtime.block_on(indexer.search(&query))?;
         serde_json::to_string(&res).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
+
+    /// Lists one local folder directly from the filesystem (so externally added
+    /// files appear at once, unlike the search index) and returns a serialized
+    /// `ListResponse`. Empty `path` lists the shared roots. With
+    /// `with_child_counts` false, directory entries carry no counts (the caller
+    /// fills them via [`Self::folder_child_counts`]), mirroring the old Kotlin
+    /// browse flow. All paths are confined to the configured shared roots.
+    pub fn list_local(
+        &self,
+        path: String,
+        include_hidden: bool,
+        with_child_counts: bool,
+    ) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let clean = sanitize_virtual_path(&path)?;
+        let resp = if clean.is_empty() {
+            self.root_list_response(&roots, include_hidden, with_child_counts)
+        } else {
+            self.dir_list_response(&roots, &clean, include_hidden, with_child_counts)?
+        };
+        serde_json::to_string(&resp).map_err(|e| EngineError::Failed { reason: e.to_string() })
+    }
+
+    /// Direct-child counts for a batch of virtual folder paths. `paths_json` is
+    /// a JSON array of strings; the result is a JSON object `path -> count`
+    /// (paths that cannot be read are omitted). Counts come from the shared
+    /// index when available, otherwise from a bare `read_dir` (no stats).
+    pub fn folder_child_counts(
+        &self,
+        paths_json: String,
+        include_hidden: bool,
+    ) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let value: serde_json::Value = serde_json::from_str(&paths_json)
+            .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
+        let arr = value.as_array().ok_or_else(|| EngineError::InvalidInput {
+            reason: "expected a JSON array of paths".into(),
+        })?;
+        let mut map = serde_json::Map::new();
+        for item in arr {
+            let Some(p) = item.as_str() else { continue };
+            if let Some((visible, total)) = self.local_child_counts(&roots, p) {
+                let count = if include_hidden { total } else { visible };
+                map.insert(p.to_string(), serde_json::json!(count));
+            }
+        }
+        Ok(serde_json::Value::Object(map).to_string())
+    }
+
+    /// Creates a folder `name` inside `parent_path`; returns its serialized
+    /// `FileEntry`. An already-existing directory is returned as-is.
+    pub fn create_local_folder(&self, parent_path: String, name: String) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let name = name.trim();
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+            || name == "."
+            || name == ".."
+        {
+            return Err(EngineError::InvalidInput { reason: "invalid folder name".into() });
+        }
+        let clean_parent = sanitize_virtual_path(&parent_path)?;
+        if clean_parent.is_empty() {
+            return Err(EngineError::InvalidInput {
+                reason: "choose a shared folder first".into(),
+            });
+        }
+        let (_, parent_fs, parent_virtual) = resolve_confined_path(&roots, &clean_parent, true)?;
+        if !parent_fs.is_dir() {
+            return Err(EngineError::InvalidInput {
+                reason: format!("not a folder: {clean_parent}"),
+            });
+        }
+        let target = parent_fs.join(name);
+        let target_virtual = format!("{parent_virtual}/{name}");
+        if target.exists() {
+            if target.is_dir() {
+                return stat_entry_json(&target, &target_virtual);
+            }
+            return Err(EngineError::Failed {
+                reason: format!("a file with that name already exists: {name}"),
+            });
+        }
+        std::fs::create_dir(&target).map_err(MeshError::Io)?;
+        self.trigger_rebuild();
+        stat_entry_json(&target, &target_virtual)
+    }
+
+    /// Renames/moves `from` to the full virtual path `to`; returns the entry.
+    pub fn rename_local(&self, from: String, to: String) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let (_, from_fs, from_virtual) = resolve_confined_path(&roots, &from, true)?;
+        let (_, to_fs, to_virtual) = resolve_confined_path(&roots, &to, false)?;
+        if is_root_virtual_path(&from_virtual) || is_root_virtual_path(&to_virtual) {
+            return Err(EngineError::InvalidInput {
+                reason: "a shared root itself cannot be modified".into(),
+            });
+        }
+        if from_fs == to_fs {
+            return Err(EngineError::InvalidInput { reason: "source and destination are the same".into() });
+        }
+        match to_fs.parent() {
+            Some(parent) if parent.is_dir() => {}
+            _ => {
+                return Err(EngineError::InvalidInput {
+                    reason: "destination folder does not exist".into(),
+                })
+            }
+        }
+        std::fs::rename(&from_fs, &to_fs).map_err(MeshError::Io)?;
+        self.trigger_rebuild();
+        stat_entry_json(&to_fs, &to_virtual)
+    }
+
+    /// Copies `from` into the folder `destination`; returns the new entry.
+    pub fn copy_local(&self, from: String, destination: String) -> Result<String, EngineError> {
+        self.transfer_local(&from, &destination, false)
+    }
+
+    /// Moves `from` into the folder `destination`; returns the moved entry.
+    pub fn move_local(&self, from: String, destination: String) -> Result<String, EngineError> {
+        self.transfer_local(&from, &destination, true)
+    }
+
+    /// Deletes `path` (recursively for folders). Shared roots are rejected.
+    pub fn delete_local(&self, path: String) -> Result<(), EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let (_, fs_path, virtual_path) = resolve_confined_path(&roots, &path, true)?;
+        if is_root_virtual_path(&virtual_path) {
+            return Err(EngineError::InvalidInput {
+                reason: "a shared root itself cannot be modified".into(),
+            });
+        }
+        remove_entry(&fs_path).map_err(MeshError::Io)?;
+        self.trigger_rebuild();
+        Ok(())
+    }
+
+    /// Resolves a virtual path to its confined absolute filesystem path.
+    /// Errors when the entry does not exist or escapes the shared roots.
+    pub fn resolve_local_path(&self, path: String) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let (_, fs_path, _) = resolve_confined_path(&roots, &path, true)?;
+        Ok(fs_path.to_string_lossy().to_string())
+    }
+
+    /// `(used, total)` disk bytes for the first shared root, as JSON
+    /// `{"used":…,"total":…}` (zeros when no root is configured).
+    pub fn storage_stats(&self) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let (used, total) = roots
+            .first()
+            .map(|r| disk_usage(Path::new(&r.path)))
+            .unwrap_or((0, 0));
+        Ok(serde_json::json!({ "used": used, "total": total }).to_string())
+    }
 }
 
 impl MeshFilesEngine {
@@ -267,6 +429,244 @@ impl MeshFilesEngine {
             .map(|s| s.indexer.clone())
             .ok_or(EngineError::IndexNotConfigured)
     }
+
+    /// Kicks the shared index rebuild after a local mutation (no-op when no
+    /// indexer is configured). Must run inside the engine runtime: UniFFI
+    /// calls arrive on foreign threads without one.
+    fn trigger_rebuild(&self) {
+        if let Ok(indexer) = self.shared_indexer() {
+            let _guard = self.runtime.enter();
+            indexer.rebuild_in_background();
+        }
+    }
+
+    /// `(visible, total)` direct-child counts for a virtual path: the shared
+    /// index when it knows the path, otherwise a bare live `read_dir`.
+    fn local_child_counts(&self, roots: &[SharedRoot], virtual_path: &str) -> Option<(u64, u64)> {
+        if let Ok(indexer) = self.shared_indexer() {
+            if let Some(counts) = self.runtime.block_on(indexer.child_counts_for(virtual_path)) {
+                return Some(counts);
+            }
+        }
+        let (_, fs_path, _) = resolve_confined_path(roots, virtual_path, true).ok()?;
+        let read_dir = std::fs::read_dir(fs_path).ok()?;
+        let (mut visible, mut total) = (0u64, 0u64);
+        for entry in read_dir.flatten() {
+            total += 1;
+            if !entry.file_name().to_string_lossy().starts_with('.') {
+                visible += 1;
+            }
+        }
+        Some((visible, total))
+    }
+
+    fn root_list_response(
+        &self,
+        roots: &[SharedRoot],
+        include_hidden: bool,
+        with_child_counts: bool,
+    ) -> ListResponse {
+        let mut entries: Vec<FileEntry> = roots
+            .iter()
+            .map(|root| {
+                let modified_epoch_ms = std::fs::metadata(&root.path)
+                    .map(|m| modified_ms(&m))
+                    .unwrap_or(0);
+                let (child_count, visible_child_count, total_child_count) = if with_child_counts {
+                    match self.local_child_counts(roots, &root.id) {
+                        Some((visible, total)) => (
+                            Some(if include_hidden { total } else { visible }),
+                            Some(visible),
+                            Some(total),
+                        ),
+                        None => (None, None, None),
+                    }
+                } else {
+                    (None, None, None)
+                };
+                FileEntry {
+                    name: root.label.clone(),
+                    path: root.id.clone(),
+                    kind: FileKind::Directory,
+                    size_bytes: 0,
+                    modified_epoch_ms,
+                    mime_type: "inode/directory".into(),
+                    category: MediaCategory::Other,
+                    hidden: false,
+                    child_count,
+                    visible_child_count,
+                    total_child_count,
+                }
+            })
+            .collect();
+        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let etag = directory_etag(&entries);
+        ListResponse {
+            path: String::new(),
+            etag,
+            total_items: entries.len() as u64,
+            entries,
+        }
+    }
+
+    fn dir_list_response(
+        &self,
+        roots: &[SharedRoot],
+        clean: &str,
+        include_hidden: bool,
+        with_child_counts: bool,
+    ) -> Result<ListResponse, EngineError> {
+        let (_, fs_path, virtual_path) = resolve_confined_path(roots, clean, true)?;
+        if !fs_path.is_dir() {
+            return Err(EngineError::InvalidInput {
+                reason: format!("not a folder: {clean}"),
+            });
+        }
+        let ancestor_hidden = clean.split('/').any(|segment| segment.starts_with('.'));
+        let read_dir = std::fs::read_dir(&fs_path).map_err(MeshError::Io)?;
+        let mut entries: Vec<FileEntry> = Vec::new();
+        for child in read_dir.flatten() {
+            let name = child.file_name().to_string_lossy().to_string();
+            if !include_hidden && name.starts_with('.') {
+                continue;
+            }
+            let path = child.path();
+            // Followed metadata first (so a symlink to a folder lists as a
+            // folder); dangling symlinks fall back to their own metadata and
+            // list as empty files, like the old Kotlin NIO lister.
+            let Ok(meta) = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path))
+            else {
+                continue;
+            };
+            let is_dir = meta.is_dir();
+            let kind = if is_dir { FileKind::Directory } else { FileKind::File };
+            let mime = if is_dir {
+                "inode/directory".to_string()
+            } else {
+                mime_guess::from_path(&path).first_or_octet_stream().to_string()
+            };
+            let category = MediaCategory::from_name_and_mime(&name, &mime);
+            let child_virtual = format!("{virtual_path}/{name}");
+            let (child_count, visible_child_count, total_child_count) =
+                if is_dir && with_child_counts {
+                    match self.local_child_counts(roots, &child_virtual) {
+                        Some((visible, total)) => (
+                            Some(if include_hidden { total } else { visible }),
+                            Some(visible),
+                            Some(total),
+                        ),
+                        None => (None, None, None),
+                    }
+                } else {
+                    (None, None, None)
+                };
+            let hidden = name.starts_with('.') || ancestor_hidden;
+            entries.push(FileEntry {
+                name,
+                path: child_virtual,
+                kind,
+                size_bytes: if is_dir { 0 } else { meta.len() },
+                modified_epoch_ms: modified_ms(&meta),
+                mime_type: mime,
+                category,
+                hidden,
+                child_count,
+                visible_child_count,
+                total_child_count,
+            });
+        }
+        entries.sort_by(|a, b| match (a.kind, b.kind) {
+            (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+            (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
+        let etag = directory_etag(&entries);
+        Ok(ListResponse {
+            path: virtual_path,
+            etag,
+            total_items: entries.len() as u64,
+            entries,
+        })
+    }
+
+    /// Single-entry copy/move into a destination folder, mirroring the HTTP
+    /// `/copy` and `/move` handlers (conflict, into-itself and root checks).
+    fn transfer_local(
+        &self,
+        from: &str,
+        destination: &str,
+        move_entry: bool,
+    ) -> Result<String, EngineError> {
+        let roots = self.shared_indexer()?.roots();
+        let (_, source, source_virtual) = resolve_confined_path(&roots, from, true)?;
+        if is_root_virtual_path(&source_virtual) {
+            return Err(EngineError::InvalidInput {
+                reason: "a shared root itself cannot be modified".into(),
+            });
+        }
+        let (_, dest_fs, _) = resolve_confined_path(&roots, destination, true)?;
+        if !dest_fs.is_dir() {
+            return Err(EngineError::InvalidInput {
+                reason: "destination is not a folder".into(),
+            });
+        }
+        let Some(name) = source.file_name() else {
+            return Err(EngineError::InvalidInput {
+                reason: "source has no file name".into(),
+            });
+        };
+        let target = dest_fs.join(name);
+        if source == target || (source.is_dir() && target.starts_with(&source)) {
+            return Err(EngineError::InvalidInput {
+                reason: "cannot transfer an item into itself".into(),
+            });
+        }
+        if target.exists() {
+            return Err(EngineError::Failed {
+                reason: "an item with that name already exists in the destination".into(),
+            });
+        }
+        let result = if move_entry {
+            std::fs::rename(&source, &target)
+        } else {
+            copy_entry(&source, &target)
+        };
+        match result {
+            Ok(()) => {
+                self.trigger_rebuild();
+                let target_name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let dest_virtual = sanitize_virtual_path(destination).unwrap_or_default();
+                let target_virtual = format!("{dest_virtual}/{target_name}");
+                stat_entry_json(&target, &target_virtual)
+            }
+            Err(e) => {
+                if !move_entry {
+                    let _ = remove_entry(&target);
+                }
+                Err(MeshError::Io(e).into())
+            }
+        }
+    }
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Stats `fs_path` into a serialized `FileEntry` for `virtual_path`.
+fn stat_entry_json(fs_path: &Path, virtual_path: &str) -> Result<String, EngineError> {
+    let meta = std::fs::metadata(fs_path).map_err(MeshError::Io)?;
+    let name = fs_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| virtual_path.rsplit('/').next().unwrap_or(virtual_path).to_string());
+    let hidden = name.starts_with('.');
+    let entry = build_entry(fs_path, &meta, name, virtual_path.to_string(), hidden);
+    serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
 }
 
 #[cfg(test)]
@@ -974,5 +1374,118 @@ mod tests {
         let res: serde_json::Value = serde_json::from_str(&engine.search_local(q).unwrap()).unwrap();
         assert_eq!(res["hits"][0]["entry"]["name"], "vacation_photo.jpg");
         assert_eq!(res["truncated"], false);
+    }
+
+    #[test]
+    fn engine_local_list_counts_and_mutations() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let state = dir.path().join("state");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("photo.jpg"), b"img").unwrap();
+        fs::write(root.join("sub/inner.txt"), b"in").unwrap();
+        fs::write(root.join(".hidden.txt"), b"hid").unwrap();
+
+        let cfg = serde_json::json!({
+            "bind_addr": "127.0.0.1", "port": 0, "auth_token": "t",
+            "device_alias": "phone", "advertised_address": "100.64.0.1",
+            "shared_roots": [{"id": "main", "label": "Main", "path": root}],
+            "state_dir": state, "is_rooted": false
+        })
+        .to_string();
+
+        let engine = MeshFilesEngine::new();
+        engine.configure_indexer(cfg).unwrap();
+        // Wait for the background index build (photo, sub, inner, hidden = 4).
+        let mut found = 0;
+        for _ in 0..100 {
+            found = engine.index_count().unwrap();
+            if found == 4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(found, 4);
+
+        let list = |path: &str, hidden: bool, counts: bool| {
+            serde_json::from_str::<serde_json::Value>(
+                &engine.list_local(path.into(), hidden, counts).unwrap(),
+            )
+            .unwrap()
+        };
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect()
+        };
+
+        // Roots listing, with counts: visible = photo + sub, total adds .hidden.txt.
+        let roots = list("", false, true);
+        assert_eq!(names(&roots), vec!["Main".to_string()]);
+        assert_eq!(roots["entries"][0]["child_count"], 2);
+        assert_eq!(roots["entries"][0]["total_child_count"], 3);
+
+        // Folder listing without hidden entries; sub carries its count.
+        let main = list("main", false, true);
+        assert_eq!(names(&main), vec!["sub".to_string(), "photo.jpg".to_string()]);
+        assert_eq!(main["entries"][0]["child_count"], 1);
+
+        // Hidden included on request; without counts, child_count is null.
+        let with_hidden = list("main", true, false);
+        assert!(names(&with_hidden).iter().any(|n| n == ".hidden.txt"));
+        assert!(with_hidden["entries"][0]["child_count"].is_null());
+
+        // Batch folder counts.
+        let counts: serde_json::Value = serde_json::from_str(
+            &engine.folder_child_counts(r#"["main","main/sub"]"#.into(), false).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(counts["main"], 2);
+        assert_eq!(counts["main/sub"], 1);
+
+        // Mutations are live on disk and in subsequent listings.
+        let created: serde_json::Value =
+            serde_json::from_str(&engine.create_local_folder("main".into(), "newdir".into()).unwrap()).unwrap();
+        assert_eq!(created["path"], "main/newdir");
+        assert!(root.join("newdir").is_dir());
+
+        let renamed: serde_json::Value = serde_json::from_str(
+            &engine.rename_local("main/photo.jpg".into(), "main/photo2.jpg".into()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(renamed["path"], "main/photo2.jpg");
+        assert!(root.join("photo2.jpg").exists() && !root.join("photo.jpg").exists());
+
+        let copied: serde_json::Value =
+            serde_json::from_str(&engine.copy_local("main/photo2.jpg".into(), "main/sub".into()).unwrap()).unwrap();
+        assert_eq!(copied["path"], "main/sub/photo2.jpg");
+        assert_eq!(fs::read(root.join("sub/photo2.jpg")).unwrap(), b"img");
+
+        let moved: serde_json::Value =
+            serde_json::from_str(&engine.move_local("main/sub/photo2.jpg".into(), "main/newdir".into()).unwrap()).unwrap();
+        assert_eq!(moved["path"], "main/newdir/photo2.jpg");
+        assert!(root.join("newdir/photo2.jpg").exists() && !root.join("sub/photo2.jpg").exists());
+
+        engine.delete_local("main/.hidden.txt".into()).unwrap();
+        assert!(!root.join(".hidden.txt").exists());
+        // The shared root itself is immutable.
+        assert!(engine.delete_local("main".into()).is_err());
+        assert!(engine.rename_local("main".into(), "other".into()).is_err());
+
+        // Live listing reflects every mutation immediately (no index wait).
+        let after = list("main", false, false);
+        let mut got = names(&after);
+        got.sort();
+        assert_eq!(got, vec!["newdir", "photo2.jpg", "sub"]);
+
+        // Resolve + storage stats.
+        let resolved = engine.resolve_local_path("main/photo2.jpg".into()).unwrap();
+        assert!(resolved.ends_with("photo2.jpg"), "{resolved}");
+        assert!(engine.resolve_local_path("main/missing.jpg".into()).is_err());
+        assert!(engine.resolve_local_path("main/../secret".into()).is_err());
+
+        let stats: serde_json::Value =
+            serde_json::from_str(&engine.storage_stats().unwrap()).unwrap();
+        assert!(stats["total"].as_u64().unwrap() > 0);
+        assert!(stats["used"].as_u64().unwrap() <= stats["total"].as_u64().unwrap());
     }
 }

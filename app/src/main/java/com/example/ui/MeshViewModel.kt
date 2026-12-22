@@ -246,7 +246,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val local = nodes.value.firstOrNull { it.isLocal } ?: return
         viewModelScope.launch {
             val reindexed = withContext(Dispatchers.IO) {
-                container.localStorageEngine.reindexAfterStorageAccessGranted(local.id, local.alias)
+                container.rustLocalServer.reindexAfterStorageAccessGranted()
             }
             if (!reindexed) {
                 return@launch
@@ -796,7 +796,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun shareItemExternally(context: Context, item: FileItem) {
         val file: File? = if (item.isLocal) {
-            item.absoluteLocalPath?.let { File(it) } ?: container.localStorageEngine.resolveLocalFile(item.path)
+            item.absoluteLocalPath?.let { File(it) }
+                ?: container.rustLocalServer.resolveLocalFile(item.path)?.let { File(it) }
         } else {
             container.prefetcher.cachedFileFor(item.key)
         }

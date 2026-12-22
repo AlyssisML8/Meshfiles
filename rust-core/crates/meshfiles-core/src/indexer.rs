@@ -151,7 +151,7 @@ impl Index {
     }
 }
 
-fn directory_etag(entries: &[FileEntry]) -> String {
+pub(crate) fn directory_etag(entries: &[FileEntry]) -> String {
     format_etag(etag_of(entries.iter().map(|e| (e, e.child_count.unwrap_or(0)))))
 }
 
@@ -251,6 +251,18 @@ impl FileIndexer {
     pub async fn dir_etag(&self, path: &str, include_hidden: bool) -> Option<String> {
         let index = self.index.read().await.clone();
         index.etag(path.trim_matches('/'), include_hidden)
+    }
+
+    /// `(visible, total)` direct-child counts for `virtual_path` from this index,
+    /// or `None` when the path is not in the index at all.
+    pub async fn child_counts_for(&self, virtual_path: &str) -> Option<(u64, u64)> {
+        let index = self.index.read().await.clone();
+        let key = virtual_path.trim_matches('/');
+        if index.children.contains_key(key) {
+            Some(index.child_counts(key))
+        } else {
+            None
+        }
     }
 
     pub async fn root_entries(&self, include_hidden: bool) -> (Vec<FileEntry>, String) {

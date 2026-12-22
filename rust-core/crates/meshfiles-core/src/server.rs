@@ -577,7 +577,7 @@ fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_
     }
 }
 
-fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.file_type().is_symlink() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "symbolic links cannot be copied"));
@@ -596,7 +596,7 @@ fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn remove_entry(path: &Path) -> std::io::Result<()> {
+pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
     if path.is_dir() {
         fs::remove_dir_all(path)
     } else {
@@ -694,15 +694,19 @@ async fn rebuild_handler(State(state): State<AppState>, headers: HeaderMap) -> R
 
 /// A bare shared-root id (e.g. `main`) is the root directory itself: never delete,
 /// rename, overwrite or replace it through the API.
+pub(crate) fn is_root_virtual_path(virtual_path: &str) -> bool {
+    !virtual_path.trim_matches('/').contains('/')
+}
+
 fn reject_root_mutation(virtual_path: &str) -> Option<Response> {
-    if virtual_path.trim_matches('/').contains('/') {
-        None
-    } else {
+    if is_root_virtual_path(virtual_path) {
         Some(api_err(
             StatusCode::BAD_REQUEST,
             "root_immutable",
             "a shared root itself cannot be modified",
         ))
+    } else {
+        None
     }
 }
 
@@ -740,7 +744,7 @@ pub fn parse_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> 
     }
 }
 
-fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtual_path: String, hidden: bool) -> FileEntry {
+pub(crate) fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtual_path: String, hidden: bool) -> FileEntry {
     let kind = if meta.is_dir() {
         FileKind::Directory
     } else {
@@ -784,7 +788,7 @@ fn is_not_modified(query_etag: Option<&str>, headers: &HeaderMap, current: &str)
     query_etag == Some(current) || hdr_etag == Some(current)
 }
 
-fn disk_usage(path: &Path) -> (u64, u64) {
+pub(crate) fn disk_usage(path: &Path) -> (u64, u64) {
     let total = fs2::total_space(path).unwrap_or(0);
     let avail = fs2::available_space(path).unwrap_or(0);
     (total.saturating_sub(avail), total)

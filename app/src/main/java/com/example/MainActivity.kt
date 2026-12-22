@@ -231,6 +231,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             }
                         },
                         resolveThumbnailUrl = vm::resolveThumbnailUrl,
+                        resolveMediaUrl = vm::resolveMediaUrl,
                         resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
                         onSetSort = vm::setSort,

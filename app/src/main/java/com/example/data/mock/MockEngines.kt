@@ -6,12 +6,10 @@ import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.SearchHitItem
-import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
-import com.example.data.rust.LocalStorageEngine
-import java.util.regex.Pattern
+
 
 /**
  * Minimal toggleable preview fixture dataset for inspecting remote peer UI
@@ -88,13 +86,6 @@ object DemoMeshFixtures {
         val corpus = demoEntries(node, "DCIM/Camera", true) + demoEntries(node, "Documents", true) +
             demoEntries(node, "", true).filter { !it.isDirectory }
         val q = request.query.trim()
-        val re = if (request.mode == SearchMode.REGEX && q.isNotEmpty()) {
-            try {
-                Pattern.compile(q, if (request.caseSensitive) 0 else Pattern.CASE_INSENSITIVE)
-            } catch (e: Exception) {
-                return SearchResultState(query = q, error = e.message ?: "Invalid regex")
-            }
-        } else null
 
         val hits = corpus.mapNotNull { item ->
             if (!request.includeHidden && item.isHidden) return@mapNotNull null
@@ -103,9 +94,15 @@ object DemoMeshFixtures {
                 !item.path.startsWith(request.folderPrefix.trim('/'))
             ) return@mapNotNull null
             if (q.isEmpty()) return@mapNotNull SearchHitItem(item, 0, emptyList())
-            val m = LocalStorageEngine.matchName(item.name, q, request.mode, request.caseSensitive, re)
-                ?: return@mapNotNull null
-            SearchHitItem(item, m.first, m.second)
+            // Preview fixtures only (fake peers, no real index): a plain
+            // substring match so the demo corpus stays searchable. Real local
+            // search is Rust-only (RealSearchEngine); this is not a fallback.
+            val hay = if (request.caseSensitive) item.name else item.name.lowercase()
+            val needle = if (request.caseSensitive) q else q.lowercase()
+            val idx = hay.indexOf(needle)
+            if (idx < 0) return@mapNotNull null
+            val score = 1000 - item.name.length.coerceAtMost(900)
+            SearchHitItem(item, score, listOf(HighlightRange(idx, idx + needle.length)))
         }
         return SearchResultState(query = q, hits = hits, totalMatches = hits.size, durationMs = 2)
     }

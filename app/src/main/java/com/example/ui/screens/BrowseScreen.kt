@@ -1,13 +1,13 @@
 package com.example.ui.screens
 
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import com.example.data.rust.VideoThumbnails
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -82,7 +82,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -122,6 +121,7 @@ fun BrowseScreen(
     onOpenFolder: (String, String) -> Unit,
     onOpenMedia: (FileItem) -> Unit,
     resolveThumbnailUrl: (FileItem) -> String,
+    resolveMediaUrl: (FileItem) -> String,
     resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
     onSetSort: (SortField) -> Unit,
@@ -438,9 +438,14 @@ fun BrowseScreen(
                                 isLocal = isLocal,
                                 cacheTier = tier,
                                 selected = selected,
-                                thumbnailUrl = if (item.category == MediaCategory.Images ||
-                                    item.category == MediaCategory.Videos
-                                ) resolveThumbnailUrl(item) else "",
+                                // Videos carry their media URL (file or peer /file):
+                                // the frame is extracted+cached client-side, the
+                                // peer /thumb endpoint cannot decode video.
+                                thumbnailUrl = when (item.category) {
+                                    MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    MediaCategory.Videos -> resolveMediaUrl(item)
+                                    else -> ""
+                                },
                                 thumbnailHeaders = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
                                 ) resolveAuthHeaders(item) else emptyMap(),
@@ -476,9 +481,14 @@ fun BrowseScreen(
                                 cacheTier = tier,
                                 selected = selected,
                                 compact = compactDensity,
-                                thumbnailUrl = if (item.category == MediaCategory.Images ||
-                                    item.category == MediaCategory.Videos
-                                ) resolveThumbnailUrl(item) else "",
+                                // Videos carry their media URL (file or peer /file):
+                                // the frame is extracted+cached client-side, the
+                                // peer /thumb endpoint cannot decode video.
+                                thumbnailUrl = when (item.category) {
+                                    MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    MediaCategory.Videos -> resolveMediaUrl(item)
+                                    else -> ""
+                                },
                                 thumbnailHeaders = if (item.category == MediaCategory.Images ||
                                     item.category == MediaCategory.Videos
                                 ) resolveAuthHeaders(item) else emptyMap(),
@@ -797,34 +807,13 @@ private fun FileThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val videoFrame = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
-        produceState<android.graphics.Bitmap?>(initialValue = null, item.key, url, headers) {
+    // Video frames come from the persistent 320px disk cache (extracted once,
+    // deduped + concurrency-capped there). produceState cancellation on
+    // leaving composition cancels the pending extraction await.
+    val videoThumbFile = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
+        produceState<File?>(initialValue = null, item.key, url, headers) {
             val started = SystemClock.elapsedRealtime()
-            value = withContext(Dispatchers.IO) {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    if (url.startsWith("http://") || url.startsWith("https://")) {
-                        retriever.setDataSource(url, headers)
-                    } else {
-                        val localPath = if (url.startsWith("file:")) Uri.parse(url).path ?: url else url
-                        retriever.setDataSource(localPath)
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            0,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            320,
-                            320,
-                        )
-                    } else {
-                        retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    }
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    retriever.release()
-                }
-            }
+            value = VideoThumbnails.get(context).load(item, url, headers)
             if (BuildConfig.DEBUG) {
                 Log.d("MeshFilesBrowse", "video thumbnail ${SystemClock.elapsedRealtime() - started} ms path=${item.path}")
             }
@@ -875,9 +864,9 @@ private fun FileThumbnail(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            item.category == MediaCategory.Videos && videoFrame != null -> {
-                Image(
-                    bitmap = videoFrame.asImageBitmap(),
+            item.category == MediaCategory.Videos && videoThumbFile != null -> {
+                AsyncImage(
+                    model = videoThumbFile,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
