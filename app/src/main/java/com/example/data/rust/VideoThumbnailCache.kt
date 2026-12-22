@@ -144,7 +144,7 @@ class VideoThumbnailCache(
     private fun mediaStoreThumbnail(item: FileItem, url: String): Bitmap? {
         if (Build.VERSION.SDK_INT < 29) return null
         val path = item.absoluteLocalPath
-            ?: if (url.startsWith("file:")) Uri.parse(url).path else null
+            ?: (if (url.startsWith("file:")) Uri.parse(url).path else null)
             ?: return null
         return try {
             val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
