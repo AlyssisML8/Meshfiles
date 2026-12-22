@@ -64,10 +64,29 @@ struct Index {
     /// Precomputed `(etag with hidden entries, etag without)` per directory, so a
     /// conditional `/list` can answer `304` without cloning or hashing anything.
     etags: HashMap<String, (u64, u64)>,
+    /// Recursive byte sum of indexed files under each directory virtual path.
+    dir_sizes: HashMap<String, u64>,
 }
 
 impl Index {
     fn new(mut entries: Vec<FileEntry>) -> Self {
+        let mut dir_sizes: HashMap<String, u64> = HashMap::new();
+        for entry in &entries {
+            if entry.kind == FileKind::File && entry.size_bytes > 0 {
+                let mut cur = entry.path.as_str();
+                while let Some((parent, _)) = cur.rsplit_once('/') {
+                    *dir_sizes.entry(parent.to_owned()).or_insert(0) += entry.size_bytes;
+                    cur = parent;
+                }
+            }
+        }
+        for entry in &mut entries {
+            if entry.kind == FileKind::Directory {
+                if let Some(&bytes) = dir_sizes.get(&entry.path) {
+                    entry.size_bytes = bytes;
+                }
+            }
+        }
         entries.sort_by(|a, b| {
             let parent_a = a.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             let parent_b = b.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -110,7 +129,7 @@ impl Index {
                 (dir.clone(), (all, visible))
             })
             .collect();
-        Self { entries, lower, children, child_counts, etags }
+        Self { entries, lower, children, child_counts, etags, dir_sizes }
     }
 
     /// O(1) ETag for a directory listing; identical to the ETag `list` would return.
@@ -309,6 +328,95 @@ impl FileIndexer {
         }
     }
 
+    /// Batch lookup of indexed recursive folder byte sizes for virtual paths.
+    pub async fn dir_sizes_for(&self, paths: &[String]) -> HashMap<String, u64> {
+        let index = self.index.read().await.clone();
+        paths
+            .iter()
+            .filter_map(|p| {
+                index
+                    .dir_sizes
+                    .get(p.trim_matches('/'))
+                    .map(|&bytes| (p.clone(), bytes))
+            })
+            .collect()
+    }
+
+    /// Immediately removes `virtual_path` (and all descendants) from the live in-memory index
+    /// so subsequent searches never return stale deleted entries while background rebuild runs.
+    pub async fn remove_prefix(&self, virtual_path: &str) {
+        let target = virtual_path.trim_matches('/');
+        if target.is_empty() {
+            return;
+        }
+        let prefix_slash = format!("{target}/");
+        let current = self.index.read().await.clone();
+        let mut next_entries = current.entries.clone();
+        let before = next_entries.len();
+        next_entries.retain(|e| e.path != target && !e.path.starts_with(&prefix_slash));
+        if next_entries.len() == before {
+            return;
+        }
+        if let Ok(built) = tokio::task::spawn_blocking(move || Arc::new(Index::new(next_entries))).await {
+            *self.index.write().await = built;
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Immediately renames/moves `from_virtual` (and any descendants) to `to_virtual` in memory.
+    pub async fn move_prefix(&self, from_virtual: &str, to_virtual: &str) {
+        let from_clean = from_virtual.trim_matches('/');
+        let to_clean = to_virtual.trim_matches('/');
+        if from_clean.is_empty() || to_clean.is_empty() || from_clean == to_clean {
+            return;
+        }
+        let from_slash = format!("{from_clean}/");
+        let to_slash = format!("{to_clean}/");
+        let new_name = to_clean.rsplit('/').next().unwrap_or(to_clean).to_string();
+        let to_hidden = to_clean.split('/').any(|seg| seg.starts_with('.'));
+
+        let current = self.index.read().await.clone();
+        let mut next_entries = current.entries.clone();
+        let mut changed = false;
+        for entry in &mut next_entries {
+            if entry.path == from_clean {
+                entry.path = to_clean.to_string();
+                entry.name = new_name.clone();
+                entry.hidden = to_hidden;
+                if entry.kind == FileKind::File {
+                    entry.category = MediaCategory::from_name_and_mime(&entry.name, &entry.mime_type);
+                }
+                changed = true;
+            } else if let Some(rest) = entry.path.strip_prefix(&from_slash) {
+                entry.path = format!("{to_slash}{rest}");
+                entry.hidden = entry.path.split('/').any(|seg| seg.starts_with('.'));
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        if let Ok(built) = tokio::task::spawn_blocking(move || Arc::new(Index::new(next_entries))).await {
+            *self.index.write().await = built;
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Immediately inserts or updates a single entry in memory.
+    pub async fn upsert_entry(&self, entry: FileEntry) {
+        let current = self.index.read().await.clone();
+        let mut next_entries = current.entries.clone();
+        if let Some(existing) = next_entries.iter_mut().find(|e| e.path == entry.path) {
+            *existing = entry;
+        } else {
+            next_entries.push(entry);
+        }
+        if let Ok(built) = tokio::task::spawn_blocking(move || Arc::new(Index::new(next_entries))).await {
+            *self.index.write().await = built;
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub async fn root_entries(&self, include_hidden: bool) -> (Vec<FileEntry>, String) {
         let index = self.index.read().await.clone();
         let mut entries = self
@@ -319,7 +427,7 @@ impl FileIndexer {
                 name: root.label.clone(),
                 path: root.id.clone(),
                 kind: FileKind::Directory,
-                size_bytes: 0,
+                size_bytes: index.dir_sizes.get(&root.id).copied().unwrap_or(0),
                 modified_epoch_ms: 0,
                 mime_type: "inode/directory".into(),
                 category: MediaCategory::Other,

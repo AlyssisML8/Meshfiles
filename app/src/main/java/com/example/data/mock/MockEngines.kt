@@ -23,7 +23,6 @@ object DemoMeshFixtures {
         MeshNode(
             id = "demo_e7",
             alias = "moto-e7-plus",
-            prefix = "e7",
             address = "moto-e7-plus.tailnet.ts.net",
             port = 8440,
             authToken = "demo-preview-token",
@@ -38,7 +37,6 @@ object DemoMeshFixtures {
         MeshNode(
             id = "demo_pc",
             alias = "workstation-pc",
-            prefix = "pc",
             address = "100.84.22.14",
             port = 8440,
             authToken = "demo-preview-token",

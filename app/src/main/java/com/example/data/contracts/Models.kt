@@ -83,7 +83,6 @@ data class SharedRootConfig(
 data class MeshNode(
     val id: String,
     val alias: String,
-    val prefix: String,
     val address: String,
     val port: Int,
     val authToken: String,
@@ -258,8 +257,8 @@ data class ServerStatus(
 )
 
 data class AppSettings(
-    val localAlias: String = "my-phone",
-    val localPrefix: String = "me",
+    val localAlias: String = "My Phone",
+    val customLocalAlias: Boolean = false,
     val serverEnabled: Boolean = false,
     val serverPort: Int = 8440,
     val serverToken: String = "",

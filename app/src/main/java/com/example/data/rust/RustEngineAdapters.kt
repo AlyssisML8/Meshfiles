@@ -71,7 +71,6 @@ class RealNodeDiscoveryEngine(
         return MeshNode(
             id = "local",
             alias = settings.localAlias,
-            prefix = settings.localPrefix,
             address = TailscaleAddress.advertisedHost(settings),
             port = settings.serverPort,
             authToken = settings.serverToken,
@@ -95,7 +94,7 @@ class RealNodeDiscoveryEngine(
         val updated = currentPeers.map { peer ->
             val probe = httpClient.health(peer.address, peer.port, peer.authToken)
             probe.map { live ->
-                live.copy(id = peer.id, alias = peer.alias, prefix = peer.prefix, isRooted = peer.isRooted || live.isRooted)
+                live.copy(id = peer.id, alias = peer.alias, isRooted = peer.isRooted || live.isRooted)
             }.getOrElse {
                 peer.copy(isOnline = false, latencyMs = null)
             }

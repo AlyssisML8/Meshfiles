@@ -42,7 +42,9 @@ import com.example.data.pairing.PairingLink
 import com.example.ui.AppTab
 import com.example.ui.MeshViewModel
 import com.example.ui.screens.BrowseScreen
+import com.example.ui.screens.ConfirmDeleteDialog
 import com.example.ui.screens.FileInfoDialog
+import com.example.ui.screens.FolderPickerDialog
 import com.example.ui.screens.GalleryViewerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OfflineScreen
@@ -120,6 +122,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
     var copyDestinationOpen by remember { mutableStateOf(false) }
     var moveDestinationOpen by remember { mutableStateOf(false) }
+    var confirmBrowseDeleteOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(snackbarMsg) {
         val msg = snackbarMsg ?: return@LaunchedEffect
@@ -148,7 +151,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onRename = { renameTarget = it },
                         onShare = { vm.shareItemExternally(context, it) },
                         onInfo = { infoTarget = it },
-                        onDelete = vm::deleteSelected,
+                        onDelete = { confirmBrowseDeleteOpen = true },
                     )
                 } else {
                     NavigationBar {
@@ -245,7 +248,6 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onPreloadSelected = vm::preloadSelected,
                         onCancelPreload = vm::cancelPreload,
                         onShareItem = { vm.shareItemExternally(context, it) },
-                        onAddShortcut = vm::addShortcutForCurrentFolder,
                         onRemoveShortcut = vm::removeShortcut,
                     )
                     AppTab.OFFLINE -> OfflineScreen(
@@ -271,6 +273,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             SearchScreen(
                 state = searchState,
                 slotStates = slotStates,
+                nodeById = vm::nodeById,
                 onClose = vm::closeSearch,
                 onQueryChange = vm::updateSearchQuery,
                 onSelectMode = vm::setSearchMode,
@@ -279,6 +282,19 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSelectEntryFilter = vm::setSearchEntryFilter,
                 onSelectModifiedFilter = vm::setSearchModifiedFilter,
                 onResetFilters = vm::resetSearchFilters,
+                onToggleSelect = vm::toggleSearchSelection,
+                onToggleSelectAll = vm::toggleSearchSelectAll,
+                onClearSelection = vm::clearSearchSelection,
+                onSaveSelected = vm::saveSearchSelectedToDownloads,
+                onPreloadSelected = vm::preloadSearchSelected,
+                onCopySelected = vm::copySearchSelectedTo,
+                onMoveSelected = vm::moveSearchSelectedTo,
+                onDeleteSelected = vm::deleteSearchSelected,
+                onRenameItem = vm::renameItem,
+                onShareItem = { vm.shareItemExternally(context, it) },
+                onListFoldersForPicker = vm::listFoldersForPicker,
+                onCreateFolderForPicker = vm::createFolderForPicker,
+                onShowMessage = vm::showMessage,
                 onOpenResult = { item, allItems ->
                     vm.closeSearch()
                     if (item.isDirectory) {
@@ -329,6 +345,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetDynamicColor = vm::setDynamicColor,
                 onSetUseMockDemo = vm::setUseMockDemo,
                 onSetDeviceIdentity = vm::setDeviceIdentity,
+                onResetDeviceAlias = vm::resetDeviceAliasToAuto,
                 onRefreshLocalPairing = vm::refreshLocalPairing,
                 onCopyPairingLink = { vm.copyPairingLink(context) },
                 onSetMagicDnsHost = vm::setMagicDnsHost,
@@ -361,12 +378,14 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         )
     }
 
-    if (copyDestinationOpen) {
-        TextInputDialog(
-            title = "Copy to folder",
-            initial = browseState.currentPath,
-            label = "Destination path",
-            confirmText = "Copy",
+    if (copyDestinationOpen && activeNode != null) {
+        FolderPickerDialog(
+            title = "Copy to...",
+            confirmText = "Copy here",
+            node = activeNode,
+            initialPath = browseState.currentPath,
+            onListFolders = vm::listFoldersForPicker,
+            onCreateFolder = vm::createFolderForPicker,
             onDismiss = { copyDestinationOpen = false },
             onConfirm = {
                 vm.copySelectedTo(it)
@@ -375,16 +394,29 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         )
     }
 
-    if (moveDestinationOpen) {
-        TextInputDialog(
-            title = "Move to folder",
-            initial = browseState.currentPath,
-            label = "Destination path",
-            confirmText = "Move",
+    if (moveDestinationOpen && activeNode != null) {
+        FolderPickerDialog(
+            title = "Move to...",
+            confirmText = "Move here",
+            node = activeNode,
+            initialPath = browseState.currentPath,
+            onListFolders = vm::listFoldersForPicker,
+            onCreateFolder = vm::createFolderForPicker,
             onDismiss = { moveDestinationOpen = false },
             onConfirm = {
                 vm.moveSelectedTo(it)
                 moveDestinationOpen = false
+            },
+        )
+    }
+
+    if (confirmBrowseDeleteOpen) {
+        ConfirmDeleteDialog(
+            count = browseState.selectedKeys.size,
+            onDismiss = { confirmBrowseDeleteOpen = false },
+            onConfirm = {
+                confirmBrowseDeleteOpen = false
+                vm.deleteSelected()
             },
         )
     }

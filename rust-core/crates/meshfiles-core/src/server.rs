@@ -456,9 +456,15 @@ async fn search_handler(
         };
     }
     let modified_preset = match p.modified.as_deref() {
-        Some("24h") | Some("last_24_hours") | Some("last24hours") => Some(ModifiedDatePreset::Last24Hours),
-        Some("7d") | Some("last_7_days") | Some("last7days") => Some(ModifiedDatePreset::Last7Days),
-        Some("30d") | Some("last_30_days") | Some("last30days") => Some(ModifiedDatePreset::Last30Days),
+        Some("24h") | Some("last_24_hours") | Some("last24_hours") | Some("last24hours") => {
+            Some(ModifiedDatePreset::Last24Hours)
+        }
+        Some("7d") | Some("last_7_days") | Some("last7_days") | Some("last7days") => {
+            Some(ModifiedDatePreset::Last7Days)
+        }
+        Some("30d") | Some("last_30_days") | Some("last30_days") | Some("last30days") => {
+            Some(ModifiedDatePreset::Last30Days)
+        }
         _ => None,
     };
     let query = SearchQuery {
@@ -536,6 +542,7 @@ async fn rename_handler(
     if let Err(e) = fs::rename(from_path, to_path) {
         return map_mesh_err(MeshError::Io(e));
     }
+    state.indexer.move_prefix(&from_virtual, &to_virtual).await;
     state.indexer.rebuild_in_background();
     StatusCode::OK.into_response()
 }
@@ -545,7 +552,7 @@ async fn copy_handler(
     headers: HeaderMap,
     Json(body): Json<RenameBody>,
 ) -> Response {
-    transfer_handler(state, headers, body, false)
+    transfer_handler(state, headers, body, false).await
 }
 
 async fn move_handler(
@@ -553,10 +560,10 @@ async fn move_handler(
     headers: HeaderMap,
     Json(body): Json<RenameBody>,
 ) -> Response {
-    transfer_handler(state, headers, body, true)
+    transfer_handler(state, headers, body, true).await
 }
 
-fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_entry: bool) -> Response {
+async fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_entry: bool) -> Response {
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
@@ -565,7 +572,7 @@ fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
         };
-    let (_, destination, _) =
+    let (_, destination, dest_virtual) =
         match resolve_confined_path(&state.config.shared_roots, &body.to, true) {
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
@@ -593,6 +600,19 @@ fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody, move_
     };
     match result {
         Ok(()) => {
+            let target_name = name.to_string_lossy().to_string();
+            let target_virtual = format!("{dest_virtual}/{target_name}");
+            if move_entry {
+                state.indexer.move_prefix(&source_virtual, &target_virtual).await;
+            } else if target.is_file() {
+                if let Ok(meta) = fs::metadata(&target) {
+                    let hidden = target_virtual.split('/').any(|s| s.starts_with('.'));
+                    state
+                        .indexer
+                        .upsert_entry(build_entry(&target, &meta, target_name, target_virtual, hidden))
+                        .await;
+                }
+            }
             state.indexer.rebuild_in_background();
             StatusCode::OK.into_response()
         }
@@ -654,6 +674,7 @@ async fn delete_handler(
     };
     match res {
         Ok(_) => {
+            state.indexer.remove_prefix(&virtual_path).await;
             state.indexer.rebuild_in_background();
             StatusCode::NO_CONTENT.into_response()
         }

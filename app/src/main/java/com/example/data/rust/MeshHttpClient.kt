@@ -65,7 +65,6 @@ class MeshHttpClient {
             MeshNode(
                 id = "peer_${address.replace('.', '_')}_$port",
                 alias = alias,
-                prefix = alias.take(3).lowercase(),
                 address = address,
                 port = port,
                 authToken = token,

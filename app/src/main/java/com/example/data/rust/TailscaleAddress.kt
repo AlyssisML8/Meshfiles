@@ -15,7 +15,6 @@ object TailscaleAddress {
 
     // Placeholders that older builds saved to disk. Treated as "not set" when loading.
     const val LEGACY_ALIAS = "moto-g24-power"
-    const val LEGACY_PREFIX = "g24"
     const val LEGACY_TAILNET = "tailnet.ts.net"
 
     /** This phone's Tailscale IPv4 (inside 100.64.0.0/10), or null if Tailscale isn't connected. */
@@ -33,21 +32,40 @@ object TailscaleAddress {
         return parts.size == 4 && parts[0] == 100 && parts[1] in 64..127
     }
 
+    /** Strips parentheses/brackets like "moto e(7) plus" -> "moto e7 plus" without forcing hyphens. */
+    fun cleanDeviceName(raw: String): String =
+        raw.replace(Regex("[()\\[\\]]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     /** Lowercase letters, digits and hyphens only: the form Tailscale machine names use. */
     fun slug(raw: String): String =
-        raw.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        cleanDeviceName(raw).lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
 
-    /** Default alias from the phone's own device name (falls back to its model). */
-    fun defaultAlias(context: Context): String {
-        val deviceName = runCatching {
-            Settings.Global.getString(context.contentResolver, "device_name")
-        }.getOrNull()
-        val raw = deviceName?.takeIf { it.isNotBlank() } ?: Build.MODEL.orEmpty()
-        return slug(raw).ifBlank { "my-phone" }
+    /** Previous slug implementation kept only to recognize and upgrade legacy auto-saved aliases. */
+    fun legacyRawSlug(context: Context): String =
+        rawSystemDeviceName(context).lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+
+    /** Extracts the machine name (first label) from a MagicDNS hostname like `moto-e7-plus.tail1234.ts.net`. */
+    fun aliasFromMagicDns(host: String?): String? {
+        val clean = host?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return null
+        return clean.substringBefore('.').takeIf { it.isNotBlank() }
     }
 
-    fun defaultPrefix(alias: String): String =
-        alias.filter { it.isLetterOrDigit() }.take(3).lowercase().ifBlank { "me" }
+    private fun rawSystemDeviceName(context: Context): String {
+        val globalName = runCatching {
+            Settings.Global.getString(context.contentResolver, "device_name")
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        if (globalName != null) return globalName
+        val btName = runCatching {
+            Settings.Secure.getString(context.contentResolver, "bluetooth_name")
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+        return btName ?: Build.MODEL.orEmpty()
+    }
+
+    /** Human-readable fallback alias from the phone's device name or model (used when Tailscale isn't resolved). */
+    fun defaultAlias(context: Context): String =
+        cleanDeviceName(rawSystemDeviceName(context)).ifBlank { "My Phone" }
 
     /**
      * The host other devices should use to reach this one:

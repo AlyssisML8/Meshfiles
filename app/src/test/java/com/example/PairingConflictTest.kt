@@ -17,7 +17,7 @@ import org.junit.Test
 
 class PairingConflictTest {
     private fun peer(id: String, alias: String, address: String, port: Int = 8440, local: Boolean = false) =
-        MeshNode(id, alias, "pre", address, port, "t", isLocal = local)
+        MeshNode(id, alias, address, port, "t", isLocal = local)
 
     private val link = PairingLink.create("Moto", "moto.tail1.ts.net", "100.64.0.9", 8440, "tok")
     private val self = listOf("100.64.0.1", "me.tail1.ts.net")
@@ -93,7 +93,6 @@ class PairingConflictTest {
         assertEquals("peer_100_64_0_9_8440", node.id)
         assertEquals("100.64.0.9", node.address)
         assertEquals("Moto", node.alias)
-        assertEquals("mot", node.prefix)
         assertEquals("tok", node.authToken)
         assertTrue(node.isOnline && node.isRooted)
         assertEquals(33, node.latencyMs)
@@ -116,11 +115,10 @@ class PairingConflictTest {
     }
 
     @Test
-    fun replacingKeepsIdAndPrefix() {
-        val existing = peer("peer_old", "Moto", "100.64.0.77").copy(prefix = "mt")
+    fun replacingKeepsId() {
+        val existing = peer("peer_old", "Moto", "100.64.0.77")
         val node = PairedNodeFactory.build(link, "Moto", ProbeOutcome.Reachable("moto.tail1.ts.net", health, emptyList()), existing)
         assertEquals("peer_old", node.id)
-        assertEquals("mt", node.prefix)
         assertEquals("moto.tail1.ts.net", node.address)
     }
 

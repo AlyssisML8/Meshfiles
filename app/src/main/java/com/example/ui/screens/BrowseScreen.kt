@@ -40,7 +40,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
-import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -55,8 +54,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
@@ -64,8 +63,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -141,12 +138,10 @@ fun BrowseScreen(
     onPreloadSelected: (Boolean) -> Unit,
     onCancelPreload: () -> Unit,
     onShareItem: (FileItem) -> Unit,
-    onAddShortcut: () -> Unit,
     onRemoveShortcut: (String) -> Unit,
 ) {
     val isLocal = node?.isLocal == true
     var sortSheetOpen by remember { mutableStateOf(false) }
-    var overflowExpanded by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
@@ -252,29 +247,6 @@ fun BrowseScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort by")
                         }
-                        Box {
-                            IconButton(
-                                onClick = { overflowExpanded = true },
-                                modifier = Modifier.testTag("browse_overflow_menu"),
-                            ) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
-                            }
-                            DropdownMenu(
-                                expanded = overflowExpanded,
-                                onDismissRequest = { overflowExpanded = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Pin folder shortcut") },
-                                    leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, contentDescription = null) },
-                                    enabled = state.currentPath.isNotEmpty(),
-                                    onClick = {
-                                        onAddShortcut()
-                                        overflowExpanded = false
-                                    },
-                                    modifier = Modifier.testTag("browse_pin_folder_shortcut"),
-                                )
-                            }
-                        }
                     },
                 )
             }
@@ -295,13 +267,14 @@ fun BrowseScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            BreadcrumbRow(
-                prefix = node?.prefix ?: "local",
-                path = state.currentPath,
-                onSegmentClick = { target ->
-                    if (node != null) onOpenFolder(node.id, target)
-                },
-            )
+            if (state.currentPath.isNotEmpty()) {
+                BreadcrumbRow(
+                    path = state.currentPath,
+                    onSegmentClick = { target ->
+                        if (node != null) onOpenFolder(node.id, target)
+                    },
+                )
+            }
 
             // Remote preload progress banner
             AnimatedVisibility(visible = preloadState.active && !isLocal) {
@@ -632,6 +605,8 @@ fun BrowseScreen(
 fun SelectionBottomActionBar(
     isLocal: Boolean,
     singleSelected: FileItem?,
+    showRename: Boolean = isLocal && singleSelected != null,
+    showInfo: Boolean = isLocal && singleSelected != null,
     onSave: () -> Unit,
     onPreload: () -> Unit,
     onPin: () -> Unit,
@@ -650,7 +625,7 @@ fun SelectionBottomActionBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -661,12 +636,12 @@ fun SelectionBottomActionBar(
             }
             ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
             ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
-            if (isLocal && singleSelected != null) {
+            if (showRename && singleSelected != null) {
                 ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
             }
             if (singleSelected != null) {
                 ActionBarButton(Icons.Rounded.Share, "Share") { onShare(singleSelected) }
-                if (isLocal) {
+                if (showInfo) {
                     ActionBarButton(Icons.Rounded.Info, "Info") { onInfo(singleSelected) }
                 }
             }
@@ -683,9 +658,9 @@ private fun ActionBarButton(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(horizontal = 4.dp),
+        modifier = Modifier.padding(horizontal = 2.dp),
     ) {
-        IconButton(onClick = onClick) {
+        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
             Icon(icon, contentDescription = label)
         }
         Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -694,7 +669,6 @@ private fun ActionBarButton(
 
 @Composable
 private fun BreadcrumbRow(
-    prefix: String,
     path: String,
     onSegmentClick: (String) -> Unit,
 ) {
@@ -702,7 +676,7 @@ private fun BreadcrumbRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -711,17 +685,14 @@ private fun BreadcrumbRow(
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(
+            IconButton(
                 onClick = { onSegmentClick("") },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                modifier = Modifier.wrapContentWidth(),
+                modifier = Modifier.size(34.dp),
             ) {
-                Text(
-                    prefix,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.wrapContentWidth(),
+                Icon(
+                    Icons.Rounded.Home,
+                    contentDescription = "Device root",
+                    modifier = Modifier.size(18.dp),
                 )
             }
             segments.forEachIndexed { idx, seg ->
@@ -816,7 +787,7 @@ private fun FileListRow(
                     }
                 }
                 val subtitle = if (item.isDirectory) {
-                    item.childCount?.let { FormatUtils.plural(it, "item") } ?: "Folder"
+                    "Folder"
                 } else {
                     "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDate(item.modifiedEpochMs)}"
                 }

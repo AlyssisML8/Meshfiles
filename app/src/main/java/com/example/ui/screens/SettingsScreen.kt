@@ -91,7 +91,8 @@ fun SettingsScreen(
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetUseMockDemo: (Boolean) -> Unit,
-    onSetDeviceIdentity: (alias: String, prefix: String) -> Unit,
+    onSetDeviceIdentity: (alias: String) -> Unit,
+    onResetDeviceAlias: () -> Unit,
     onRefreshLocalPairing: () -> Unit,
     onCopyPairingLink: () -> Unit,
     onSetMagicDnsHost: (String) -> String?,
@@ -145,8 +146,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
-                    var prefixField by remember(settings.localPrefix) { mutableStateOf(settings.localPrefix) }
-                    val changed = aliasField != settings.localAlias || prefixField != settings.localPrefix
+                    val changed = aliasField.trim() != settings.localAlias
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -155,22 +155,31 @@ fun SettingsScreen(
                             value = aliasField,
                             onValueChange = { aliasField = it },
                             label = { Text("Device alias") },
+                            supportingText = {
+                                Text(
+                                    if (settings.customLocalAlias) "Custom name"
+                                    else "Automatic from Tailscale or device model",
+                                )
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
                         )
-                        OutlinedTextField(
-                            value = prefixField,
-                            onValueChange = { prefixField = it.take(6).lowercase() },
-                            label = { Text("Prefix") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Button(
-                            onClick = { onSetDeviceIdentity(aliasField, prefixField) },
-                            enabled = changed && aliasField.isNotBlank(),
-                            modifier = Modifier.testTag("settings_identity_save"),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Save")
+                            Button(
+                                onClick = { onSetDeviceIdentity(aliasField) },
+                                enabled = changed && aliasField.isNotBlank(),
+                                modifier = Modifier.testTag("settings_identity_save"),
+                            ) {
+                                Text("Save")
+                            }
+                            if (settings.customLocalAlias) {
+                                TextButton(onClick = onResetDeviceAlias) {
+                                    Text("Reset to auto")
+                                }
+                            }
                         }
                     }
                 }

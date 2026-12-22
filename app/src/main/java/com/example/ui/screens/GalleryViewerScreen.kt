@@ -225,11 +225,6 @@ fun GalleryViewerScreen(
                         )
                     }
                     StatusPill(
-                        label = node?.prefix ?: "local",
-                        containerColor = Color.White.copy(alpha = 0.18f),
-                        contentColor = Color.White,
-                    )
-                    StatusPill(
                         label = if (isLocal) "Local" else "±$prefetchWindow",
                         containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
                         else StatusLoading.copy(alpha = 0.35f),

@@ -57,7 +57,7 @@ object PairedNodeFactory {
         is ProbeOutcome.Unreachable -> link.ip ?: link.host ?: error("pairing link without address")
     }
 
-    /** [replacing] keeps the existing id and prefix so shortcuts and pinned folders keep pointing at the device. */
+    /** [replacing] keeps the existing id so shortcuts and pinned folders keep pointing at the device. */
     fun build(link: PairingLink, alias: String, outcome: ProbeOutcome, replacing: MeshNode?): MeshNode {
         val address = addressFor(link, outcome)
         val finalAlias = alias.trim().ifEmpty { link.alias }
@@ -65,7 +65,6 @@ object PairedNodeFactory {
         return MeshNode(
             id = replacing?.id ?: nodeId(address, link.port),
             alias = finalAlias,
-            prefix = replacing?.prefix ?: prefixFor(finalAlias),
             address = address,
             port = link.port,
             authToken = link.token,
@@ -78,7 +77,4 @@ object PairedNodeFactory {
             indexCount = health?.indexCount ?: 0,
         )
     }
-
-    private fun prefixFor(alias: String): String =
-        alias.filter { it.isLetterOrDigit() }.take(3).lowercase(Locale.ROOT).ifEmpty { "dev" }
 }

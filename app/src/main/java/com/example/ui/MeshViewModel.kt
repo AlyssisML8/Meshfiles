@@ -89,7 +89,10 @@ data class SearchUiState(
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     val modifiedDateEpochMs: Long? = null,
     val result: SearchResultState = SearchResultState(),
+    val selectedKeys: Set<String> = emptySet(),
 ) {
+    val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
+
     val activeFilterCount: Int
         get() {
             var count = 0
@@ -219,6 +222,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private var directoryRequestId = 0L
 
     init {
+        refreshLocalPairing()
         viewModelScope.launch {
             container.searchEngine.rebuildLocalIndex()
             container.nodeDiscovery.refreshAll()
@@ -475,6 +479,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun selectedItems(): List<FileItem> =
         _browse.value.entries.filter { _browse.value.selectedKeys.contains(it.key) }
 
+    private fun invalidateCacheFor(nodeId: String) {
+        synchronized(directoryCache) {
+            directoryCache.keys.removeAll { it.startsWith("${nodeId}::") }
+        }
+    }
+
     fun createFolder(name: String) {
         val node = activeNode() ?: return
         val parent = _browse.value.currentPath
@@ -485,8 +495,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.storageEngine.createFolder(node, parent, name)
                 .onSuccess {
+                    invalidateCacheFor(node.id)
                     showMessage("Created folder $name")
                     loadDirectory(node.id, parent)
+                    if (_search.value.open) runSearch()
                 }
                 .onFailure { showMessage(it.message ?: "Failed to create folder") }
         }
@@ -501,9 +513,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.storageEngine.renameEntry(node, item, newName)
                 .onSuccess {
+                    invalidateCacheFor(node.id)
                     clearSelection()
+                    clearSearchSelection()
                     showMessage("Renamed to $newName")
                     reloadCurrentFolder()
+                    if (_search.value.open) runSearch()
                 }
                 .onFailure { showMessage(it.message ?: "Rename failed") }
         }
@@ -520,9 +535,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             container.storageEngine.deleteEntries(node, items)
                 .onSuccess {
+                    invalidateCacheFor(node.id)
                     clearSelection()
                     showMessage("Deleted ${FormatUtils.plural(items.size, "item")}")
                     reloadCurrentFolder()
+                    if (_search.value.open) runSearch()
                 }
                 .onFailure { showMessage(it.message ?: "Delete failed") }
         }
@@ -532,11 +549,18 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val items = selectedItems()
         val node = activeNode() ?: return
         if (items.isEmpty() || destination.isBlank()) return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
         viewModelScope.launch {
             container.storageEngine.copyEntries(node, items, destination.trim('/'))
                 .onSuccess { count ->
+                    invalidateCacheFor(node.id)
                     clearSelection()
                     showMessage("Copied ${FormatUtils.plural(count, "item")}")
+                    reloadCurrentFolder()
+                    if (_search.value.open) runSearch()
                 }
                 .onFailure { showMessage(it.message ?: "Copy failed") }
         }
@@ -546,12 +570,18 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val items = selectedItems()
         val node = activeNode() ?: return
         if (items.isEmpty() || destination.isBlank()) return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
         viewModelScope.launch {
             container.storageEngine.moveEntries(node, items, destination.trim('/'))
                 .onSuccess { count ->
+                    invalidateCacheFor(node.id)
                     clearSelection()
                     showMessage("Moved ${FormatUtils.plural(count, "item")}")
                     reloadCurrentFolder()
+                    if (_search.value.open) runSearch()
                 }
                 .onFailure { showMessage(it.message ?: "Move failed") }
         }
@@ -726,6 +756,188 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
+    fun toggleSearchSelection(item: FileItem) {
+        _search.update { s ->
+            val next = if (item.key in s.selectedKeys) s.selectedKeys - item.key else s.selectedKeys + item.key
+            s.copy(selectedKeys = next)
+        }
+    }
+
+    fun toggleSearchSelectAll() {
+        _search.update { s ->
+            val hitKeys = s.result.hits.map { it.item.key }.toSet()
+            val next = if (hitKeys.isNotEmpty() && s.selectedKeys.containsAll(hitKeys)) {
+                emptySet()
+            } else {
+                hitKeys
+            }
+            s.copy(selectedKeys = next)
+        }
+    }
+
+    fun clearSearchSelection() {
+        _search.update { it.copy(selectedKeys = emptySet()) }
+    }
+
+    fun selectedSearchItems(): List<FileItem> {
+        val keys = _search.value.selectedKeys
+        return _search.value.result.hits.map { it.item }.filter { it.key in keys }
+    }
+
+    suspend fun listFoldersForPicker(node: MeshNode, path: String): Result<List<FileItem>> {
+        val clean = path.trim('/')
+        val includeHidden = settings.value.showHiddenFiles
+        val res = if (node.id.startsWith("demo_")) {
+            Result.success(DemoMeshFixtures.demoEntries(node, clean, includeHidden))
+        } else {
+            container.storageEngine.listDirectory(node, clean, includeHidden)
+        }
+        return res.map { entries ->
+            entries.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
+        }
+    }
+
+    fun createFolderForPicker(node: MeshNode, parentPath: String, name: String, onDone: (Result<FileItem>) -> Unit) {
+        if (node.id.startsWith("demo_")) {
+            onDone(Result.failure(IllegalStateException("Demo peer is read-only")))
+            return
+        }
+        viewModelScope.launch {
+            val res = container.storageEngine.createFolder(node, parentPath, name)
+            res.onSuccess {
+                invalidateCacheFor(node.id)
+                if (_browse.value.activeNodeId == node.id && _browse.value.currentPath == parentPath.trim('/')) {
+                    reloadCurrentFolder()
+                }
+            }
+            onDone(res)
+        }
+    }
+
+    fun deleteSearchSelected() {
+        val items = selectedSearchItems()
+        if (items.isEmpty()) return
+        if (items.any { it.nodeId.startsWith("demo_") }) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            var deletedCount = 0
+            var firstError: Throwable? = null
+            items.groupBy { it.nodeId }.forEach { (nodeId, group) ->
+                val node = nodeById(nodeId) ?: return@forEach
+                container.storageEngine.deleteEntries(node, group)
+                    .onSuccess {
+                        deletedCount += group.size
+                        invalidateCacheFor(node.id)
+                    }
+                    .onFailure { if (firstError == null) firstError = it }
+            }
+            clearSearchSelection()
+            if (deletedCount > 0) {
+                showMessage("Deleted ${FormatUtils.plural(deletedCount, "item")}")
+                reloadCurrentFolder()
+                runSearch()
+            } else {
+                showMessage(firstError?.message ?: "Delete failed")
+            }
+        }
+    }
+
+    fun copySearchSelectedTo(destination: String) {
+        val items = selectedSearchItems()
+        if (items.isEmpty() || destination.isBlank()) return
+        val nodeIds = items.map { it.nodeId }.distinct()
+        if (nodeIds.size != 1) {
+            showMessage("Select items from a single device to copy")
+            return
+        }
+        val node = nodeById(nodeIds.single()) ?: return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.copyEntries(node, items, destination.trim('/'))
+                .onSuccess { count ->
+                    invalidateCacheFor(node.id)
+                    clearSearchSelection()
+                    showMessage("Copied ${FormatUtils.plural(count, "item")}")
+                    reloadCurrentFolder()
+                    runSearch()
+                }
+                .onFailure { showMessage(it.message ?: "Copy failed") }
+        }
+    }
+
+    fun moveSearchSelectedTo(destination: String) {
+        val items = selectedSearchItems()
+        if (items.isEmpty() || destination.isBlank()) return
+        val nodeIds = items.map { it.nodeId }.distinct()
+        if (nodeIds.size != 1) {
+            showMessage("Select items from a single device to move")
+            return
+        }
+        val node = nodeById(nodeIds.single()) ?: return
+        if (node.id.startsWith("demo_")) {
+            showMessage("Demo peer is read-only")
+            return
+        }
+        viewModelScope.launch {
+            container.storageEngine.moveEntries(node, items, destination.trim('/'))
+                .onSuccess { count ->
+                    invalidateCacheFor(node.id)
+                    clearSearchSelection()
+                    showMessage("Moved ${FormatUtils.plural(count, "item")}")
+                    reloadCurrentFolder()
+                    runSearch()
+                }
+                .onFailure { showMessage(it.message ?: "Move failed") }
+        }
+    }
+
+    fun saveSearchSelectedToDownloads() {
+        val remoteItems = selectedSearchItems().filter { !it.isLocal }
+        if (remoteItems.isEmpty()) return
+        if (remoteItems.any { it.nodeId.startsWith("demo_") }) {
+            showMessage("Preview mode: configure a real peer to download")
+            return
+        }
+        viewModelScope.launch {
+            var savedTotal = 0
+            var firstError: Throwable? = null
+            remoteItems.groupBy { it.nodeId }.forEach { (nodeId, group) ->
+                val node = nodeById(nodeId) ?: return@forEach
+                container.storageEngine.saveToDownloads(node, group)
+                    .onSuccess { savedTotal += it }
+                    .onFailure { if (firstError == null) firstError = it }
+            }
+            clearSearchSelection()
+            if (savedTotal > 0) {
+                showMessage("Saved ${FormatUtils.plural(savedTotal, "file")} to Downloads")
+            } else {
+                showMessage(firstError?.message ?: "Save failed")
+            }
+        }
+    }
+
+    fun preloadSearchSelected(pin: Boolean) {
+        val remoteItems = selectedSearchItems().filter { !it.isLocal }
+        if (remoteItems.isEmpty()) return
+        if (remoteItems.any { it.nodeId.startsWith("demo_") }) {
+            showMessage("Preview mode: connect a live peer to cache files")
+            return
+        }
+        viewModelScope.launch {
+            remoteItems.groupBy { it.nodeId }.forEach { (nodeId, group) ->
+                val node = nodeById(nodeId) ?: return@forEach
+                container.prefetcher.preloadItems(node, group, pin = pin)
+            }
+            clearSearchSelection()
+            showMessage(if (pin) "Pinned offline" else "Preloaded to temp cache")
+        }
+    }
+
     private fun runSearch() {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
@@ -750,7 +962,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 container.searchEngine.search(req, node, _browse.value.currentPath)
             }
-            _search.update { it.copy(result = result.copy(isSearching = false)) }
+            val validKeys = result.hits.mapTo(HashSet()) { it.item.key }
+            _search.update { state ->
+                state.copy(
+                    result = result.copy(isSearching = false),
+                    selectedKeys = state.selectedKeys.intersect(validKeys),
+                )
+            }
         }
     }
 
@@ -855,15 +1073,26 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         localPairingJob = viewModelScope.launch {
             tailscaleSnapshot.value = tailscaleSnapshot.value.copy(detecting = true, resolving = false)
             val ip = withContext(Dispatchers.IO) { TailscaleAddress.detectIPv4() }
-            val userHostSet = MagicDnsName.parseUserInput(settings.value.magicDnsHost) is MagicDnsName.UserHost.Valid
-            val lookupNeeded = ip != null && !userHostSet
+            val userHost = (MagicDnsName.parseUserInput(settings.value.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
+            val lookupNeeded = ip != null && userHost == null
             val known = lastPtr?.takeIf { it.first == ip }?.second
             tailscaleSnapshot.value = TailscaleSnapshot(ip, known, detecting = false, resolving = lookupNeeded)
+            applyAutomaticTailscaleAlias(userHost ?: known)
             if (ip != null && lookupNeeded) {
                 val host = withContext(Dispatchers.IO) { reverseDns.resolveTsNet(ip) }
                 if (host != null) lastPtr = ip to host
                 tailscaleSnapshot.value = TailscaleSnapshot(ip, host, detecting = false, resolving = false)
+                applyAutomaticTailscaleAlias(host)
             }
+        }
+    }
+
+    private suspend fun applyAutomaticTailscaleAlias(resolvedHost: String?) {
+        if (settings.value.customLocalAlias) return
+        val tsAlias = TailscaleAddress.aliasFromMagicDns(resolvedHost) ?: return
+        if (tsAlias != settings.value.localAlias) {
+            container.updateSettings { it.copy(localAlias = tsAlias) }
+            container.nodeDiscovery.refreshAll()
         }
     }
 
@@ -1003,17 +1232,27 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setDynamicColor(enabled: Boolean) = container.updateSettings { it.copy(dynamicColor = enabled) }
 
-    /** Saves this device's own alias / command-bar prefix / tailnet domain (all editable in Settings). */
-    fun setDeviceIdentity(alias: String, prefix: String) {
+    /** Saves this device's own alias (marking it as customized so auto Tailscale updates don't overwrite it). */
+    fun setDeviceIdentity(alias: String) {
         val cleanAlias = alias.trim()
         if (cleanAlias.isEmpty()) return
-        val cleanPrefix = prefix.trim().lowercase().take(6)
-            .ifBlank { cleanAlias.filter { it.isLetterOrDigit() }.take(3).lowercase() }
         container.updateSettings {
-            it.copy(localAlias = cleanAlias, localPrefix = cleanPrefix)
+            it.copy(localAlias = cleanAlias, customLocalAlias = true)
         }
         viewModelScope.launch { container.nodeDiscovery.refreshAll() }
-        showMessage("Device identity saved")
+        showMessage("Device name saved")
+    }
+
+    fun resetDeviceAliasToAuto() {
+        val userHost = (MagicDnsName.parseUserInput(settings.value.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
+        val tsAlias = TailscaleAddress.aliasFromMagicDns(userHost ?: lastPtr?.second)
+        val fallback = tsAlias ?: TailscaleAddress.defaultAlias(container.appContext)
+        container.updateSettings {
+            it.copy(localAlias = fallback, customLocalAlias = false)
+        }
+        viewModelScope.launch { container.nodeDiscovery.refreshAll() }
+        refreshLocalPairing()
+        showMessage("Device name reset to automatic")
     }
 
     fun setUseMockDemo(enabled: Boolean) {
@@ -1043,7 +1282,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val cmp = when (field) {
             SortField.NAME -> compareBy<FileItem> { it.name.lowercase() }
             SortField.MODIFIED -> compareBy { it.modifiedEpochMs }
-            SortField.SIZE -> compareBy { it.sizeBytes }
+            SortField.SIZE -> compareBy<FileItem> {
+                if (it.isDirectory && it.sizeBytes == 0L) (it.childCount?.toLong() ?: 0L) else it.sizeBytes
+            }
         }
         val ordered = if (asc) items.sortedWith(cmp) else items.sortedWith(cmp.reversed())
         return ordered.sortedByDescending { it.isDirectory }

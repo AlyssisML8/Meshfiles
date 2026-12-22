@@ -316,8 +316,12 @@ impl MeshFilesEngine {
             });
         }
         std::fs::create_dir(&target).map_err(MeshError::Io)?;
+        let entry = stat_entry(&target, &target_virtual)?;
+        if let Ok(indexer) = self.shared_indexer() {
+            self.runtime.block_on(indexer.upsert_entry(entry.clone()));
+        }
         self.trigger_rebuild();
-        stat_entry_json(&target, &target_virtual)
+        serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
     /// Renames/moves `from` to the full virtual path `to`; returns the entry.
@@ -342,6 +346,9 @@ impl MeshFilesEngine {
             }
         }
         std::fs::rename(&from_fs, &to_fs).map_err(MeshError::Io)?;
+        if let Ok(indexer) = self.shared_indexer() {
+            self.runtime.block_on(indexer.move_prefix(&from_virtual, &to_virtual));
+        }
         self.trigger_rebuild();
         stat_entry_json(&to_fs, &to_virtual)
     }
@@ -366,6 +373,9 @@ impl MeshFilesEngine {
             });
         }
         remove_entry(&fs_path).map_err(MeshError::Io)?;
+        if let Ok(indexer) = self.shared_indexer() {
+            self.runtime.block_on(indexer.remove_prefix(&virtual_path));
+        }
         self.trigger_rebuild();
         Ok(())
     }
@@ -464,12 +474,24 @@ impl MeshFilesEngine {
         Some((visible, total))
     }
 
+    fn local_dir_sizes(&self, paths: &[String]) -> std::collections::HashMap<String, u64> {
+        if paths.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        if let Ok(indexer) = self.shared_indexer() {
+            return self.runtime.block_on(indexer.dir_sizes_for(paths));
+        }
+        std::collections::HashMap::new()
+    }
+
     fn root_list_response(
         &self,
         roots: &[SharedRoot],
         include_hidden: bool,
         with_child_counts: bool,
     ) -> ListResponse {
+        let root_ids: Vec<String> = roots.iter().map(|r| r.id.clone()).collect();
+        let dir_sizes = self.local_dir_sizes(&root_ids);
         let mut entries: Vec<FileEntry> = roots
             .iter()
             .map(|root| {
@@ -492,7 +514,7 @@ impl MeshFilesEngine {
                     name: root.label.clone(),
                     path: root.id.clone(),
                     kind: FileKind::Directory,
-                    size_bytes: 0,
+                    size_bytes: dir_sizes.get(&root.id).copied().unwrap_or(0),
                     modified_epoch_ms,
                     mime_type: "inode/directory".into(),
                     category: MediaCategory::Other,
@@ -579,6 +601,19 @@ impl MeshFilesEngine {
                 total_child_count,
             });
         }
+        let dir_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.kind == FileKind::Directory)
+            .map(|e| e.path.clone())
+            .collect();
+        let dir_sizes = self.local_dir_sizes(&dir_paths);
+        for entry in &mut entries {
+            if entry.kind == FileKind::Directory {
+                if let Some(&bytes) = dir_sizes.get(&entry.path) {
+                    entry.size_bytes = bytes;
+                }
+            }
+        }
         entries.sort_by(|a, b| match (a.kind, b.kind) {
             (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
             (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
@@ -637,11 +672,19 @@ impl MeshFilesEngine {
         };
         match result {
             Ok(()) => {
-                self.trigger_rebuild();
                 let target_name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 let dest_virtual = sanitize_virtual_path(destination).unwrap_or_default();
                 let target_virtual = format!("{dest_virtual}/{target_name}");
-                stat_entry_json(&target, &target_virtual)
+                let entry = stat_entry(&target, &target_virtual)?;
+                if let Ok(indexer) = self.shared_indexer() {
+                    if move_entry {
+                        self.runtime.block_on(indexer.move_prefix(&source_virtual, &target_virtual));
+                    } else if !target.is_dir() {
+                        self.runtime.block_on(indexer.upsert_entry(entry.clone()));
+                    }
+                }
+                self.trigger_rebuild();
+                serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
             }
             Err(e) => {
                 if !move_entry {
@@ -661,15 +704,20 @@ fn modified_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Stats `fs_path` into a serialized `FileEntry` for `virtual_path`.
-fn stat_entry_json(fs_path: &Path, virtual_path: &str) -> Result<String, EngineError> {
+/// Stats `fs_path` into a `FileEntry` for `virtual_path`.
+fn stat_entry(fs_path: &Path, virtual_path: &str) -> Result<FileEntry, EngineError> {
     let meta = std::fs::metadata(fs_path).map_err(MeshError::Io)?;
     let name = fs_path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| virtual_path.rsplit('/').next().unwrap_or(virtual_path).to_string());
-    let hidden = name.starts_with('.');
-    let entry = build_entry(fs_path, &meta, name, virtual_path.to_string(), hidden);
+    let hidden = virtual_path.split('/').any(|s| s.starts_with('.'));
+    Ok(build_entry(fs_path, &meta, name, virtual_path.to_string(), hidden))
+}
+
+/// Stats `fs_path` into a serialized `FileEntry` for `virtual_path`.
+fn stat_entry_json(fs_path: &Path, virtual_path: &str) -> Result<String, EngineError> {
+    let entry = stat_entry(fs_path, virtual_path)?;
     serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
 }
 
@@ -1600,5 +1648,74 @@ mod tests {
 
         let recent = run_get("/search?modified=last_24_hours").await;
         assert_eq!(recent["total_matches"], 3);
+    }
+
+    #[test]
+    fn search_local_accepts_last_24_hours_and_reflects_moves_deletes_and_dir_sizes() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("root");
+        let state = dir.path().join("state");
+        fs::create_dir_all(root.join("src_dir")).unwrap();
+        fs::create_dir_all(root.join("dest_dir")).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("src_dir/big.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(root.join("dest_dir/small.bin"), vec![2u8; 16]).unwrap();
+
+        let cfg = serde_json::json!({
+            "bind_addr": "127.0.0.1", "port": 0, "auth_token": "t",
+            "device_alias": "phone", "advertised_address": "100.64.0.1",
+            "shared_roots": [{"id": "main", "label": "Main", "path": root}],
+            "state_dir": state, "is_rooted": false
+        })
+        .to_string();
+
+        let engine = MeshFilesEngine::new();
+        engine.configure_indexer(cfg).unwrap();
+        for _ in 0..100 {
+            if engine.index_count().unwrap_or(0) >= 4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Folder sizes are populated for sorting folders by size.
+        let listed: serde_json::Value =
+            serde_json::from_str(&engine.list_local("main".into(), false, false).unwrap()).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        let src_sz = entries.iter().find(|e| e["name"] == "src_dir").unwrap()["size_bytes"].as_u64().unwrap();
+        let dst_sz = entries.iter().find(|e| e["name"] == "dest_dir").unwrap()["size_bytes"].as_u64().unwrap();
+        assert_eq!(src_sz, 4096);
+        assert_eq!(dst_sz, 16);
+
+        // `last_24_hours` / `last_7_days` / `last_30_days` deserialize cleanly.
+        for preset in ["last_24_hours", "last_7_days", "last_30_days"] {
+            let q = serde_json::json!({
+                "q": "big", "mode": "regex", "case_sensitive": false, "scope": "all",
+                "path_prefix": null, "category": null, "kind": null,
+                "modified_before_ms": null, "modified_after_ms": null,
+                "modified_preset": preset, "include_hidden": false, "limit": 20
+            })
+            .to_string();
+            let res: serde_json::Value = serde_json::from_str(&engine.search_local(q).unwrap()).unwrap();
+            assert_eq!(res["total_matches"], 1, "preset={preset}");
+        }
+
+        // Moving and deleting immediately update the in-memory search index.
+        engine.move_local("main/src_dir/big.bin".into(), "main/dest_dir".into()).unwrap();
+        let moved_q = serde_json::json!({
+            "q": "big", "mode": "literal", "case_sensitive": false, "scope": "all",
+            "path_prefix": null, "category": null, "kind": null,
+            "modified_before_ms": null, "modified_after_ms": null,
+            "modified_preset": null, "include_hidden": false, "limit": 20
+        })
+        .to_string();
+        let after_move: serde_json::Value =
+            serde_json::from_str(&engine.search_local(moved_q.clone()).unwrap()).unwrap();
+        assert_eq!(after_move["hits"][0]["entry"]["path"], "main/dest_dir/big.bin");
+
+        engine.delete_local("main/dest_dir/big.bin".into()).unwrap();
+        let after_del: serde_json::Value =
+            serde_json::from_str(&engine.search_local(moved_q).unwrap()).unwrap();
+        assert_eq!(after_del["total_matches"], 0);
     }
 }

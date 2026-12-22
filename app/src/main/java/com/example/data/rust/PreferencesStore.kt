@@ -28,18 +28,22 @@ class PreferencesStore(private val context: Context) {
             val modeName = o.optString("startupMode", StartupMode.STANDARD.name)
             val mode = runCatching { StartupMode.valueOf(modeName) }.getOrDefault(StartupMode.STANDARD)
             var alias = o.optString("localAlias", "")
-            if (alias.isBlank() || alias == TailscaleAddress.LEGACY_ALIAS) {
+            val hasCustomAliasField = o.has("customLocalAlias")
+            var customAlias = o.optBoolean("customLocalAlias", false)
+            if (alias.isBlank() ||
+                alias == TailscaleAddress.LEGACY_ALIAS ||
+                (!hasCustomAliasField && alias == TailscaleAddress.legacyRawSlug(context))
+            ) {
                 alias = TailscaleAddress.defaultAlias(context)
-            }
-            var prefix = o.optString("localPrefix", "")
-            if (prefix.isBlank() || prefix == TailscaleAddress.LEGACY_PREFIX) {
-                prefix = TailscaleAddress.defaultPrefix(alias)
+                customAlias = false
+            } else if (!hasCustomAliasField) {
+                customAlias = true
             }
             var tailnet = o.optString("tailnetDomain", "")
             if (tailnet == TailscaleAddress.LEGACY_TAILNET) tailnet = ""
             AppSettings(
                 localAlias = alias,
-                localPrefix = prefix,
+                customLocalAlias = customAlias,
                 serverEnabled = o.optBoolean("serverEnabled", false),
                 serverPort = o.optInt("serverPort", 8440),
                 serverToken = o.optString("serverToken", "").ifBlank { generateToken() },
@@ -57,20 +61,17 @@ class PreferencesStore(private val context: Context) {
         }.getOrElse { freshSettings(generateToken()) }
     }
 
-    /** First-run settings: alias and prefix come from this phone's own name. */
-    private fun freshSettings(token: String): AppSettings {
-        val alias = TailscaleAddress.defaultAlias(context)
-        return AppSettings(
-            localAlias = alias,
-            localPrefix = TailscaleAddress.defaultPrefix(alias),
-            serverToken = token,
-        )
-    }
+    /** First-run settings: fallback alias from this phone's own name until Tailscale MagicDNS resolves. */
+    private fun freshSettings(token: String): AppSettings = AppSettings(
+        localAlias = TailscaleAddress.defaultAlias(context),
+        customLocalAlias = false,
+        serverToken = token,
+    )
 
     fun saveSettings(s: AppSettings) {
         val o = JSONObject().apply {
             put("localAlias", s.localAlias)
-            put("localPrefix", s.localPrefix)
+            put("customLocalAlias", s.customLocalAlias)
             put("serverEnabled", s.serverEnabled)
             put("serverPort", s.serverPort)
             put("serverToken", s.serverToken)
@@ -98,7 +99,6 @@ class PreferencesStore(private val context: Context) {
                         MeshNode(
                             id = o.getString("id"),
                             alias = o.getString("alias"),
-                            prefix = o.optString("prefix", o.getString("alias").take(3).lowercase()),
                             address = o.getString("address"),
                             port = o.optInt("port", 8440),
                             authToken = o.optString("authToken", ""),
@@ -118,7 +118,6 @@ class PreferencesStore(private val context: Context) {
             arr.put(JSONObject().apply {
                 put("id", n.id)
                 put("alias", n.alias)
-                put("prefix", n.prefix)
                 put("address", n.address)
                 put("port", n.port)
                 put("authToken", n.authToken)

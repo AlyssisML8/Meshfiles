@@ -110,10 +110,12 @@ pub enum SearchScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum ModifiedDatePreset {
+    #[serde(rename = "last_24_hours", alias = "last24_hours", alias = "last24hours", alias = "24h")]
     Last24Hours,
+    #[serde(rename = "last_7_days", alias = "last7_days", alias = "last7days", alias = "7d")]
     Last7Days,
+    #[serde(rename = "last_30_days", alias = "last30_days", alias = "last30days", alias = "30d")]
     Last30Days,
 }
 

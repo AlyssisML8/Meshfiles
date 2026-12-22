@@ -1,7 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,10 +25,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -71,6 +73,7 @@ import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
+import com.example.data.contracts.MeshNode
 import com.example.data.contracts.SearchEntryFilter
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchModifiedFilter
@@ -84,11 +87,14 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class SearchPickerAction { COPY, MOVE }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     state: SearchUiState,
     slotStates: Map<String, CacheTier>,
+    nodeById: (String) -> MeshNode?,
     onClose: () -> Unit,
     onQueryChange: (String) -> Unit,
     onSelectMode: (SearchMode) -> Unit,
@@ -97,9 +103,24 @@ fun SearchScreen(
     onSelectEntryFilter: (SearchEntryFilter) -> Unit,
     onSelectModifiedFilter: (SearchModifiedFilter, Long?) -> Unit,
     onResetFilters: () -> Unit,
+    onToggleSelect: (FileItem) -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onSaveSelected: () -> Unit,
+    onPreloadSelected: (Boolean) -> Unit,
+    onCopySelected: (String) -> Unit,
+    onMoveSelected: (String) -> Unit,
+    onDeleteSelected: () -> Unit,
+    onRenameItem: (FileItem, String) -> Unit,
+    onShareItem: (FileItem) -> Unit,
+    onListFoldersForPicker: suspend (MeshNode, String) -> Result<List<FileItem>>,
+    onCreateFolderForPicker: (MeshNode, String, String, (Result<FileItem>) -> Unit) -> Unit,
+    onShowMessage: (String) -> Unit,
     onOpenResult: (FileItem, List<FileItem>) -> Unit,
 ) {
-    BackHandler { onClose() }
+    BackHandler {
+        if (state.isSelecting) onClearSelection() else onClose()
+    }
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
@@ -107,42 +128,118 @@ fun SearchScreen(
 
     var filtersSheetOpen by remember { mutableStateOf(false) }
     var pendingDateFilter by remember { mutableStateOf<SearchModifiedFilter?>(null) }
+    var pickerMode by remember { mutableStateOf<SearchPickerAction?>(null) }
+    var confirmDeleteOpen by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
+    var infoTarget by remember { mutableStateOf<FileItem?>(null) }
     val searchModes = remember { listOf(SearchMode.REGEX, SearchMode.LITERAL, SearchMode.FUZZY) }
+
+    val selectedItems = remember(state.selectedKeys, state.result.hits) {
+        state.result.hits.map { it.item }.filter { it.key in state.selectedKeys }
+    }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("search_back_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search")
-                    }
-                },
-                title = {
-                    TextField(
-                        value = state.query,
-                        onValueChange = onQueryChange,
-                        placeholder = { Text("Search files across mesh…") },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .testTag("search_query_input"),
-                    )
-                },
-                actions = {
-                    if (state.query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+            if (state.isSelecting) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
                         }
-                    }
-                },
-            )
+                    },
+                    title = {
+                        Column {
+                            Text(FormatUtils.plural(state.selectedKeys.size, "selected"))
+                            val selectedFolders = selectedItems.count { it.isDirectory }
+                            val selectedFileBytes =
+                                selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+                            val subtitle = when {
+                                selectedFolders > 0 && selectedItems.size > selectedFolders ->
+                                    "${FormatUtils.formatBytes(selectedFileBytes)} · " +
+                                        FormatUtils.plural(selectedFolders, "folder")
+                                selectedFolders > 0 ->
+                                    FormatUtils.plural(selectedFolders, "folder")
+                                else -> FormatUtils.formatBytes(selectedFileBytes)
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = onToggleSelectAll,
+                            modifier = Modifier.testTag("search_select_all"),
+                        ) {
+                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                        }
+                    },
+                )
+            } else {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = onClose, modifier = Modifier.testTag("search_back_button")) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search")
+                        }
+                    },
+                    title = {
+                        TextField(
+                            value = state.query,
+                            onValueChange = onQueryChange,
+                            placeholder = { Text("Search files across mesh…") },
+                            singleLine = true,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .testTag("search_query_input"),
+                        )
+                    },
+                    actions = {
+                        if (state.query.isNotEmpty()) {
+                            IconButton(onClick = { onQueryChange("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                )
+            }
+        },
+        bottomBar = {
+            if (state.isSelecting) {
+                val hasRemote = selectedItems.any { !it.isLocal }
+                val singleSelected = selectedItems.singleOrNull()
+                val singleNode = selectedItems.map { it.nodeId }.distinct().singleOrNull()?.let(nodeById)
+                SelectionBottomActionBar(
+                    isLocal = !hasRemote,
+                    singleSelected = singleSelected,
+                    showRename = singleSelected != null && singleSelected.isLocal,
+                    showInfo = singleSelected != null,
+                    onSave = onSaveSelected,
+                    onPreload = { onPreloadSelected(false) },
+                    onPin = { onPreloadSelected(true) },
+                    onCopy = {
+                        if (singleNode != null) pickerMode = SearchPickerAction.COPY
+                        else onShowMessage("Select items from a single device to copy")
+                    },
+                    onMove = {
+                        if (singleNode != null) pickerMode = SearchPickerAction.MOVE
+                        else onShowMessage("Select items from a single device to move")
+                    },
+                    onRename = { renameTarget = it },
+                    onShare = onShareItem,
+                    onInfo = { infoTarget = it },
+                    onDelete = { confirmDeleteOpen = true },
+                )
+            }
         },
     ) { innerPadding ->
         Column(
@@ -276,82 +373,109 @@ fun SearchScreen(
             ) {
                 items(state.result.hits, key = { it.item.key }) { hit ->
                     val item = hit.item
+                    val selected = item.key in state.selectedKeys
                     val tier = if (item.isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
-                    Row(
+                    val rowBg = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                    Surface(
+                        color = rowBg,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenResult(item, allItems) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .combinedClickable(
+                                onClick = {
+                                    if (state.isSelecting) onToggleSelect(item)
+                                    else onOpenResult(item, allItems)
+                                },
+                                onLongClick = { onToggleSelect(item) },
+                            ),
                     ) {
-                        Box(
-                            modifier = Modifier.size(36.dp),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(
-                                imageVector = categoryIcon(item),
-                                contentDescription = null,
-                                tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(26.dp),
-                            )
-                            if (item.category == MediaCategory.Videos && !item.isDirectory) {
-                                VideoPlayBadge()
+                            Box(
+                                modifier = Modifier.size(36.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = categoryIcon(item),
+                                        contentDescription = null,
+                                        tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                    if (item.category == MediaCategory.Videos && !item.isDirectory) {
+                                        VideoPlayBadge()
+                                    }
+                                }
                             }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            val (stem, extension) = splitStemAndExtension(item.name)
-                            val stemEnd = stem.length
-                            val stemSpans = hit.spans.mapNotNull { range ->
-                                val s = range.start.coerceIn(0, stemEnd)
-                                val e = range.end.coerceIn(s, stemEnd)
-                                if (e > s) HighlightRange(s, e) else null
-                            }
-                            val extensionSpans = if (extension.isEmpty()) {
-                                emptyList()
-                            } else {
-                                hit.spans.mapNotNull { range ->
-                                    val s = (maxOf(range.start, stemEnd) - stemEnd)
-                                        .coerceIn(0, extension.length)
-                                    val e = (minOf(range.end, item.name.length) - stemEnd)
-                                        .coerceIn(s, extension.length)
+                            Column(modifier = Modifier.weight(1f)) {
+                                val (stem, extension) = splitStemAndExtension(item.name)
+                                val stemEnd = stem.length
+                                val stemSpans = hit.spans.mapNotNull { range ->
+                                    val s = range.start.coerceIn(0, stemEnd)
+                                    val e = range.end.coerceIn(s, stemEnd)
                                     if (e > s) HighlightRange(s, e) else null
                                 }
-                            }
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                HighlightedText(
-                                    text = stem,
-                                    spans = stemSpans,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (extension.isNotEmpty()) {
-                                    HighlightedText(text = extension, spans = extensionSpans)
+                                val extensionSpans = if (extension.isEmpty()) {
+                                    emptyList()
+                                } else {
+                                    hit.spans.mapNotNull { range ->
+                                        val s = (maxOf(range.start, stemEnd) - stemEnd)
+                                            .coerceIn(0, extension.length)
+                                        val e = (minOf(range.end, item.name.length) - stemEnd)
+                                            .coerceIn(s, extension.length)
+                                        if (e > s) HighlightRange(s, e) else null
+                                    }
                                 }
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    HighlightedText(
+                                        text = stem,
+                                        spans = stemSpans,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (extension.isNotEmpty()) {
+                                        HighlightedText(text = extension, spans = extensionSpans)
+                                    }
+                                }
+                                Text(
+                                    text = "${item.nodeAlias} · ${item.path}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Text(
-                                text = "${item.nodeAlias} · ${item.path}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (!item.isLocal && !item.isDirectory) {
-                            when (tier) {
-                                CacheTier.PINNED -> Icon(
-                                    Icons.Rounded.PushPin,
-                                    contentDescription = "Pinned",
-                                    tint = StatusPinned,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                CacheTier.TEMP_CACHED -> Icon(
-                                    Icons.Rounded.CloudDone,
-                                    contentDescription = "Cached",
-                                    tint = StatusCached,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                else -> {}
+                            if (!item.isLocal && !item.isDirectory) {
+                                when (tier) {
+                                    CacheTier.PINNED -> Icon(
+                                        Icons.Rounded.PushPin,
+                                        contentDescription = "Pinned",
+                                        tint = StatusPinned,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    CacheTier.TEMP_CACHED -> Icon(
+                                        Icons.Rounded.CloudDone,
+                                        contentDescription = "Cached",
+                                        tint = StatusCached,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    else -> {}
+                                }
                             }
                         }
                     }
@@ -493,6 +617,56 @@ fun SearchScreen(
             DatePicker(state = datePickerState)
         }
     }
+
+    pickerMode?.let { mode ->
+        val targetNode = selectedItems.map { it.nodeId }.distinct().singleOrNull()?.let(nodeById)
+        if (targetNode != null) {
+            val initialFolder = selectedItems.firstOrNull()?.path?.substringBeforeLast('/', "").orEmpty()
+            FolderPickerDialog(
+                title = if (mode == SearchPickerAction.MOVE) "Move to..." else "Copy to...",
+                confirmText = if (mode == SearchPickerAction.MOVE) "Move here" else "Copy here",
+                node = targetNode,
+                initialPath = initialFolder,
+                onListFolders = onListFoldersForPicker,
+                onCreateFolder = onCreateFolderForPicker,
+                onDismiss = { pickerMode = null },
+                onConfirm = { dest ->
+                    pickerMode = null
+                    if (mode == SearchPickerAction.MOVE) onMoveSelected(dest)
+                    else onCopySelected(dest)
+                },
+            )
+        } else {
+            pickerMode = null
+        }
+    }
+
+    if (confirmDeleteOpen && selectedItems.isNotEmpty()) {
+        ConfirmDeleteDialog(
+            count = selectedItems.size,
+            onDismiss = { confirmDeleteOpen = false },
+            onConfirm = {
+                confirmDeleteOpen = false
+                onDeleteSelected()
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        TextInputDialog(
+            title = "Rename",
+            initial = target.name,
+            label = "New name",
+            confirmText = "Rename",
+            onDismiss = { renameTarget = null },
+            onConfirm = {
+                onRenameItem(target, it)
+                renameTarget = null
+            },
+        )
+    }
+
+    infoTarget?.let { FileInfoDialog(it, onDismiss = { infoTarget = null }) }
 }
 
 @Composable

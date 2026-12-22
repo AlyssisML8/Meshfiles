@@ -1,19 +1,26 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
@@ -23,8 +30,11 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,7 +43,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -194,7 +206,6 @@ fun PeerEditorDialog(
 ) {
     val scope = rememberCoroutineScope()
     var alias by remember { mutableStateOf(initial?.alias ?: "") }
-    var prefix by remember { mutableStateOf(initial?.prefix ?: "") }
     var address by remember { mutableStateOf(initial?.address ?: "") }
     var portStr by remember { mutableStateOf((initial?.port ?: 8440).toString()) }
     var token by remember { mutableStateOf(initial?.authToken ?: "") }
@@ -215,23 +226,13 @@ fun PeerEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_alias_input"),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = prefix,
-                        onValueChange = { prefix = it.take(6).lowercase() },
-                        label = { Text("Prefix") },
-                        placeholder = { Text("oth") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.35f),
-                    )
-                    OutlinedTextField(
-                        value = portStr,
-                        onValueChange = { portStr = it.filter(Char::isDigit).take(5) },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.65f),
-                    )
-                }
+                OutlinedTextField(
+                    value = portStr,
+                    onValueChange = { portStr = it.filter(Char::isDigit).take(5) },
+                    label = { Text("Port") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it.trim() },
@@ -305,12 +306,10 @@ fun PeerEditorDialog(
                 onClick = {
                     val port = portStr.toIntOrNull() ?: 8440
                     val cleanAlias = alias.trim().ifBlank { address.substringBefore('.') }
-                    val cleanPrefix = prefix.trim().ifBlank { cleanAlias.take(3).lowercase() }
                     onSave(
                         MeshNode(
                             id = initial?.id ?: "peer_${System.currentTimeMillis()}",
                             alias = cleanAlias,
-                            prefix = cleanPrefix,
                             address = address.trim(),
                             port = port,
                             authToken = token.trim(),
@@ -353,6 +352,189 @@ fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+fun FolderPickerDialog(
+    title: String,
+    confirmText: String,
+    node: MeshNode,
+    initialPath: String,
+    onListFolders: suspend (MeshNode, String) -> Result<List<FileItem>>,
+    onCreateFolder: ((MeshNode, String, String, (Result<FileItem>) -> Unit) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var currentPath by remember(node.id, initialPath) { mutableStateOf(initialPath.trim('/')) }
+    var folders by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var newFolderOpen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(node.id, currentPath, refreshTick) {
+        loading = true
+        error = null
+        onListFolders(node, currentPath)
+            .onSuccess { folders = it }
+            .onFailure {
+                folders = emptyList()
+                error = it.message ?: "Unable to load folders"
+            }
+        loading = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = { currentPath = currentPath.substringBeforeLast('/', "") },
+                        enabled = currentPath.isNotEmpty(),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up")
+                    }
+                    Text(
+                        text = if (currentPath.isEmpty()) node.alias else "${node.alias} / $currentPath",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onCreateFolder != null && currentPath.isNotEmpty() && !node.id.startsWith("demo_")) {
+                        IconButton(
+                            onClick = { newFolderOpen = true },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp),
+                ) {
+                    when {
+                        loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        error != null -> Text(
+                            text = error.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        folders.isEmpty() -> Text(
+                            text = "No subfolders here",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                        else -> LazyColumn {
+                            items(folders, key = { it.key }) { folder ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { currentPath = folder.path }
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Text(
+                                        text = folder.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(currentPath) },
+                enabled = currentPath.isNotEmpty(),
+                modifier = Modifier.testTag("folder_picker_confirm"),
+            ) {
+                Text(confirmText)
+            }
+        },
+    )
+
+    if (newFolderOpen && onCreateFolder != null) {
+        TextInputDialog(
+            title = "New folder",
+            initial = "",
+            label = "Folder name",
+            confirmText = "Create",
+            onDismiss = { newFolderOpen = false },
+            onConfirm = { folderName ->
+                newFolderOpen = false
+                onCreateFolder(node, currentPath, folderName) { res ->
+                    res.onSuccess { created ->
+                        currentPath = created.path
+                        refreshTick++
+                    }.onFailure { err ->
+                        error = err.message ?: "Failed to create folder"
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun ConfirmDeleteDialog(
+    count: Int,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete ${FormatUtils.plural(count, "item")}?") },
+        text = {
+            Text(
+                "This will permanently remove the selected ${if (count == 1) "item" else "items"} from storage.",
+            )
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+                modifier = Modifier.testTag("confirm_delete_button"),
+            ) {
+                Text("Delete")
+            }
         },
     )
 }
