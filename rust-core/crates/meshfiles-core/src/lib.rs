@@ -242,10 +242,11 @@ impl MeshFilesEngine {
         include_hidden: bool,
         with_child_counts: bool,
     ) -> Result<String, EngineError> {
-        let roots = self.shared_indexer()?.roots();
+        let indexer = self.shared_indexer()?;
+        let roots = indexer.roots();
         let clean = sanitize_virtual_path(&path)?;
         let resp = if clean.is_empty() {
-            self.root_list_response(&roots, include_hidden, with_child_counts)
+            self.root_list_response(&indexer.canonical_roots(), include_hidden, with_child_counts)
         } else {
             self.dir_list_response(&roots, &clean, include_hidden, with_child_counts)?
         };
@@ -380,9 +381,12 @@ impl MeshFilesEngine {
     /// `(used, total)` disk bytes for the first shared root, as JSON
     /// `{"used":…,"total":…}` (zeros when no root is configured).
     pub fn storage_stats(&self) -> Result<String, EngineError> {
-        let roots = self.shared_indexer()?.roots();
-        let (used, total) = roots
+        let indexer = self.shared_indexer()?;
+        let canonical = indexer.canonical_roots();
+        let fallback = indexer.roots();
+        let (used, total) = canonical
             .first()
+            .or_else(|| fallback.first())
             .map(|r| disk_usage(Path::new(&r.path)))
             .unwrap_or((0, 0));
         Ok(serde_json::json!({ "used": used, "total": total }).to_string())
@@ -854,6 +858,10 @@ mod tests {
                 scope: SearchScope::All,
                 path_prefix: None,
                 category: None,
+                kind: None,
+                modified_before_ms: None,
+                modified_after_ms: None,
+                modified_preset: None,
                 include_hidden: false,
                 limit: 50,
             })
@@ -869,6 +877,10 @@ mod tests {
                 scope: SearchScope::All,
                 path_prefix: None,
                 category: None,
+                kind: None,
+                modified_before_ms: None,
+                modified_after_ms: None,
+                modified_preset: None,
                 include_hidden: false,
                 limit: 50,
             })
@@ -886,6 +898,10 @@ mod tests {
                 scope: SearchScope::All,
                 path_prefix: None,
                 category: None,
+                kind: None,
+                modified_before_ms: None,
+                modified_after_ms: None,
+                modified_preset: None,
                 include_hidden: true,
                 limit: 50,
             })
@@ -1238,7 +1254,7 @@ mod tests {
 
         let mk = |mode, q: &str, limit| SearchQuery {
             q: q.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, include_hidden: false, limit,
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, include_hidden: false, limit,
         };
 
         // Literal, case-insensitive: matches all 51 report files, returns only 5, shortest name first.
@@ -1487,5 +1503,102 @@ mod tests {
             serde_json::from_str(&engine.storage_stats().unwrap()).unwrap();
         assert!(stats["total"].as_u64().unwrap() > 0);
         assert!(stats["used"].as_u64().unwrap() <= stats["total"].as_u64().unwrap());
+    }
+
+    #[test]
+    fn engine_list_local_deduplicates_overlapping_roots() {
+        let dir = tempdir().unwrap();
+        let internal = dir.path().join("internal");
+        let dcim = internal.join("DCIM");
+        let downloads = internal.join("Download");
+        let state = dir.path().join("state");
+        fs::create_dir_all(&dcim).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
+        let cfg = serde_json::json!({
+            "bind_addr": "127.0.0.1", "port": 0, "auth_token": "t",
+            "device_alias": "phone", "advertised_address": "100.64.0.1",
+            "shared_roots": [
+                {"id": "dcim", "label": "DCIM", "path": dcim},
+                {"id": "internal", "label": "Internal Storage", "path": internal},
+                {"id": "downloads", "label": "Downloads", "path": downloads}
+            ],
+            "state_dir": state, "is_rooted": false
+        })
+        .to_string();
+
+        let engine = MeshFilesEngine::new();
+        engine.configure_indexer(cfg).unwrap();
+        let root_json: serde_json::Value =
+            serde_json::from_str(&engine.list_local("".into(), false, false).unwrap()).unwrap();
+        let ids: Vec<&str> = root_json["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["internal"]);
+    }
+
+    #[tokio::test]
+    async fn search_endpoint_filters_by_entry_type_and_modified_date() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("shared");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(root.join("folder_a")).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(root.join("folder_a/bundle.zip"), b"zip").unwrap();
+        fs::write(root.join("installer.apk"), b"apk").unwrap();
+
+        let state = test_state(&root, &state_dir);
+        state.indexer.rebuild().await.unwrap();
+        let app = build_router(state);
+
+        let run_get = |uri: &str| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(&uri)
+                            .header("X-MeshFiles-Token", "secret-mesh-token")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+                serde_json::from_slice::<serde_json::Value>(
+                    &resp.into_body().collect().await.unwrap().to_bytes(),
+                )
+                .unwrap()
+            }
+        };
+
+        let folders = run_get("/search?type=folders").await;
+        assert_eq!(folders["total_matches"], 1);
+        assert_eq!(folders["hits"][0]["entry"]["name"], "folder_a");
+
+        let files = run_get("/search?type=files").await;
+        assert_eq!(files["total_matches"], 2);
+
+        let archives = run_get("/search?type=archives").await;
+        assert_eq!(archives["total_matches"], 1);
+        assert_eq!(archives["hits"][0]["entry"]["name"], "bundle.zip");
+
+        let apks = run_get("/search?type=apks").await;
+        assert_eq!(apks["total_matches"], 1);
+        assert_eq!(apks["hits"][0]["entry"]["name"], "installer.apk");
+
+        let future_after = run_get("/search?after=4102444800000").await;
+        assert_eq!(future_after["total_matches"], 0);
+
+        let future_before = run_get("/search?before=4102444800000").await;
+        assert_eq!(future_before["total_matches"], 3);
+
+        let recent = run_get("/search?modified=last_24_hours").await;
+        assert_eq!(recent["total_matches"], 3);
     }
 }

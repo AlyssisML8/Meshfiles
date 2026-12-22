@@ -3,7 +3,7 @@ use std::time::Duration;
 use reqwest::{header, Client, StatusCode};
 
 use crate::error::{MeshError, Result};
-use crate::types::{HealthResponse, ListResponse, SearchQuery, SearchResponse};
+use crate::types::{FileKind, HealthResponse, ListResponse, ModifiedDatePreset, SearchQuery, SearchResponse};
 
 /// Pooled pure-Rust HTTP client (`rustls-tls`, no OpenSSL) for Tailscale peers
 /// reachable via MagicDNS (`*.ts.net`) or raw Tailscale IP (`100.x.y.z`).
@@ -95,27 +95,49 @@ impl MeshHttpClient {
             crate::types::SearchScope::Device => "device",
             crate::types::SearchScope::Folder => "folder",
         };
-        let cat = match query.category {
-            Some(crate::types::MediaCategory::Images) => "images",
-            Some(crate::types::MediaCategory::Videos) => "videos",
-            Some(crate::types::MediaCategory::Docs) => "docs",
-            Some(crate::types::MediaCategory::Other) => "other",
+        let type_param = match (query.kind, query.category) {
+            (Some(FileKind::Directory), _) => "folders",
+            (Some(FileKind::File), None) => "files",
+            (_, Some(crate::types::MediaCategory::Images)) => "images",
+            (_, Some(crate::types::MediaCategory::Videos)) => "videos",
+            (_, Some(crate::types::MediaCategory::Docs)) => "docs",
+            (_, Some(crate::types::MediaCategory::Archives)) => "archives",
+            (_, Some(crate::types::MediaCategory::Apks)) => "apks",
+            (_, Some(crate::types::MediaCategory::Other)) => "other",
+            (None, None) => "",
+        };
+        let modified_param = match query.modified_preset {
+            Some(ModifiedDatePreset::Last24Hours) => "last_24_hours",
+            Some(ModifiedDatePreset::Last7Days) => "last_7_days",
+            Some(ModifiedDatePreset::Last30Days) => "last_30_days",
             None => "",
         };
+        let before_str = query.modified_before_ms.map(|v| v.to_string()).unwrap_or_default();
+        let after_str = query.modified_after_ms.map(|v| v.to_string()).unwrap_or_default();
         let url = format!("{}/search", base_url.trim_end_matches('/'));
+        let mut params = vec![
+            ("q", query.q.as_str()),
+            ("mode", mode),
+            ("case", if query.case_sensitive { "true" } else { "false" }),
+            ("scope", scope),
+            ("path", query.path_prefix.as_deref().unwrap_or("")),
+            ("type", type_param),
+            ("hidden", if query.include_hidden { "true" } else { "false" }),
+        ];
+        if !modified_param.is_empty() {
+            params.push(("modified", modified_param));
+        }
+        if !before_str.is_empty() {
+            params.push(("before", before_str.as_str()));
+        }
+        if !after_str.is_empty() {
+            params.push(("after", after_str.as_str()));
+        }
         let resp = self
             .http
             .get(url)
             .header("X-MeshFiles-Token", token)
-            .query(&[
-                ("q", query.q.as_str()),
-                ("mode", mode),
-                ("case", if query.case_sensitive { "true" } else { "false" }),
-                ("scope", scope),
-                ("path", query.path_prefix.as_deref().unwrap_or("")),
-                ("type", cat),
-                ("hidden", if query.include_hidden { "true" } else { "false" }),
-            ])
+            .query(&params)
             .send()
             .await?;
         if resp.status() == StatusCode::UNAUTHORIZED {

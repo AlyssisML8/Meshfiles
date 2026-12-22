@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreVert
@@ -99,6 +102,7 @@ import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
+import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.PreloadState
 import com.example.data.contracts.SortField
 import com.example.ui.BrowseUiState
@@ -113,6 +117,7 @@ import kotlinx.coroutines.withContext
 fun BrowseScreen(
     node: MeshNode?,
     state: BrowseUiState,
+    shortcuts: List<PinnedShortcut>,
     slotStates: Map<String, CacheTier>,
     preloadState: PreloadState,
     compactDensity: Boolean,
@@ -137,6 +142,7 @@ fun BrowseScreen(
     onCancelPreload: () -> Unit,
     onShareItem: (FileItem) -> Unit,
     onAddShortcut: () -> Unit,
+    onRemoveShortcut: (String) -> Unit,
 ) {
     val isLocal = node?.isLocal == true
     var sortSheetOpen by remember { mutableStateOf(false) }
@@ -260,6 +266,7 @@ fun BrowseScreen(
                                 DropdownMenuItem(
                                     text = { Text("Pin folder shortcut") },
                                     leadingIcon = { Icon(Icons.Rounded.BookmarkAdd, contentDescription = null) },
+                                    enabled = state.currentPath.isNotEmpty(),
                                     onClick = {
                                         onAddShortcut()
                                         overflowExpanded = false
@@ -328,6 +335,16 @@ fun BrowseScreen(
             }
 
             // Folder count bar
+            val isRootView = state.currentPath.isEmpty()
+            val countText = if (isRootView) {
+                if (shortcuts.isNotEmpty()) {
+                    "${FormatUtils.plural(state.entries.size, "storage")} · ${FormatUtils.plural(shortcuts.size, "shortcut")}"
+                } else {
+                    FormatUtils.plural(state.entries.size, "storage")
+                }
+            } else {
+                FormatUtils.plural(state.entries.size, "item")
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -336,7 +353,7 @@ fun BrowseScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    FormatUtils.plural(state.entries.size, "item"),
+                    countText,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -359,7 +376,7 @@ fun BrowseScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-                    state.entries.isEmpty() -> Column(
+                    state.entries.isEmpty() && !(isRootView && shortcuts.isNotEmpty()) -> Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
@@ -383,6 +400,15 @@ fun BrowseScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (isRootView && state.entries.isNotEmpty()) {
+                            item(
+                                key = "header_storage",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "section_header",
+                            ) {
+                                BrowseSectionHeader("Storage", modifier = Modifier.padding(horizontal = 4.dp))
+                            }
+                        }
                         items(
                             state.entries,
                             key = { it.key },
@@ -421,11 +447,42 @@ fun BrowseScreen(
                                 onLongClick = { onToggleSelect(item) },
                             )
                         }
+                        if (isRootView && shortcuts.isNotEmpty()) {
+                            item(
+                                key = "header_shortcuts",
+                                span = { GridItemSpan(maxLineSpan) },
+                                contentType = "section_header",
+                            ) {
+                                BrowseSectionHeader(
+                                    "Shortcuts",
+                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+                                )
+                            }
+                            items(
+                                shortcuts,
+                                key = { "sc_${it.id}" },
+                                contentType = { "shortcut" },
+                            ) { shortcut ->
+                                ShortcutGridTile(
+                                    shortcut = shortcut,
+                                    enabled = !state.isSelecting,
+                                    onClick = { onOpenFolder(shortcut.nodeId, shortcut.path) },
+                                )
+                            }
+                        }
                     }
                     else -> LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = 88.dp),
                     ) {
+                        if (isRootView && state.entries.isNotEmpty()) {
+                            item(key = "header_storage", contentType = "section_header") {
+                                BrowseSectionHeader(
+                                    "Storage",
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
                         items(
                             state.entries,
                             key = { it.key },
@@ -464,6 +521,27 @@ fun BrowseScreen(
                                 },
                                 onLongClick = { onToggleSelect(item) },
                             )
+                        }
+                        if (isRootView && shortcuts.isNotEmpty()) {
+                            item(key = "header_shortcuts", contentType = "section_header") {
+                                BrowseSectionHeader(
+                                    "Shortcuts",
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+                                )
+                            }
+                            items(
+                                shortcuts,
+                                key = { "sc_${it.id}" },
+                                contentType = { "shortcut" },
+                            ) { shortcut ->
+                                ShortcutListRow(
+                                    shortcut = shortcut,
+                                    compact = compactDensity,
+                                    enabled = !state.isSelecting,
+                                    onClick = { onOpenFolder(shortcut.nodeId, shortcut.path) },
+                                    onRemove = { onRemoveShortcut(shortcut.id) },
+                                )
+                            }
                         }
                     }
                 }
@@ -908,6 +986,130 @@ private fun FileThumbnail(
         }
         if (item.category == MediaCategory.Videos && videoThumbFile != null) {
             VideoPlayBadge(modifier = Modifier.align(Alignment.Center))
+        }
+    }
+}
+
+@Composable
+private fun BrowseSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.testTag("browse_section_${title.lowercase()}"),
+    )
+}
+
+@Composable
+private fun ShortcutListRow(
+    shortcut: PinnedShortcut,
+    compact: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val vertPad = if (compact) 7.dp else 11.dp
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag("browse_shortcut_${shortcut.id}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = vertPad),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                modifier = Modifier.size(if (compact) 40.dp else 44.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = shortcut.label,
+                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = shortcut.path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(
+                onClick = onRemove,
+                enabled = enabled,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.BookmarkRemove,
+                    contentDescription = "Remove ${shortcut.label} shortcut",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutGridTile(
+    shortcut: PinnedShortcut,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag("browse_shortcut_${shortcut.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Text(
+                text = shortcut.label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

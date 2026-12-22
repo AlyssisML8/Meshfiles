@@ -176,28 +176,48 @@ class PreferencesStore(private val context: Context) {
     fun loadShortcuts(): List<PinnedShortcut> {
         val raw = prefs.getString(KEY_SHORTCUTS, null)
         if (!raw.isNullOrBlank()) {
-            return runCatching {
+            var migrated = false
+            val loaded = runCatching {
                 val arr = JSONArray(raw)
                 buildList {
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
+                        val nodeId = o.getString("nodeId")
+                        val rawPath = o.getString("path")
+                        val canonicalPath = if (nodeId == "local") canonicalizeLocalShortcutPath(rawPath) else rawPath
+                        if (canonicalPath != rawPath) migrated = true
                         add(
                             PinnedShortcut(
                                 id = o.getString("id"),
-                                nodeId = o.getString("nodeId"),
+                                nodeId = nodeId,
                                 nodeAlias = o.getString("nodeAlias"),
                                 label = o.getString("label"),
-                                path = o.getString("path"),
+                                path = canonicalPath,
                             )
                         )
                     }
                 }
             }.getOrDefault(emptyList())
+            if (migrated) saveShortcuts(loaded)
+            return loaded
         }
-        return listOf(
-            PinnedShortcut("sc_dcim", "local", "This device", "Camera", "dcim/Camera"),
-            PinnedShortcut("sc_dl", "local", "This device", "Downloads", "downloads"),
+        val defaults = listOf(
+            PinnedShortcut("sc_dcim", "local", "This device", "DCIM", "internal/DCIM"),
+            PinnedShortcut("sc_dl", "local", "This device", "Downloads", "internal/Download"),
         )
+        saveShortcuts(defaults)
+        return defaults
+    }
+
+    private fun canonicalizeLocalShortcutPath(path: String): String {
+        val clean = path.trim('/')
+        return when {
+            clean == "dcim" -> "internal/DCIM"
+            clean.startsWith("dcim/") -> "internal/DCIM/${clean.removePrefix("dcim/")}"
+            clean == "downloads" -> "internal/Download"
+            clean.startsWith("downloads/") -> "internal/Download/${clean.removePrefix("downloads/")}"
+            else -> clean
+        }
     }
 
     fun saveShortcuts(items: List<PinnedShortcut>) {

@@ -20,8 +20,8 @@ use crate::error::MeshError;
 use crate::indexer::FileIndexer;
 use crate::security::{resolve_confined_path, sanitize_virtual_path, verify_token};
 use crate::types::{
-    FileEntry, FileKind, HealthResponse, ListResponse, MediaCategory, SearchMode, SearchQuery,
-    SearchScope, ServerConfig,
+    FileEntry, FileKind, HealthResponse, ListResponse, MediaCategory, ModifiedDatePreset,
+    SearchMode, SearchQuery, SearchScope, ServerConfig,
 };
 
 #[derive(Clone)]
@@ -52,6 +52,13 @@ struct SearchParams {
     path: Option<String>,
     #[serde(rename = "type")]
     category: Option<String>,
+    kind: Option<String>,
+    #[serde(alias = "beforeEpochMs", alias = "before_epoch_ms", alias = "modified_before_ms")]
+    before: Option<i64>,
+    #[serde(alias = "afterEpochMs", alias = "after_epoch_ms", alias = "modified_after_ms")]
+    after: Option<i64>,
+    #[serde(alias = "modified_preset")]
+    modified: Option<String>,
     hidden: Option<bool>,
     limit: Option<usize>,
 }
@@ -421,20 +428,37 @@ async fn search_handler(
         return resp;
     }
     let mode = match p.mode.as_deref() {
-        Some("regex") => SearchMode::Regex,
+        Some("fuzzy") => SearchMode::Fuzzy,
         Some("literal") => SearchMode::Literal,
-        _ => SearchMode::Fuzzy,
+        _ => SearchMode::Regex,
     };
     let scope = match p.scope.as_deref() {
         Some("folder") => SearchScope::Folder,
         Some("device") => SearchScope::Device,
         _ => SearchScope::All,
     };
-    let category = match p.category.as_deref() {
-        Some("images") => Some(MediaCategory::Images),
-        Some("videos") => Some(MediaCategory::Videos),
-        Some("docs") => Some(MediaCategory::Docs),
-        Some("other") => Some(MediaCategory::Other),
+    let (mut kind, category) = match p.category.as_deref() {
+        Some("folders") | Some("folder") | Some("directory") => (Some(FileKind::Directory), None),
+        Some("files") | Some("file") => (Some(FileKind::File), None),
+        Some("images") => (None, Some(MediaCategory::Images)),
+        Some("videos") => (None, Some(MediaCategory::Videos)),
+        Some("docs") => (None, Some(MediaCategory::Docs)),
+        Some("archives") => (None, Some(MediaCategory::Archives)),
+        Some("apks") => (None, Some(MediaCategory::Apks)),
+        Some("other") => (None, Some(MediaCategory::Other)),
+        _ => (None, None),
+    };
+    if let Some(k) = p.kind.as_deref() {
+        kind = match k {
+            "folders" | "folder" | "directory" => Some(FileKind::Directory),
+            "files" | "file" => Some(FileKind::File),
+            _ => kind,
+        };
+    }
+    let modified_preset = match p.modified.as_deref() {
+        Some("24h") | Some("last_24_hours") | Some("last24hours") => Some(ModifiedDatePreset::Last24Hours),
+        Some("7d") | Some("last_7_days") | Some("last7days") => Some(ModifiedDatePreset::Last7Days),
+        Some("30d") | Some("last_30_days") | Some("last30days") => Some(ModifiedDatePreset::Last30Days),
         _ => None,
     };
     let query = SearchQuery {
@@ -444,6 +468,10 @@ async fn search_handler(
         scope,
         path_prefix: p.path,
         category,
+        kind,
+        modified_before_ms: p.before,
+        modified_after_ms: p.after,
+        modified_preset,
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),
     };

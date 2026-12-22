@@ -5,7 +5,9 @@ import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
+import com.example.data.contracts.SearchEntryFilter
 import com.example.data.contracts.SearchHitItem
+import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
@@ -87,9 +89,29 @@ object DemoMeshFixtures {
             demoEntries(node, "", true).filter { !it.isDirectory }
         val q = request.query.trim()
 
+        val presetAfterMs = when (request.modifiedFilter) {
+            SearchModifiedFilter.LAST_24_HOURS -> now - 24L * 60 * 60 * 1000
+            SearchModifiedFilter.LAST_7_DAYS -> now - 7L * 24 * 60 * 60 * 1000
+            SearchModifiedFilter.LAST_30_DAYS -> now - 30L * 24 * 60 * 60 * 1000
+            else -> null
+        }
+        val beforeMs = request.resolvedBeforeEpochMs()
+        val afterMs = request.resolvedAfterEpochMs() ?: presetAfterMs
         val hits = corpus.mapNotNull { item ->
             if (!request.includeHidden && item.isHidden) return@mapNotNull null
-            if (request.category != null && item.category != request.category) return@mapNotNull null
+            val passesEntry = when (request.entryFilter) {
+                SearchEntryFilter.ALL -> true
+                SearchEntryFilter.FOLDERS -> item.isDirectory
+                SearchEntryFilter.FILES -> !item.isDirectory
+                SearchEntryFilter.IMAGES -> !item.isDirectory && item.category == MediaCategory.Images
+                SearchEntryFilter.VIDEOS -> !item.isDirectory && item.category == MediaCategory.Videos
+                SearchEntryFilter.DOCS -> !item.isDirectory && item.category == MediaCategory.Docs
+                SearchEntryFilter.ARCHIVES -> !item.isDirectory && item.category == MediaCategory.Archives
+                SearchEntryFilter.APKS -> !item.isDirectory && item.category == MediaCategory.Apks
+            }
+            if (!passesEntry) return@mapNotNull null
+            if (beforeMs != null && item.modifiedEpochMs >= beforeMs) return@mapNotNull null
+            if (afterMs != null && item.modifiedEpochMs <= afterMs) return@mapNotNull null
             if (request.scope == SearchScope.FOLDER && !request.folderPrefix.isNullOrBlank() &&
                 !item.path.startsWith(request.folderPrefix.trim('/'))
             ) return@mapNotNull null

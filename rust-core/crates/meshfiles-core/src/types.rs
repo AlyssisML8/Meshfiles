@@ -13,6 +13,8 @@ pub enum MediaCategory {
     Images,
     Videos,
     Docs,
+    Archives,
+    Apks,
     Other,
 }
 
@@ -24,7 +26,31 @@ impl MediaCategory {
         if mime.starts_with("video/") {
             return MediaCategory::Videos;
         }
+        if mime == "application/vnd.android.package-archive" {
+            return MediaCategory::Apks;
+        }
         let lower = name.to_ascii_lowercase();
+        for ext in [".apk", ".xapk", ".apks", ".aab"] {
+            if lower.ends_with(ext) {
+                return MediaCategory::Apks;
+            }
+        }
+        if matches!(
+            mime,
+            "application/zip"
+                | "application/x-7z-compressed"
+                | "application/x-rar-compressed"
+                | "application/x-tar"
+                | "application/gzip"
+                | "application/zstd"
+        ) {
+            return MediaCategory::Archives;
+        }
+        for ext in [".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".iso", ".jar"] {
+            if lower.ends_with(ext) {
+                return MediaCategory::Archives;
+            }
+        }
         for ext in [".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".rtf", ".json", ".toml", ".xml"] {
             if lower.ends_with(ext) {
                 return MediaCategory::Docs;
@@ -83,6 +109,14 @@ pub enum SearchScope {
     Folder,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModifiedDatePreset {
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub q: String,
@@ -91,6 +125,14 @@ pub struct SearchQuery {
     pub scope: SearchScope,
     pub path_prefix: Option<String>,
     pub category: Option<MediaCategory>,
+    #[serde(default)]
+    pub kind: Option<FileKind>,
+    #[serde(default, alias = "beforeEpochMs", alias = "before_epoch_ms")]
+    pub modified_before_ms: Option<i64>,
+    #[serde(default, alias = "afterEpochMs", alias = "after_epoch_ms")]
+    pub modified_after_ms: Option<i64>,
+    #[serde(default)]
+    pub modified_preset: Option<ModifiedDatePreset>,
     pub include_hidden: bool,
     pub limit: usize,
 }

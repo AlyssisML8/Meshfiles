@@ -2,15 +2,29 @@ package com.example.data.contracts
 
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.StateFlow
+import java.util.Calendar
+import java.util.TimeZone
 
 enum class MediaCategory {
-    Images, Videos, Docs, Other;
+    Images, Videos, Docs, Archives, Apks, Other;
 
     companion object {
         fun fromName(name: String, mime: String): MediaCategory {
             if (mime.startsWith("image/")) return Images
             if (mime.startsWith("video/")) return Videos
+            if (mime == "application/vnd.android.package-archive") return Apks
             val lower = name.lowercase()
+            if (lower.endsWith(".apk") || lower.endsWith(".xapk") ||
+                lower.endsWith(".apks") || lower.endsWith(".aab")
+            ) return Apks
+            if (mime == "application/zip" || mime == "application/x-7z-compressed" ||
+                mime == "application/x-rar-compressed" || mime == "application/x-tar" ||
+                mime == "application/gzip" || mime == "application/zstd" ||
+                lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".gz") ||
+                lower.endsWith(".tgz") || lower.endsWith(".bz2") || lower.endsWith(".xz") ||
+                lower.endsWith(".7z") || lower.endsWith(".rar") || lower.endsWith(".zst") ||
+                lower.endsWith(".iso") || lower.endsWith(".jar")
+            ) return Archives
             return when {
                 lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
                     lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
@@ -20,7 +34,8 @@ enum class MediaCategory {
                 lower.endsWith(".pdf") || lower.endsWith(".txt") || lower.endsWith(".md") ||
                     lower.endsWith(".doc") || lower.endsWith(".docx") || lower.endsWith(".csv") ||
                     lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".json") ||
-                    lower.endsWith(".xml") || lower.endsWith(".toml") -> Docs
+                    lower.endsWith(".xml") || lower.endsWith(".toml") || lower.endsWith(".ppt") ||
+                    lower.endsWith(".pptx") || lower.endsWith(".rtf") -> Docs
                 else -> Other
             }
         }
@@ -123,16 +138,65 @@ data class SearchHitItem(
     val spans: List<HighlightRange>,
 )
 
+enum class SearchEntryFilter(val label: String) {
+    ALL("All"),
+    FOLDERS("Folders only"),
+    FILES("Files only"),
+    IMAGES("Images"),
+    VIDEOS("Videos"),
+    DOCS("Documents"),
+    ARCHIVES("Archives"),
+    APKS("APKs"),
+}
+
+enum class SearchModifiedFilter(val label: String) {
+    ANY("Any time"),
+    LAST_24_HOURS("Last 24 hours"),
+    LAST_7_DAYS("Last 7 days"),
+    LAST_30_DAYS("Last 30 days"),
+    BEFORE_DATE("Before date (<)"),
+    AFTER_DATE("After date (>)"),
+}
+
 data class SearchRequest(
     val query: String,
-    val mode: SearchMode = SearchMode.FUZZY,
+    val mode: SearchMode = SearchMode.REGEX,
     val caseSensitive: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
     val nodeId: String? = null,
     val folderPrefix: String? = null,
-    val category: MediaCategory? = null,
+    val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
+    val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
+    /** UTC midnight millis returned by Material 3 DatePicker for BEFORE_DATE / AFTER_DATE. */
+    val modifiedDateEpochMs: Long? = null,
     val includeHidden: Boolean = false,
-)
+) {
+    fun resolvedBeforeEpochMs(): Long? {
+        if (modifiedFilter != SearchModifiedFilter.BEFORE_DATE) return null
+        val utcMs = modifiedDateEpochMs ?: return null
+        return localDayBounds(utcMs).first
+    }
+
+    fun resolvedAfterEpochMs(): Long? {
+        if (modifiedFilter != SearchModifiedFilter.AFTER_DATE) return null
+        val utcMs = modifiedDateEpochMs ?: return null
+        return localDayBounds(utcMs).second
+    }
+
+    private fun localDayBounds(utcDateMs: Long): Pair<Long, Long> {
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            timeInMillis = utcDateMs
+        }
+        val localStart = Calendar.getInstance().apply {
+            clear()
+            set(utc.get(Calendar.YEAR), utc.get(Calendar.MONTH), utc.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startMs = localStart.timeInMillis
+        val localNext = (localStart.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 1) }
+        return startMs to (localNext.timeInMillis - 1L)
+    }
+}
 
 data class SearchResultState(
     val query: String = "",

@@ -7,8 +7,10 @@ import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
+import com.example.data.contracts.SearchEntryFilter
 import com.example.data.contracts.SearchHitItem
 import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
@@ -136,20 +138,36 @@ class MeshHttpClient {
                 SearchScope.DEVICE -> "device"
                 SearchScope.FOLDER -> "folder"
             }
-            val cat = when (request.category) {
-                MediaCategory.Images -> "images"
-                MediaCategory.Videos -> "videos"
-                MediaCategory.Docs -> "docs"
-                MediaCategory.Other -> "other"
-                null -> ""
+            val typeParam = when (request.entryFilter) {
+                SearchEntryFilter.ALL -> ""
+                SearchEntryFilter.FOLDERS -> "folders"
+                SearchEntryFilter.FILES -> "files"
+                SearchEntryFilter.IMAGES -> "images"
+                SearchEntryFilter.VIDEOS -> "videos"
+                SearchEntryFilter.DOCS -> "docs"
+                SearchEntryFilter.ARCHIVES -> "archives"
+                SearchEntryFilter.APKS -> "apks"
             }
+            val modifiedPreset = when (request.modifiedFilter) {
+                SearchModifiedFilter.LAST_24_HOURS -> "last_24_hours"
+                SearchModifiedFilter.LAST_7_DAYS -> "last_7_days"
+                SearchModifiedFilter.LAST_30_DAYS -> "last_30_days"
+                else -> ""
+            }
+            val beforeMs = request.resolvedBeforeEpochMs()
+            val afterMs = request.resolvedAfterEpochMs()
             val url = "${node.baseUrl}/search".toHttpUrlOrNull()?.newBuilder()
                 ?.addQueryParameter("q", request.query)
                 ?.addQueryParameter("mode", mode)
                 ?.addQueryParameter("case", request.caseSensitive.toString())
                 ?.addQueryParameter("scope", scope)
                 ?.addQueryParameter("path", request.folderPrefix.orEmpty())
-                ?.addQueryParameter("type", cat)
+                ?.addQueryParameter("type", typeParam)
+                ?.apply {
+                    if (modifiedPreset.isNotEmpty()) addQueryParameter("modified", modifiedPreset)
+                    if (beforeMs != null) addQueryParameter("before", beforeMs.toString())
+                    if (afterMs != null) addQueryParameter("after", afterMs.toString())
+                }
                 ?.addQueryParameter("hidden", request.includeHidden.toString())
                 ?.build() ?: error("Invalid URL")
             val req = Request.Builder()
@@ -290,6 +308,8 @@ class MeshHttpClient {
             "images" -> MediaCategory.Images
             "videos" -> MediaCategory.Videos
             "docs" -> MediaCategory.Docs
+            "archives" -> MediaCategory.Archives
+            "apks" -> MediaCategory.Apks
             "other" -> MediaCategory.Other
             else -> MediaCategory.fromName(name, mime)
         }

@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
@@ -107,6 +109,8 @@ fun categoryIcon(item: FileItem): ImageVector = when {
     item.category == MediaCategory.Images -> Icons.Rounded.Image
     item.category == MediaCategory.Videos -> Icons.Rounded.Movie
     item.category == MediaCategory.Docs -> Icons.Rounded.Description
+    item.category == MediaCategory.Archives -> Icons.Rounded.FolderZip
+    item.category == MediaCategory.Apks -> Icons.Rounded.Android
     else -> Icons.Rounded.InsertDriveFile
 }
 

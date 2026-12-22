@@ -15,7 +15,9 @@ import com.example.data.contracts.NodeDiscoveryEngine
 import com.example.data.contracts.PinnedFolder
 import com.example.data.contracts.PreloadState
 import com.example.data.contracts.SearchEngine
+import com.example.data.contracts.SearchEntryFilter
 import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
@@ -388,13 +390,27 @@ class RealSearchEngine(
         } else {
             null
         }
-        val category = when (request.category) {
-            com.example.data.contracts.MediaCategory.Images -> "images"
-            com.example.data.contracts.MediaCategory.Videos -> "videos"
-            com.example.data.contracts.MediaCategory.Docs -> "docs"
-            com.example.data.contracts.MediaCategory.Other -> "other"
-            null -> null
+        val kind = when (request.entryFilter) {
+            SearchEntryFilter.FOLDERS -> "directory"
+            SearchEntryFilter.FILES -> "file"
+            else -> null
         }
+        val category = when (request.entryFilter) {
+            SearchEntryFilter.IMAGES -> "images"
+            SearchEntryFilter.VIDEOS -> "videos"
+            SearchEntryFilter.DOCS -> "docs"
+            SearchEntryFilter.ARCHIVES -> "archives"
+            SearchEntryFilter.APKS -> "apks"
+            else -> null
+        }
+        val modifiedPreset = when (request.modifiedFilter) {
+            SearchModifiedFilter.LAST_24_HOURS -> "last_24_hours"
+            SearchModifiedFilter.LAST_7_DAYS -> "last_7_days"
+            SearchModifiedFilter.LAST_30_DAYS -> "last_30_days"
+            else -> null
+        }
+        val beforeMs = request.resolvedBeforeEpochMs()
+        val afterMs = request.resolvedAfterEpochMs()
         val queryJson = JSONObject()
             .put("q", request.query)
             .put("mode", mode)
@@ -402,6 +418,10 @@ class RealSearchEngine(
             .put("scope", scope)
             .put("path_prefix", folderPrefix ?: JSONObject.NULL)
             .put("category", category ?: JSONObject.NULL)
+            .put("kind", kind ?: JSONObject.NULL)
+            .put("modified_before_ms", beforeMs ?: JSONObject.NULL)
+            .put("modified_after_ms", afterMs ?: JSONObject.NULL)
+            .put("modified_preset", modifiedPreset ?: JSONObject.NULL)
             .put("include_hidden", request.includeHidden)
             .put("limit", LOCAL_SEARCH_LIMIT)
             .toString()

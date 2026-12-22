@@ -20,7 +20,9 @@ import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedFolder
 import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.PreloadState
+import com.example.data.contracts.SearchEntryFilter
 import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
@@ -80,12 +82,23 @@ data class BrowseUiState(
 data class SearchUiState(
     val open: Boolean = false,
     val query: String = "",
-    val mode: SearchMode = SearchMode.FUZZY,
+    val mode: SearchMode = SearchMode.REGEX,
     val caseSensitive: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
-    val category: MediaCategory? = null,
+    val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
+    val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
+    val modifiedDateEpochMs: Long? = null,
     val result: SearchResultState = SearchResultState(),
-)
+) {
+    val activeFilterCount: Int
+        get() {
+            var count = 0
+            if (scope != SearchScope.ALL) count++
+            if (entryFilter != SearchEntryFilter.ALL) count++
+            if (modifiedFilter != SearchModifiedFilter.ANY) count++
+            return count
+        }
+}
 
 data class GalleryUiState(
     val open: Boolean = false,
@@ -683,8 +696,33 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
-    fun toggleSearchCategory(cat: MediaCategory) {
-        _search.update { it.copy(category = if (it.category == cat) null else cat) }
+    fun setSearchEntryFilter(filter: SearchEntryFilter) {
+        _search.update { it.copy(entryFilter = filter) }
+        runSearch()
+    }
+
+    fun setSearchModifiedFilter(filter: SearchModifiedFilter, dateEpochMs: Long? = null) {
+        _search.update {
+            it.copy(
+                modifiedFilter = filter,
+                modifiedDateEpochMs = when (filter) {
+                    SearchModifiedFilter.BEFORE_DATE, SearchModifiedFilter.AFTER_DATE -> dateEpochMs
+                    else -> null
+                },
+            )
+        }
+        runSearch()
+    }
+
+    fun resetSearchFilters() {
+        _search.update {
+            it.copy(
+                scope = SearchScope.ALL,
+                entryFilter = SearchEntryFilter.ALL,
+                modifiedFilter = SearchModifiedFilter.ANY,
+                modifiedDateEpochMs = null,
+            )
+        }
         runSearch()
     }
 
@@ -701,7 +739,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 scope = s.scope,
                 nodeId = node?.id,
                 folderPrefix = _browse.value.currentPath,
-                category = s.category,
+                entryFilter = s.entryFilter,
+                modifiedFilter = s.modifiedFilter,
+                modifiedDateEpochMs = s.modifiedDateEpochMs,
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }

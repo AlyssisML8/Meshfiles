@@ -215,6 +215,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                     AppTab.BROWSE -> BrowseScreen(
                         node = activeNode,
                         state = browseState,
+                        shortcuts = shortcuts.filter { it.nodeId == activeNode?.id },
                         slotStates = slotStates,
                         preloadState = preloadState,
                         compactDensity = settings.compactDensity,
@@ -245,6 +246,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onCancelPreload = vm::cancelPreload,
                         onShareItem = { vm.shareItemExternally(context, it) },
                         onAddShortcut = vm::addShortcutForCurrentFolder,
+                        onRemoveShortcut = vm::removeShortcut,
                     )
                     AppTab.OFFLINE -> OfflineScreen(
                         cacheSummary = cacheSummary,
@@ -274,7 +276,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSelectMode = vm::setSearchMode,
                 onToggleCase = vm::toggleSearchCase,
                 onSelectScope = vm::setSearchScope,
-                onToggleCategory = vm::toggleSearchCategory,
+                onSelectEntryFilter = vm::setSearchEntryFilter,
+                onSelectModifiedFilter = vm::setSearchModifiedFilter,
+                onResetFilters = vm::resetSearchFilters,
                 onOpenResult = { item, allItems ->
                     vm.closeSearch()
                     if (item.isDirectory) {

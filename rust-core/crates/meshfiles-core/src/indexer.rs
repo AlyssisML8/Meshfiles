@@ -15,8 +15,8 @@ use tokio::sync::RwLock;
 
 use crate::error::{MeshError, Result};
 use crate::types::{
-    FileEntry, FileKind, HighlightSpan, MediaCategory, SearchHit, SearchMode, SearchQuery,
-    SearchResponse, SearchScope, SharedRoot,
+    FileEntry, FileKind, HighlightSpan, MediaCategory, ModifiedDatePreset, SearchHit, SearchMode,
+    SearchQuery, SearchResponse, SearchScope, SharedRoot,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -179,10 +179,48 @@ fn etag_of<'a>(items: impl Iterator<Item = (&'a FileEntry, u64)>) -> u64 {
     hash
 }
 
+/// Deduplicates overlapping shared roots by canonical path so a subfolder of an
+/// already-shared parent root is indexed and exposed once under the parent's
+/// canonical path, regardless of root ordering.
+pub(crate) fn deduplicate_roots(roots: &[SharedRoot]) -> Vec<SharedRoot> {
+    let canonical: Vec<Option<PathBuf>> = roots
+        .iter()
+        .map(|root| fs::canonicalize(&root.path).ok())
+        .collect();
+
+    let mut kept = Vec::with_capacity(roots.len());
+    let mut seen_canon: HashSet<PathBuf> = HashSet::new();
+
+    for (idx, root) in roots.iter().enumerate() {
+        let Some(canon) = &canonical[idx] else {
+            kept.push(root.clone());
+            continue;
+        };
+        let has_ancestor = canonical.iter().enumerate().any(|(other_idx, other)| {
+            if other_idx == idx {
+                return false;
+            }
+            let Some(other_canon) = other else {
+                return false;
+            };
+            canon != other_canon && canon.starts_with(other_canon)
+        });
+        if has_ancestor {
+            continue;
+        }
+        if !seen_canon.insert(canon.clone()) {
+            continue;
+        }
+        kept.push(root.clone());
+    }
+    kept
+}
+
 /// Read-optimized Everything-style in-memory index.
 /// Readers clone an `Arc<Index>` generation, so searches never block on refreshes.
 #[derive(Clone)]
 pub struct FileIndexer {
+    raw_roots: Arc<Vec<SharedRoot>>,
     roots: Arc<Vec<SharedRoot>>,
     snapshot_path: PathBuf,
     index: Arc<RwLock<Arc<Index>>>,
@@ -201,8 +239,10 @@ impl FileIndexer {
     /// Like [`Self::new`] but with an explicit entry cap (tests use a small cap).
     pub fn with_max_entries(roots: Vec<SharedRoot>, state_dir: impl AsRef<Path>, max_entries: usize) -> Self {
         let snapshot_path = state_dir.as_ref().join("index.snapshot.zst");
+        let deduped = deduplicate_roots(&roots);
         Self {
-            roots: Arc::new(roots),
+            raw_roots: Arc::new(roots),
+            roots: Arc::new(deduped),
             snapshot_path,
             index: Arc::new(RwLock::new(Arc::new(Index::new(Vec::new())))),
             version: Arc::new(AtomicU64::new(0)),
@@ -213,6 +253,10 @@ impl FileIndexer {
     }
 
     pub fn roots(&self) -> Vec<SharedRoot> {
+        (*self.raw_roots).clone()
+    }
+
+    pub(crate) fn canonical_roots(&self) -> Vec<SharedRoot> {
         (*self.roots).clone()
     }
 
@@ -313,7 +357,12 @@ impl FileIndexer {
         Ok(true)
     }
 
-    async fn install(&self, entries: Vec<FileEntry>, version: u64, truncated: bool) {
+    async fn install(&self, mut entries: Vec<FileEntry>, version: u64, truncated: bool) {
+        for entry in &mut entries {
+            if entry.kind == FileKind::File {
+                entry.category = MediaCategory::from_name_and_mime(&entry.name, &entry.mime_type);
+            }
+        }
         let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(entries)))
             .await
             .unwrap_or_else(|_| Arc::new(Index::new(Vec::new())));
@@ -476,10 +525,40 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
     };
     let needle_low = q.to_lowercase();
 
+    let preset_after_ms = query.modified_preset.map(|preset| {
+        let delta_ms = match preset {
+            ModifiedDatePreset::Last24Hours => 24 * 60 * 60 * 1000i64,
+            ModifiedDatePreset::Last7Days => 7 * 24 * 60 * 60 * 1000i64,
+            ModifiedDatePreset::Last30Days => 30 * 24 * 60 * 60 * 1000i64,
+        };
+        now_epoch_ms().saturating_sub(delta_ms)
+    });
+    let effective_after_ms = match (query.modified_after_ms, preset_after_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
     let passes = |i: usize| -> bool {
         let e = &entries[i];
         if !query.include_hidden && e.hidden {
             return false;
+        }
+        if let Some(kind) = query.kind {
+            if e.kind != kind {
+                return false;
+            }
+        }
+        if let Some(before) = query.modified_before_ms {
+            if e.modified_epoch_ms >= before {
+                return false;
+            }
+        }
+        if let Some(after) = effective_after_ms {
+            if e.modified_epoch_ms <= after {
+                return false;
+            }
         }
         if let Some(cat) = query.category {
             if e.kind == FileKind::Directory || e.category != cat {
@@ -604,18 +683,18 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
 }
 
 fn scan_roots(roots: &[SharedRoot], max_entries: usize) -> (Vec<FileEntry>, bool) {
+    let deduped = deduplicate_roots(roots);
     let mut results = Vec::new();
     let mut truncated = false;
-    'roots: for root in roots {
+    // Canonical directories already descended into across all shared roots.
+    let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    'roots: for root in &deduped {
         let Ok(root_canon) = fs::canonicalize(&root.path) else {
             continue;
         };
-        // Canonical directories already descended into under this root. A second
-        // path to the same directory (bind mount or directory hard link) would
-        // otherwise be indexed again under a different virtual path, and a
-        // cycle back to an ancestor would never terminate.
-        let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
-        visited_dirs.insert(root_canon.clone());
+        if !visited_dirs.insert(root_canon.clone()) {
+            continue;
+        }
         // Stack of (absolute directory, its path relative to the root, per component).
         let mut stack: Vec<(PathBuf, Vec<String>)> = vec![(root_canon.clone(), Vec::new())];
         while let Some((dir, rel_components)) = stack.pop() {
@@ -808,6 +887,10 @@ mod tests {
             scope: SearchScope::All,
             path_prefix: None,
             category: None,
+            kind: None,
+            modified_before_ms: None,
+            modified_after_ms: None,
+            modified_preset: None,
             include_hidden: false,
             limit: 100,
         };
@@ -865,6 +948,10 @@ mod tests {
                 scope: SearchScope::All,
                 path_prefix: None,
                 category: None,
+                kind: None,
+                modified_before_ms: None,
+                modified_after_ms: None,
+                modified_preset: None,
                 include_hidden: false,
                 limit: 100,
             };
@@ -888,6 +975,10 @@ mod tests {
             scope: SearchScope::All,
             path_prefix: None,
             category: None,
+            kind: None,
+            modified_before_ms: None,
+            modified_after_ms: None,
+            modified_preset: None,
             include_hidden: true,
             limit: 100,
         };
@@ -960,11 +1051,146 @@ mod tests {
             scope: SearchScope::All,
             path_prefix: None,
             category: None,
+            kind: None,
+            modified_before_ms: None,
+            modified_after_ms: None,
+            modified_preset: None,
             include_hidden: false,
             limit: 10,
         };
         let res = runtime.block_on(indexer.search(&query)).unwrap();
         assert!(res.truncated);
+    }
+
+    #[tokio::test]
+    async fn overlapping_shared_roots_deduplicate_and_produce_zero_duplicate_search_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let internal = dir.path().join("internal");
+        let dcim = internal.join("DCIM");
+        let camera = dcim.join("Camera");
+        let downloads = internal.join("Download");
+        let sd = dir.path().join("sd");
+        let similar_prefix = dir.path().join("internal_extra");
+        let state = dir.path().join("state");
+        fs::create_dir_all(&camera).unwrap();
+        fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&sd).unwrap();
+        fs::create_dir_all(&similar_prefix).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
+        fs::write(camera.join("holiday.jpg"), b"img").unwrap();
+        fs::write(downloads.join("invoice.pdf"), b"pdf").unwrap();
+        fs::write(sd.join("track.mp3"), b"mp3").unwrap();
+        fs::write(similar_prefix.join("extra.txt"), b"txt").unwrap();
+
+        let roots = vec![
+            SharedRoot { id: "dcim".into(), label: "DCIM".into(), path: dcim.to_string_lossy().to_string() },
+            SharedRoot { id: "downloads".into(), label: "Downloads".into(), path: downloads.to_string_lossy().to_string() },
+            SharedRoot { id: "internal".into(), label: "Internal Storage".into(), path: internal.to_string_lossy().to_string() },
+            SharedRoot { id: "internal_dup".into(), label: "Internal Dup".into(), path: internal.to_string_lossy().to_string() },
+            SharedRoot { id: "sd".into(), label: "SD Card".into(), path: sd.to_string_lossy().to_string() },
+            SharedRoot { id: "extra".into(), label: "Extra".into(), path: similar_prefix.to_string_lossy().to_string() },
+        ];
+
+        let indexer = FileIndexer::new(roots, &state);
+        let canonical_ids: Vec<String> = indexer.canonical_roots().into_iter().map(|r| r.id).collect();
+        assert_eq!(canonical_ids, vec!["internal", "sd", "extra"]);
+
+        let (root_list, _) = indexer.root_entries(false).await;
+        assert_eq!(
+            root_list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            vec!["extra", "internal", "sd"]
+        );
+
+        indexer.rebuild().await.unwrap();
+        let res = indexer
+            .search(&SearchQuery {
+                q: String::new(),
+                mode: SearchMode::Regex,
+                case_sensitive: false,
+                scope: SearchScope::All,
+                path_prefix: None,
+                category: None,
+                kind: None,
+                modified_before_ms: None,
+                modified_after_ms: None,
+                modified_preset: None,
+                include_hidden: false,
+                limit: 100,
+            })
+            .await
+            .unwrap();
+
+        let paths: Vec<&str> = res.hits.iter().map(|h| h.entry.path.as_str()).collect();
+        let unique: HashSet<&str> = paths.iter().copied().collect();
+        assert_eq!(paths.len(), unique.len(), "duplicate paths found: {paths:?}");
+        assert!(paths.contains(&"internal/DCIM/Camera/holiday.jpg"));
+        assert!(paths.contains(&"internal/Download/invoice.pdf"));
+        assert!(paths.contains(&"sd/track.mp3"));
+        assert!(paths.contains(&"extra/extra.txt"));
+        assert!(paths.iter().all(|p| !p.starts_with("dcim/") && !p.starts_with("downloads/") && !p.starts_with("internal_dup/")));
+    }
+
+    #[test]
+    fn search_filters_by_kind_and_modified_date() {
+        let now = now_epoch_ms();
+        let two_days_ago = now - 2 * 24 * 60 * 60 * 1000;
+        let ten_days_ago = now - 10 * 24 * 60 * 60 * 1000;
+        let one_hour_ago = now - 60 * 60 * 1000;
+
+        let mut zip_entry = entry("main/archive.zip", "archive.zip", FileKind::File, false, two_days_ago);
+        zip_entry.category = MediaCategory::Archives;
+        let mut apk_entry = entry("main/app.apk", "app.apk", FileKind::File, false, one_hour_ago);
+        apk_entry.category = MediaCategory::Apks;
+
+        let index = Index::new(vec![
+            entry("main/docs", "docs", FileKind::Directory, false, ten_days_ago),
+            entry("main/docs/old.txt", "old.txt", FileKind::File, false, ten_days_ago),
+            zip_entry,
+            apk_entry,
+        ]);
+
+        let base = SearchQuery {
+            q: String::new(),
+            mode: SearchMode::Regex,
+            case_sensitive: false,
+            scope: SearchScope::All,
+            path_prefix: None,
+            category: None,
+            kind: None,
+            modified_before_ms: None,
+            modified_after_ms: None,
+            modified_preset: None,
+            include_hidden: false,
+            limit: 100,
+        };
+
+        let mut folders_q = base.clone();
+        folders_q.kind = Some(FileKind::Directory);
+        let folders = search_index(&index, &folders_q).unwrap().2;
+        assert_eq!(folders.iter().map(|h| h.entry.path.as_str()).collect::<Vec<_>>(), vec!["main/docs"]);
+
+        let mut files_q = base.clone();
+        files_q.kind = Some(FileKind::File);
+        let files = search_index(&index, &files_q).unwrap().2;
+        assert_eq!(files.len(), 3);
+        assert!(files.iter().all(|h| h.entry.kind == FileKind::File));
+
+        let mut before_q = base.clone();
+        before_q.modified_before_ms = Some(two_days_ago);
+        let before_hits = search_index(&index, &before_q).unwrap().2;
+        assert_eq!(before_hits.len(), 2);
+        assert!(before_hits.iter().all(|h| h.entry.modified_epoch_ms < two_days_ago));
+
+        let mut after_q = base.clone();
+        after_q.modified_after_ms = Some(two_days_ago);
+        let after_hits = search_index(&index, &after_q).unwrap().2;
+        assert_eq!(after_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
+
+        let mut preset_q = base;
+        preset_q.modified_preset = Some(ModifiedDatePreset::Last24Hours);
+        let preset_hits = search_index(&index, &preset_q).unwrap().2;
+        assert_eq!(preset_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
     }
 
     #[test]
@@ -1074,7 +1300,7 @@ mod bench {
 
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, include_hidden: false, limit: 100 }
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, include_hidden: false, limit: 100 }
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse
