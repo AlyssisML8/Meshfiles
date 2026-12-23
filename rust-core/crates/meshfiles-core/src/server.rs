@@ -536,6 +536,29 @@ async fn search_handler(
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),
     };
+    if query.scope == SearchScope::Folder {
+        if let Some(prefix) = query.path_prefix.as_deref() {
+            if let Ok(clean) = sanitize_virtual_path(prefix) {
+                if clean == "root" || clean.starts_with("root/") {
+                    if let Some(su) = state.root_su.clone() {
+                        let roots = state.config.shared_roots.clone();
+                        let q_clone = query.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            let (_, abs_dir, vdir) =
+                                resolve_confined_path_with_su(&roots, &clean, true, Some(&su))?;
+                            su.search_dir(&abs_dir, &vdir, &q_clone)
+                        })
+                        .await;
+                        return match res {
+                            Ok(Ok(r)) => Json(r).into_response(),
+                            Ok(Err(e)) => map_mesh_err(e),
+                            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, "search_error", e.to_string()),
+                        };
+                    }
+                }
+            }
+        }
+    }
     match state.indexer.search(&query).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => map_mesh_err(e),

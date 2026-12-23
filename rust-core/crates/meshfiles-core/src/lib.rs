@@ -245,6 +245,20 @@ impl MeshFilesEngine {
         let query: crate::types::SearchQuery = serde_json::from_str(&query_json)
             .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
         let indexer = self.shared_indexer()?;
+        if query.scope == crate::types::SearchScope::Folder {
+            if let Some(prefix) = query.path_prefix.as_deref() {
+                let clean = sanitize_virtual_path(prefix)?;
+                if clean == "root" || clean.starts_with("root/") {
+                    if let Some(su) = self.current_root_su() {
+                        let roots = indexer.roots();
+                        let (_, abs_dir, vdir) = resolve_confined_path_with_su(&roots, &clean, true, Some(&su))?;
+                        let res = su.search_dir(&abs_dir, &vdir, &query)?;
+                        return serde_json::to_string(&res)
+                            .map_err(|e| EngineError::Failed { reason: e.to_string() });
+                    }
+                }
+            }
+        }
         let res = self.runtime.block_on(indexer.search(&query))?;
         serde_json::to_string(&res).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }

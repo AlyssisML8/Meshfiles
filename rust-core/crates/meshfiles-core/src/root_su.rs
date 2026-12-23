@@ -1,16 +1,21 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use regex::RegexBuilder;
 use sha2::{Digest, Sha256};
 
 use crate::error::{MeshError, Result};
-use crate::security::is_virtual_kernel_path;
-use crate::types::{FileEntry, FileKind, MediaCategory};
+use crate::indexer::search_entries;
+use crate::security::{is_virtual_kernel_path, load_virtual_mount_points};
+use crate::types::{FileEntry, FileKind, MediaCategory, SearchMode, SearchQuery, SearchResponse};
 
 const MAX_STAGE_BYTES: u64 = 256 * 1024 * 1024;
 const STAGE_CACHE_LIMIT_BYTES: u64 = 384 * 1024 * 1024;
@@ -143,6 +148,173 @@ impl RootSu {
         Ok(entries)
     }
 
+    /// Live folder search under `abs_dir` for `SearchScope::Folder` inside `root`.
+    /// Symlinks are never followed, virtual/duplicate mounts (incl. /proc/mounts) are pruned,
+    /// and depth + line counts are hard-capped so loops cannot happen.
+    pub fn search_dir(
+        &self,
+        abs_dir: &Path,
+        virtual_dir: &str,
+        query: &SearchQuery,
+    ) -> Result<SearchResponse> {
+        let started = Instant::now();
+        let q = query.q.trim().to_string();
+        if is_virtual_kernel_path(abs_dir) {
+            return Ok(SearchResponse {
+                query: q,
+                duration_ms: 0,
+                total_matches: 0,
+                index_version: 0,
+                truncated: false,
+                hits: Vec::new(),
+            });
+        }
+        let regex = if query.mode == SearchMode::Regex && !q.is_empty() {
+            Some(
+                RegexBuilder::new(&q)
+                    .case_insensitive(!query.case_sensitive)
+                    .build()
+                    .map_err(|e| MeshError::InvalidRegex(e.to_string()))?,
+            )
+        } else {
+            None
+        };
+        let fuzzy = if query.mode == SearchMode::Fuzzy && !q.is_empty() {
+            let cm = if query.case_sensitive { CaseMatching::Respect } else { CaseMatching::Ignore };
+            Some(Pattern::parse(&q, cm, Normalization::Smart))
+        } else {
+            None
+        };
+        let needle_low = q.to_lowercase();
+        let exts: Vec<String> = query
+            .extensions
+            .iter()
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(".{s}"))
+            .collect();
+
+        let mut prune_paths: Vec<PathBuf> = [
+            "/proc", "/sys", "/dev", "/acct", "/config", "/d",
+            "/mnt/runtime", "/mnt/user", "/mnt/pass_through",
+            "/mnt/androidwritable", "/mnt/installer", "/mnt/full",
+            "/storage/self",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        prune_paths.extend(load_virtual_mount_points());
+        let mut prune_expr = String::from("-name .thumbnails -o -name node_modules -o -name .git");
+        let mut seen_prune: HashSet<PathBuf> = HashSet::new();
+        for p in prune_paths {
+            if p != abs_dir && p.starts_with(abs_dir) && seen_prune.insert(p.clone()) {
+                prune_expr.push_str(" -o -path ");
+                prune_expr.push_str(&shell_quote(&p.to_string_lossy()));
+            }
+        }
+
+        let q_dir = shell_quote(&abs_dir.to_string_lossy());
+        let max_depth = if abs_dir == Path::new("/") { 4 } else { 8 };
+        let find_script = format!(
+            "if [ -d {q_dir} ]; then \
+               find {q_dir} -maxdepth 1 ! -path {q_dir} -print 2>/dev/null; \
+               find {q_dir} -mindepth 2 -maxdepth {max_depth} \\( {prune_expr} \\) -prune -o -print 2>/dev/null | head -n 50000; \
+               true; \
+             else false; fi"
+        );
+        let raw_paths = self.run_script(&find_script)?;
+        let truncated = raw_paths.len() >= 50_000;
+
+        let ancestor_hidden = virtual_dir.split('/').any(|s| s.starts_with('.'));
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut char_buf: Vec<char> = Vec::new();
+        let mut candidates: Vec<(String, String)> = Vec::new();
+
+        for full in raw_paths {
+            let full_trim = full.trim_end_matches(&['\r', '\n'][..]);
+            if full_trim.is_empty() || !seen.insert(full_trim.to_string()) {
+                continue;
+            }
+            let full_path = Path::new(full_trim);
+            let Ok(rel) = full_path.strip_prefix(abs_dir) else { continue };
+            let rel_str = rel.to_string_lossy();
+            if rel_str.is_empty() { continue; }
+            let hidden = ancestor_hidden || rel_str.split('/').any(|s| s.starts_with('.'));
+            if !query.include_hidden && hidden { continue; }
+
+            let name = full_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if name.is_empty() { continue; }
+            let name_low = name.to_lowercase();
+            if !exts.is_empty() && !exts.iter().any(|e| name_low.ends_with(e.as_str())) {
+                continue;
+            }
+            let name_matches = if q.is_empty() {
+                true
+            } else {
+                match query.mode {
+                    SearchMode::Literal => {
+                        if query.case_sensitive { name.contains(q.as_str()) } else { name_low.contains(&needle_low) }
+                    }
+                    SearchMode::Regex => regex.as_ref().expect("compiled").is_match(&name),
+                    SearchMode::Fuzzy => {
+                        let hay = Utf32Str::new(&name, &mut char_buf);
+                        fuzzy.as_ref().expect("built").score(hay, &mut matcher).is_some()
+                    }
+                }
+            };
+            if name_matches {
+                let vpath = if virtual_dir.is_empty() {
+                    rel_str.to_string()
+                } else {
+                    format!("{virtual_dir}/{rel_str}")
+                };
+                candidates.push((full_trim.to_string(), vpath));
+                if candidates.len() >= 1000 { break; }
+            }
+        }
+
+        let mut entries: Vec<FileEntry> = Vec::with_capacity(candidates.len());
+        let mut vmap: HashMap<String, String> = candidates.iter().cloned().collect();
+        for chunk in candidates.chunks(100) {
+            let mut cmd = String::from("for p in");
+            for (abs, _) in chunk {
+                cmd.push(' ');
+                cmd.push_str(&shell_quote(abs));
+            }
+            cmd.push_str(
+                "; do m=$(stat -c '%f|%s|%Y|%n' \"$p\" 2>/dev/null) || continue; \
+                 t='n'; if [ -L \"$p\" ]; then if [ -d \"$p\" ]; then t='ld'; elif [ -f \"$p\" ]; then t='lf'; else t='lo'; fi; fi; \
+                 printf '%s|%s\\n' \"$t\" \"$m\"; done; true",
+            );
+            if let Ok(lines) = self.run_script(&cmd) {
+                for line in lines {
+                    let Some(mut e) = parse_stat_line(&line, virtual_dir, ancestor_hidden) else { continue };
+                    let full_p = line.splitn(5, '|').nth(4).unwrap_or("");
+                    if let Some(vp) = vmap.remove(full_p) {
+                        e.path = vp;
+                        e.hidden = ancestor_hidden || e.path.split('/').any(|s| s.starts_with('.'));
+                    }
+                    if is_virtual_kernel_path(Path::new(full_p)) && e.kind == FileKind::File {
+                        e.size_bytes = 0;
+                    }
+                    entries.push(e);
+                }
+            }
+        }
+
+        let lower: Vec<String> = entries.iter().map(|e| e.name.to_lowercase()).collect();
+        let (res_q, total_matches, hits) = search_entries(&entries, &lower, None, query)?;
+        Ok(SearchResponse {
+            query: res_q,
+            duration_ms: started.elapsed().as_millis() as u64,
+            total_matches,
+            index_version: 0,
+            truncated,
+            hits,
+        })
+    }
+
     pub fn stat_entry(&self, abs_path: &Path, virtual_path: &str) -> Result<FileEntry> {
         let q = shell_quote(&abs_path.to_string_lossy());
         let follow = !is_virtual_kernel_path(abs_path);
@@ -245,7 +417,32 @@ impl RootSu {
 }
 
 fn spawn_su_session() -> Result<SuSession> {
+    // Enter PID 1's global mount namespace so /data/data shows all apps, not just our isolated view.
+    if let Ok(mut sess) = spawn_su_with_args(&["--mount-master"]) {
+        if verify_su_ready(&mut sess).is_ok() {
+            return Ok(sess);
+        }
+        let _ = sess.child.kill();
+        let _ = sess.child.wait();
+    }
+    let mut sess = spawn_su_with_args(&[])?;
+    let _ = sess
+        .stdin
+        .write_all(b"if nsenter -t 1 -m true 2>/dev/null; then exec nsenter -t 1 -m sh; fi\n");
+    let _ = sess.stdin.flush();
+    verify_su_ready(&mut sess)?;
+    Ok(sess)
+}
+
+fn verify_su_ready(sess: &mut SuSession) -> Result<()> {
+    let marker = "__MESH_SU_READY__";
+    let script = format!("printf '%s\\n' '{marker}'\n");
+    exec_on_session(sess, &script, marker, "__MESH_SU_ERR__").map(|_| ())
+}
+
+fn spawn_su_with_args(args: &[&str]) -> Result<SuSession> {
     let mut child = Command::new("su")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

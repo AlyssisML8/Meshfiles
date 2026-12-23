@@ -618,9 +618,16 @@ impl FileIndexer {
 }
 
 fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Vec<SearchHit>)> {
+    search_entries(&index.entries, &index.lower, Some(&index.child_counts), query)
+}
+
+pub(crate) fn search_entries(
+    entries: &[FileEntry],
+    lower: &[String],
+    child_counts: Option<&HashMap<String, (u64, u64)>>,
+    query: &SearchQuery,
+) -> Result<(String, usize, Vec<SearchHit>)> {
     let q = query.q.trim().to_string();
-    let entries = &index.entries;
-    let lower = &index.lower;
 
     // Pre-validate regex so errors return cleanly before any scanning.
     let regex = if query.mode == SearchMode::Regex && !q.is_empty() {
@@ -809,11 +816,11 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
             };
             let mut entry = entry.clone();
             if entry.kind == FileKind::Directory {
-                // Same map lookup `/list` uses, so search and browse report the same count.
-                let (visible, total) = index.child_counts(&entry.path);
-                entry.child_count = Some(if query.include_hidden { total } else { visible });
-                entry.visible_child_count = Some(visible);
-                entry.total_child_count = Some(total);
+                if let Some((visible, total)) = child_counts.and_then(|m| m.get(&entry.path).copied()) {
+                    entry.child_count = Some(if query.include_hidden { total } else { visible });
+                    entry.visible_child_count = Some(visible);
+                    entry.total_child_count = Some(total);
+                }
             }
             SearchHit { entry, score, highlight_spans }
         })
