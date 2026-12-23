@@ -88,12 +88,23 @@ async fn start_server_with_indexer(
         started_at: Instant::now(),
     };
     let app = build_router(state);
-    let (tx, rx) = oneshot::channel::<()>();
+    let (tx, mut rx) = oneshot::channel::<()>();
+    let periodic_indexer = indexer.clone();
 
     let task = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval.tick().await;
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                let _ = rx.await;
+                loop {
+                    tokio::select! {
+                        _ = &mut rx => break,
+                        _ = interval.tick() => {
+                            periodic_indexer.rebuild_in_background();
+                        }
+                    }
+                }
             })
             .await;
     });
@@ -244,12 +255,16 @@ impl MeshFilesEngine {
     ) -> Result<String, EngineError> {
         let indexer = self.shared_indexer()?;
         let roots = indexer.roots();
+        let canonical = indexer.canonical_roots();
         let clean = sanitize_virtual_path(&path)?;
-        let resp = if clean.is_empty() {
-            self.root_list_response(&indexer.canonical_roots(), include_hidden, with_child_counts)
-        } else {
-            self.dir_list_response(&roots, &clean, include_hidden, with_child_counts)?
-        };
+        let resp = self.runtime.block_on(list_live_directory(
+            &roots,
+            &canonical,
+            Some(&indexer),
+            &clean,
+            include_hidden,
+            with_child_counts,
+        ))?;
         serde_json::to_string(&resp).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
@@ -462,170 +477,7 @@ impl MeshFilesEngine {
                 return Some(counts);
             }
         }
-        let (_, fs_path, _) = resolve_confined_path(roots, virtual_path, true).ok()?;
-        let read_dir = std::fs::read_dir(fs_path).ok()?;
-        let (mut visible, mut total) = (0u64, 0u64);
-        for entry in read_dir.flatten() {
-            total += 1;
-            if !entry.file_name().to_string_lossy().starts_with('.') {
-                visible += 1;
-            }
-        }
-        Some((visible, total))
-    }
-
-    fn local_dir_sizes(&self, paths: &[String]) -> std::collections::HashMap<String, u64> {
-        if paths.is_empty() {
-            return std::collections::HashMap::new();
-        }
-        if let Ok(indexer) = self.shared_indexer() {
-            return self.runtime.block_on(indexer.dir_sizes_for(paths));
-        }
-        std::collections::HashMap::new()
-    }
-
-    fn root_list_response(
-        &self,
-        roots: &[SharedRoot],
-        include_hidden: bool,
-        with_child_counts: bool,
-    ) -> ListResponse {
-        let root_ids: Vec<String> = roots.iter().map(|r| r.id.clone()).collect();
-        let dir_sizes = self.local_dir_sizes(&root_ids);
-        let mut entries: Vec<FileEntry> = roots
-            .iter()
-            .map(|root| {
-                let modified_epoch_ms = std::fs::metadata(&root.path)
-                    .map(|m| modified_ms(&m))
-                    .unwrap_or(0);
-                let (child_count, visible_child_count, total_child_count) = if with_child_counts {
-                    match self.local_child_counts(roots, &root.id) {
-                        Some((visible, total)) => (
-                            Some(if include_hidden { total } else { visible }),
-                            Some(visible),
-                            Some(total),
-                        ),
-                        None => (None, None, None),
-                    }
-                } else {
-                    (None, None, None)
-                };
-                FileEntry {
-                    name: root.label.clone(),
-                    path: root.id.clone(),
-                    kind: FileKind::Directory,
-                    size_bytes: dir_sizes.get(&root.id).copied().unwrap_or(0),
-                    modified_epoch_ms,
-                    mime_type: "inode/directory".into(),
-                    category: MediaCategory::Other,
-                    hidden: false,
-                    child_count,
-                    visible_child_count,
-                    total_child_count,
-                }
-            })
-            .collect();
-        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        let etag = directory_etag(&entries);
-        ListResponse {
-            path: String::new(),
-            etag,
-            total_items: entries.len() as u64,
-            entries,
-        }
-    }
-
-    fn dir_list_response(
-        &self,
-        roots: &[SharedRoot],
-        clean: &str,
-        include_hidden: bool,
-        with_child_counts: bool,
-    ) -> Result<ListResponse, EngineError> {
-        let (_, fs_path, virtual_path) = resolve_confined_path(roots, clean, true)?;
-        if !fs_path.is_dir() {
-            return Err(EngineError::InvalidInput {
-                reason: format!("not a folder: {clean}"),
-            });
-        }
-        let ancestor_hidden = clean.split('/').any(|segment| segment.starts_with('.'));
-        let read_dir = std::fs::read_dir(&fs_path).map_err(MeshError::Io)?;
-        let mut entries: Vec<FileEntry> = Vec::new();
-        for child in read_dir.flatten() {
-            let name = child.file_name().to_string_lossy().to_string();
-            if !include_hidden && name.starts_with('.') {
-                continue;
-            }
-            let path = child.path();
-            // Followed metadata first (so a symlink to a folder lists as a
-            // folder); dangling symlinks fall back to their own metadata and
-            // list as empty files, like the old Kotlin NIO lister.
-            let Ok(meta) = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path))
-            else {
-                continue;
-            };
-            let is_dir = meta.is_dir();
-            let kind = if is_dir { FileKind::Directory } else { FileKind::File };
-            let mime = if is_dir {
-                "inode/directory".to_string()
-            } else {
-                mime_guess::from_path(&path).first_or_octet_stream().to_string()
-            };
-            let category = MediaCategory::from_name_and_mime(&name, &mime);
-            let child_virtual = format!("{virtual_path}/{name}");
-            let (child_count, visible_child_count, total_child_count) =
-                if is_dir && with_child_counts {
-                    match self.local_child_counts(roots, &child_virtual) {
-                        Some((visible, total)) => (
-                            Some(if include_hidden { total } else { visible }),
-                            Some(visible),
-                            Some(total),
-                        ),
-                        None => (None, None, None),
-                    }
-                } else {
-                    (None, None, None)
-                };
-            let hidden = name.starts_with('.') || ancestor_hidden;
-            entries.push(FileEntry {
-                name,
-                path: child_virtual,
-                kind,
-                size_bytes: if is_dir { 0 } else { meta.len() },
-                modified_epoch_ms: modified_ms(&meta),
-                mime_type: mime,
-                category,
-                hidden,
-                child_count,
-                visible_child_count,
-                total_child_count,
-            });
-        }
-        let dir_paths: Vec<String> = entries
-            .iter()
-            .filter(|e| e.kind == FileKind::Directory)
-            .map(|e| e.path.clone())
-            .collect();
-        let dir_sizes = self.local_dir_sizes(&dir_paths);
-        for entry in &mut entries {
-            if entry.kind == FileKind::Directory {
-                if let Some(&bytes) = dir_sizes.get(&entry.path) {
-                    entry.size_bytes = bytes;
-                }
-            }
-        }
-        entries.sort_by(|a, b| match (a.kind, b.kind) {
-            (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
-            (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        });
-        let etag = directory_etag(&entries);
-        Ok(ListResponse {
-            path: virtual_path,
-            etag,
-            total_items: entries.len() as u64,
-            entries,
-        })
+        live_child_counts_fs(roots, virtual_path)
     }
 
     /// Single-entry copy/move into a destination folder, mirroring the HTTP
@@ -694,6 +546,171 @@ impl MeshFilesEngine {
             }
         }
     }
+}
+
+fn live_child_counts_fs(roots: &[SharedRoot], virtual_path: &str) -> Option<(u64, u64)> {
+    let (_, fs_path, _) = resolve_confined_path(roots, virtual_path, true).ok()?;
+    let read_dir = std::fs::read_dir(fs_path).ok()?;
+    let (mut visible, mut total) = (0u64, 0u64);
+    for entry in read_dir.flatten() {
+        total += 1;
+        if !entry.file_name().to_string_lossy().starts_with('.') {
+            visible += 1;
+        }
+    }
+    Some((visible, total))
+}
+
+async fn resolve_child_counts(
+    roots: &[SharedRoot],
+    indexer: Option<&FileIndexer>,
+    virtual_path: &str,
+) -> Option<(u64, u64)> {
+    if let Some(idx) = indexer {
+        if let Some(counts) = idx.child_counts_for(virtual_path).await {
+            return Some(counts);
+        }
+    }
+    live_child_counts_fs(roots, virtual_path)
+}
+
+/// Live directory listing shared by local `list_local` and remote `GET /list` so newly added
+/// external files appear immediately on both local and remote browsing, while enriching folder
+/// sizes and child counts from `indexer` when available.
+pub(crate) async fn list_live_directory(
+    roots: &[SharedRoot],
+    canonical_roots: &[SharedRoot],
+    indexer: Option<&FileIndexer>,
+    clean_path: &str,
+    include_hidden: bool,
+    with_child_counts: bool,
+) -> Result<ListResponse, MeshError> {
+    if clean_path.is_empty() {
+        let root_ids: Vec<String> = canonical_roots.iter().map(|r| r.id.clone()).collect();
+        let dir_sizes = match indexer {
+            Some(idx) if !root_ids.is_empty() => idx.dir_sizes_for(&root_ids).await,
+            _ => std::collections::HashMap::new(),
+        };
+        let mut entries = Vec::with_capacity(canonical_roots.len());
+        for root in canonical_roots {
+            if !include_hidden && root.id.starts_with('.') {
+                continue;
+            }
+            let modified_epoch_ms = std::fs::metadata(&root.path)
+                .map(|m| modified_ms(&m))
+                .unwrap_or(0);
+            let (child_count, visible_child_count, total_child_count) = if with_child_counts {
+                match resolve_child_counts(roots, indexer, &root.id).await {
+                    Some((visible, total)) => (
+                        Some(if include_hidden { total } else { visible }),
+                        Some(visible),
+                        Some(total),
+                    ),
+                    None => (None, None, None),
+                }
+            } else {
+                (None, None, None)
+            };
+            entries.push(FileEntry {
+                name: root.label.clone(),
+                path: root.id.clone(),
+                kind: FileKind::Directory,
+                size_bytes: dir_sizes.get(&root.id).copied().unwrap_or(0),
+                modified_epoch_ms,
+                mime_type: "inode/directory".into(),
+                category: MediaCategory::Other,
+                hidden: false,
+                child_count,
+                visible_child_count,
+                total_child_count,
+            });
+        }
+        entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        let etag = directory_etag(&entries);
+        return Ok(ListResponse {
+            path: String::new(),
+            etag,
+            total_items: entries.len() as u64,
+            entries,
+        });
+    }
+
+    let (_, fs_path, virtual_path) = resolve_confined_path(roots, clean_path, true)?;
+    if !fs_path.is_dir() {
+        return Err(MeshError::InvalidPath(format!("not a folder: {clean_path}")));
+    }
+    let ancestor_hidden = clean_path.split('/').any(|segment| segment.starts_with('.'));
+    let read_dir = std::fs::read_dir(&fs_path)?;
+    let mut entries: Vec<FileEntry> = Vec::new();
+    let mut dir_paths: Vec<String> = Vec::new();
+    for child in read_dir.flatten() {
+        let name = child.file_name().to_string_lossy().to_string();
+        if !include_hidden && name.starts_with('.') {
+            continue;
+        }
+        let path = child.path();
+        let Ok(meta) = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path)) else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        let kind = if is_dir { FileKind::Directory } else { FileKind::File };
+        let mime = if is_dir {
+            "inode/directory".to_string()
+        } else {
+            mime_guess::from_path(&path).first_or_octet_stream().to_string()
+        };
+        let category = MediaCategory::from_name_and_mime(&name, &mime);
+        let child_virtual = format!("{virtual_path}/{name}");
+        if is_dir {
+            dir_paths.push(child_virtual.clone());
+        }
+        let hidden = name.starts_with('.') || ancestor_hidden;
+        entries.push(FileEntry {
+            name,
+            path: child_virtual,
+            kind,
+            size_bytes: if is_dir { 0 } else { meta.len() },
+            modified_epoch_ms: modified_ms(&meta),
+            mime_type: mime,
+            category,
+            hidden,
+            child_count: None,
+            visible_child_count: None,
+            total_child_count: None,
+        });
+    }
+
+    let dir_sizes = match indexer {
+        Some(idx) if !dir_paths.is_empty() => idx.dir_sizes_for(&dir_paths).await,
+        _ => std::collections::HashMap::new(),
+    };
+    for entry in &mut entries {
+        if entry.kind == FileKind::Directory {
+            if let Some(&bytes) = dir_sizes.get(&entry.path) {
+                entry.size_bytes = bytes;
+            }
+            if with_child_counts {
+                if let Some((visible, total)) = resolve_child_counts(roots, indexer, &entry.path).await {
+                    entry.child_count = Some(if include_hidden { total } else { visible });
+                    entry.visible_child_count = Some(visible);
+                    entry.total_child_count = Some(total);
+                }
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| match (a.kind, b.kind) {
+        (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+        (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    let etag = directory_etag(&entries);
+    Ok(ListResponse {
+        path: virtual_path,
+        etag,
+        total_items: entries.len() as u64,
+        entries,
+    })
 }
 
 fn modified_ms(meta: &std::fs::Metadata) -> i64 {

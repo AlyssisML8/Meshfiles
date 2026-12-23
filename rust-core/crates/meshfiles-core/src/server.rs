@@ -18,9 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::MeshError;
 use crate::indexer::FileIndexer;
+use crate::list_live_directory;
 use crate::security::{resolve_confined_path, sanitize_virtual_path, verify_token};
 use crate::types::{
-    FileEntry, FileKind, HealthResponse, ListResponse, MediaCategory, ModifiedDatePreset,
+    FileEntry, FileKind, HealthResponse, MediaCategory, ModifiedDatePreset,
     SearchMode, SearchQuery, SearchScope, ServerConfig,
 };
 
@@ -174,58 +175,47 @@ async fn list_handler(
         Err(e) => return map_mesh_err(e),
     };
 
-    if raw_path.is_empty() {
-        let (entries, etag) = state.indexer.root_entries(include_hidden).await;
-        if is_not_modified(q.etag.as_deref(), &headers, &etag) {
-            tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
-            return StatusCode::NOT_MODIFIED.into_response();
-        }
-        tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "updated", entry_count = entries.len(), path = %raw_path, "directory listing");
-        return (
-            [(header::ETAG, etag.clone())],
-            Json(ListResponse {
-                path: String::new(),
-                etag,
-                total_items: entries.len() as u64,
-                entries,
-            }),
-        )
-            .into_response();
-    }
-
-    let root_id = raw_path.split('/').next().unwrap_or(&raw_path);
-    if !state.config.shared_roots.iter().any(|root| root.id == root_id) {
+    if !raw_path.is_empty() {
+        let root_id = raw_path.split('/').next().unwrap_or(&raw_path);
+        if !state.config.shared_roots.iter().any(|root| root.id == root_id) {
             return api_err(StatusCode::NOT_FOUND, "not_found", "unknown shared root");
-    }
-    if !include_hidden && raw_path.split('/').any(|segment| segment.starts_with('.')) {
+        }
+        if !include_hidden && raw_path.split('/').any(|segment| segment.starts_with('.')) {
             return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found");
-    }
-    // Fast path: compare against the precomputed ETag so a 304 allocates nothing.
-    if let Some(current) = state.indexer.dir_etag(&raw_path, include_hidden).await {
-        if is_not_modified(q.etag.as_deref(), &headers, &current) {
-            tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
-            return (StatusCode::NOT_MODIFIED, [(header::ETAG, current)]).into_response();
         }
     }
-    let Some((entries, etag)) = state.indexer.list_directory(&raw_path, include_hidden).await else {
-            return api_err(StatusCode::NOT_FOUND, "not_found", "folder not found in current index");
-    };
-    if is_not_modified(q.etag.as_deref(), &headers, &etag) {
-        tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
-        return StatusCode::NOT_MODIFIED.into_response();
-    }
-    tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "updated", entry_count = entries.len(), path = %raw_path, "directory listing");
 
-    (
-        [(header::ETAG, etag.clone())],
-        Json(ListResponse {
-            path: raw_path,
-            etag,
-            total_items: entries.len() as u64,
-            entries,
-        }),
+    let canonical_roots = state.indexer.canonical_roots();
+    let resp = match list_live_directory(
+        &state.config.shared_roots,
+        &canonical_roots,
+        Some(&state.indexer),
+        &raw_path,
+        include_hidden,
+        true,
     )
-        .into_response()
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => return map_mesh_err(e),
+    };
+
+    if !raw_path.is_empty() {
+        if let Some((vis, tot)) = state.indexer.child_counts_for(&raw_path).await {
+            let expected = if include_hidden { tot } else { vis };
+            if expected != resp.entries.len() as u64 {
+                state.indexer.rebuild_in_background();
+            }
+        }
+    }
+
+    if is_not_modified(q.etag.as_deref(), &headers, &resp.etag) {
+        tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "not_modified", path = %raw_path, "directory listing");
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, resp.etag)]).into_response();
+    }
+    tracing::debug!(target: "meshfiles::browse", elapsed_ms = started.elapsed().as_millis(), outcome = "updated", entry_count = resp.entries.len(), path = %raw_path, "directory listing");
+
+    ([(header::ETAG, resp.etag.clone())], Json(resp)).into_response()
 }
 
 async fn stat_handler(

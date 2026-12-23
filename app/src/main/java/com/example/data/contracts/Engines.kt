@@ -37,6 +37,7 @@ interface StorageEngine {
 interface SearchEngine {
     suspend fun search(request: SearchRequest, activeNode: MeshNode?, activeFolder: String): SearchResultState
     suspend fun rebuildLocalIndex()
+    suspend fun triggerRemoteIndexRebuild(node: MeshNode) {}
 }
 
 interface MediaPrefetcher {

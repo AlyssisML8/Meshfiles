@@ -224,6 +224,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         compactDensity = settings.compactDensity,
                         onNavigateBack = vm::navigateUp,
                         onOpenSearchFolder = { vm.openSearch(SearchScope.FOLDER) },
+                        onRefreshFolder = vm::refreshCurrentFolder,
                         onOpenFolder = vm::openFolder,
                         onOpenMedia = { item ->
                             if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {

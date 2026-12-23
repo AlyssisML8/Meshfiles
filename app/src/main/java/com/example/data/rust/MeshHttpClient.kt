@@ -227,6 +227,17 @@ class MeshHttpClient {
         }
     }
 
+    fun rebuildIndex(node: MeshNode): Result<Unit> = runCatching {
+        val req = Request.Builder()
+            .url("${node.baseUrl}/index/rebuild")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post("".toRequestBody(null))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful && resp.code != 202) error("Index rebuild failed (${resp.code})")
+        }
+    }
+
     fun mkdir(node: MeshNode, path: String): Result<Unit> = runCatching {
         val encoded = URLEncoder.encode(path, "UTF-8")
         val req = Request.Builder()

@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
 import androidx.compose.runtime.Immutable
@@ -215,6 +216,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalPairingUi())
 
     private var searchJob: Job? = null
+    private var searchFollowUpJob: Job? = null
+    private var lastAutoRebuildMs: Long = 0L
     private val directoryCache = object : LinkedHashMap<String, List<FileItem>>(48, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<FileItem>>?): Boolean =
             size > 48
@@ -224,6 +227,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshLocalPairing()
         viewModelScope.launch {
+            val shouldStartServer = withContext(Dispatchers.IO) {
+                settings.value.serverEnabled && !container.rustLocalServer.isRunning()
+            }
+            if (shouldStartServer) {
+                container.serverController.start()
+            }
             container.searchEngine.rebuildLocalIndex()
             container.nodeDiscovery.refreshAll()
             loadDirectory("local", "")
@@ -257,26 +266,39 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun triggerThrottledLocalRebuild(minIntervalMs: Long = 3_000L): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastAutoRebuildMs < minIntervalMs) return false
+        lastAutoRebuildMs = now
+        container.searchEngine.rebuildLocalIndex()
+        return true
+    }
+
     fun onAppResumed() {
         val local = nodes.value.firstOrNull { it.isLocal } ?: return
         viewModelScope.launch {
-            val reindexed = withContext(Dispatchers.IO) {
+            val grantedReindex = withContext(Dispatchers.IO) {
                 container.rustLocalServer.reindexAfterStorageAccessGranted()
             }
-            if (!reindexed) {
-                return@launch
+            if (grantedReindex) {
+                lastAutoRebuildMs = SystemClock.elapsedRealtime()
+                container.nodeDiscovery.refreshAll()
+            } else {
+                triggerThrottledLocalRebuild(3_000L)
             }
-            folderCountJob?.cancel()
-            directoryRequestId++
-            synchronized(directoryCache) {
-                directoryCache.keys.removeAll { it.startsWith("${local.id}::") }
-            }
-            container.nodeDiscovery.refreshAll()
             val current = _browse.value
-            if (current.activeNodeId == local.id) {
-                loadDirectory(local.id, current.currentPath)
+            invalidateCacheFor(local.id)
+            if (current.activeNodeId != local.id) {
+                invalidateCacheFor(current.activeNodeId)
+                nodeById(current.activeNodeId)?.let { active ->
+                    container.searchEngine.triggerRemoteIndexRebuild(active)
+                }
             }
-            if (_search.value.open) runSearch()
+            loadDirectory(current.activeNodeId, current.currentPath)
+            if (_search.value.open) {
+                runSearch()
+                scheduleSearchFollowUpRefresh()
+            }
         }
     }
 
@@ -311,9 +333,25 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { loadDirectory(b.activeNodeId, b.currentPath) }
     }
 
+    fun refreshCurrentFolder() {
+        val b = _browse.value
+        val node = nodeById(b.activeNodeId) ?: return
+        viewModelScope.launch {
+            invalidateCacheFor(node.id)
+            if (node.isLocal) {
+                lastAutoRebuildMs = SystemClock.elapsedRealtime()
+                container.searchEngine.rebuildLocalIndex()
+            } else {
+                container.searchEngine.triggerRemoteIndexRebuild(node)
+            }
+            loadDirectory(b.activeNodeId, b.currentPath, forceRefresh = true)
+            if (_search.value.open) runSearch()
+        }
+    }
+
     private var folderCountJob: Job? = null
 
-    private suspend fun loadDirectory(nodeId: String, path: String) {
+    private suspend fun loadDirectory(nodeId: String, path: String, forceRefresh: Boolean = false) {
         folderCountJob?.cancel()
         val node = nodeById(nodeId) ?: return
         val clean = path.trim('/')
@@ -328,7 +366,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 currentPath = clean,
                 entries = cached?.let { list -> applySort(list, it.sortField, it.sortAscending) } ?: it.entries,
                 isLoading = cached == null,
-                isRefreshing = cached != null && !node.isLocal && !node.id.startsWith("demo_"),
+                isRefreshing = forceRefresh || (cached != null && !node.isLocal && !node.id.startsWith("demo_")),
                 error = null,
             )
         }
@@ -699,10 +737,32 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun openSearch(defaultScope: SearchScope) {
         _search.value = SearchUiState(open = true, scope = defaultScope)
         runSearch()
+        viewModelScope.launch {
+            triggerThrottledLocalRebuild(2_000L)
+            val peersToRefresh = when (defaultScope) {
+                SearchScope.ALL -> nodes.value.filter { !it.isLocal && it.isOnline && !it.id.startsWith("demo_") }
+                SearchScope.DEVICE, SearchScope.FOLDER -> listOfNotNull(
+                    activeNode()?.takeIf { !it.isLocal && it.isOnline && !it.id.startsWith("demo_") },
+                )
+            }
+            peersToRefresh.forEach { container.searchEngine.triggerRemoteIndexRebuild(it) }
+            scheduleSearchFollowUpRefresh()
+        }
+    }
+
+    private fun scheduleSearchFollowUpRefresh() {
+        searchFollowUpJob?.cancel()
+        searchFollowUpJob = viewModelScope.launch {
+            delay(850)
+            if (_search.value.open && !_search.value.isSelecting) {
+                runSearch()
+            }
+        }
     }
 
     fun closeSearch() {
         searchJob?.cancel()
+        searchFollowUpJob?.cancel()
         _search.update { it.copy(open = false) }
     }
 

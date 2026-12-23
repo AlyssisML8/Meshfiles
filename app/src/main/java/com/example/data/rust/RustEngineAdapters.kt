@@ -362,6 +362,13 @@ class RealSearchEngine(
         Unit
     }
 
+    override suspend fun triggerRemoteIndexRebuild(node: MeshNode) = withContext(Dispatchers.IO) {
+        if (!node.isLocal && node.isOnline && !node.id.startsWith("demo_")) {
+            httpClient.rebuildIndex(node)
+        }
+        Unit
+    }
+
     /**
      * Local search on the Rust standalone index (works with the HTTP server
      * stopped). Any native/Rust failure is returned as the error string so the
