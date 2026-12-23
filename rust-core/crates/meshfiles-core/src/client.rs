@@ -100,7 +100,9 @@ impl MeshHttpClient {
             (Some(FileKind::File), None) => "files",
             (_, Some(crate::types::MediaCategory::Images)) => "images",
             (_, Some(crate::types::MediaCategory::Videos)) => "videos",
+            (_, Some(crate::types::MediaCategory::Audio)) => "audio",
             (_, Some(crate::types::MediaCategory::Docs)) => "docs",
+            (_, Some(crate::types::MediaCategory::Code)) => "code",
             (_, Some(crate::types::MediaCategory::Archives)) => "archives",
             (_, Some(crate::types::MediaCategory::Apks)) => "apks",
             (_, Some(crate::types::MediaCategory::Other)) => "other",
@@ -114,6 +116,7 @@ impl MeshHttpClient {
         };
         let before_str = query.modified_before_ms.map(|v| v.to_string()).unwrap_or_default();
         let after_str = query.modified_after_ms.map(|v| v.to_string()).unwrap_or_default();
+        let ext_str = query.extensions.join(",");
         let url = format!("{}/search", base_url.trim_end_matches('/'));
         let mut params = vec![
             ("q", query.q.as_str()),
@@ -124,15 +127,10 @@ impl MeshHttpClient {
             ("type", type_param),
             ("hidden", if query.include_hidden { "true" } else { "false" }),
         ];
-        if !modified_param.is_empty() {
-            params.push(("modified", modified_param));
-        }
-        if !before_str.is_empty() {
-            params.push(("before", before_str.as_str()));
-        }
-        if !after_str.is_empty() {
-            params.push(("after", after_str.as_str()));
-        }
+        if !modified_param.is_empty() { params.push(("modified", modified_param)); }
+        if !before_str.is_empty() { params.push(("before", before_str.as_str())); }
+        if !after_str.is_empty() { params.push(("after", after_str.as_str())); }
+        if !ext_str.is_empty() { params.push(("ext", ext_str.as_str())); }
         let resp = self
             .http
             .get(url)

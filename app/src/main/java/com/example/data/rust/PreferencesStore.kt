@@ -54,6 +54,8 @@ class PreferencesStore(private val context: Context) {
                 useMockDemo = o.optBoolean("useMockDemo", false),
                 magicDnsHost = (MagicDnsName.parseUserInput(o.optString("magicDnsHost", "")) as? MagicDnsName.UserHost.Valid)
                     ?.host.orEmpty(),
+                rootBrowsingEnabled = o.optBoolean("rootBrowsingEnabled", false),
+                keepCpuAwake = o.optBoolean("keepCpuAwake", false),
             )
         }.getOrElse { freshSettings(generateToken()) }
     }
@@ -80,6 +82,8 @@ class PreferencesStore(private val context: Context) {
             put("dynamicColor", s.dynamicColor)
             put("useMockDemo", s.useMockDemo)
             put("magicDnsHost", s.magicDnsHost)
+            put("rootBrowsingEnabled", s.rootBrowsingEnabled)
+            put("keepCpuAwake", s.keepCpuAwake)
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

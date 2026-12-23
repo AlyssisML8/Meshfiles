@@ -4,10 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,15 +23,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -42,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -61,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -88,7 +93,7 @@ import java.util.TimeZone
 
 private enum class SearchPickerAction { COPY, MOVE }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     state: SearchUiState,
@@ -101,6 +106,7 @@ fun SearchScreen(
     onSelectScope: (SearchScope) -> Unit,
     onSelectEntryFilter: (SearchEntryFilter) -> Unit,
     onSelectModifiedFilter: (SearchModifiedFilter, Long?) -> Unit,
+    onExtensionFilterChange: (String) -> Unit,
     onResetFilters: () -> Unit,
     onToggleSelect: (FileItem) -> Unit,
     onToggleSelectAll: () -> Unit,
@@ -333,6 +339,7 @@ fun SearchScreen(
                 state.entryFilter,
                 state.modifiedFilter,
                 state.modifiedDateEpochMs,
+                state.extensionFilter,
             ) { LazyListState() }
 
             LazyColumn(
@@ -379,17 +386,15 @@ fun SearchScreen(
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(26.dp),
                                     )
-                                } else {
+                                } else if (item.isDirectory) {
                                     Icon(
-                                        imageVector = categoryIcon(item),
+                                        imageVector = Icons.Rounded.Folder,
                                         contentDescription = null,
-                                        tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(26.dp),
                                     )
-                                    if (item.category == MediaCategory.Videos && !item.isDirectory) {
-                                        VideoPlayBadge()
-                                    }
+                                } else {
+                                    FileTypeBadge(item = item, compact = true, modifier = Modifier.size(36.dp))
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -483,72 +488,161 @@ fun SearchScreen(
                 }
 
                 FilterSection(title = "Scope") {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SearchScope.entries.forEach { scope ->
-                            FilterChip(
+                    val scopes = SearchScope.entries
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        scopes.forEachIndexed { idx, scope ->
+                            SegmentedButton(
                                 selected = state.scope == scope,
                                 onClick = { onSelectScope(scope) },
-                                label = { Text(scope.label) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = scopes.size),
+                                icon = {},
+                                label = { Text(scope.label, maxLines = 1) },
                                 modifier = Modifier.testTag("search_scope_${scope.name.lowercase()}"),
                             )
                         }
                     }
                 }
 
-                FilterSection(title = "Entry type") {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        SearchEntryFilter.entries.forEach { entryFilter ->
-                            FilterChip(
-                                selected = state.entryFilter == entryFilter,
-                                onClick = { onSelectEntryFilter(entryFilter) },
-                                label = { Text(entryFilter.label) },
-                                modifier = Modifier.testTag("search_entry_${entryFilter.name.lowercase()}"),
+                FilterSection(title = "Entry kind & filetype") {
+                    val kindItems = listOf(
+                        SearchEntryFilter.ALL to "All",
+                        SearchEntryFilter.FOLDERS to "Folders",
+                        SearchEntryFilter.FILES to "Files",
+                    )
+                    val isFolderOnly = state.entryFilter == SearchEntryFilter.FOLDERS
+                    val selectedKindIdx = when (state.entryFilter) {
+                        SearchEntryFilter.ALL -> 0
+                        SearchEntryFilter.FOLDERS -> 1
+                        else -> 2
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        kindItems.forEachIndexed { idx, (targetFilter, label) ->
+                            SegmentedButton(
+                                selected = selectedKindIdx == idx,
+                                onClick = { onSelectEntryFilter(targetFilter) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = kindItems.size),
+                                icon = {},
+                                label = { Text(label, maxLines = 1) },
+                                modifier = Modifier.testTag("search_entry_${targetFilter.name.lowercase()}"),
                             )
+                        }
+                    }
+
+                    if (!isFolderOnly) {
+                        val categories = listOf(
+                            SearchEntryFilter.FILES to "Any file category",
+                            SearchEntryFilter.IMAGES to "Images",
+                            SearchEntryFilter.VIDEOS to "Videos",
+                            SearchEntryFilter.AUDIO to "Audio",
+                            SearchEntryFilter.DOCS to "Documents",
+                            SearchEntryFilter.CODE to "Code & config",
+                            SearchEntryFilter.ARCHIVES to "Archives",
+                            SearchEntryFilter.APKS to "APKs",
+                        )
+                        val activeCatLabel = categories.firstOrNull { it.first == state.entryFilter }?.second
+                            ?: "Any file category"
+                        var catMenuOpen by remember { mutableStateOf(false) }
+                        FilterDropdownField(
+                            label = "Category",
+                            valueText = activeCatLabel,
+                            expanded = catMenuOpen,
+                            onExpandedChange = { catMenuOpen = it },
+                            testTag = "search_category_dropdown",
+                        ) {
+                            categories.forEach { (filter, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        catMenuOpen = false
+                                        onSelectEntryFilter(
+                                            if (filter == SearchEntryFilter.FILES && state.entryFilter == SearchEntryFilter.ALL) SearchEntryFilter.ALL else filter,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        var extMenuOpen by remember { mutableStateOf(false) }
+                        val quickExtensions = remember(state.entryFilter) {
+                            when (state.entryFilter) {
+                                SearchEntryFilter.IMAGES -> listOf("jpg", "png", "webp", "heic", "svg")
+                                SearchEntryFilter.VIDEOS -> listOf("mp4", "mkv", "mov", "webm")
+                                SearchEntryFilter.AUDIO -> listOf("mp3", "flac", "m4a", "ogg", "opus", "wav")
+                                SearchEntryFilter.DOCS -> listOf("pdf", "md", "txt", "docx", "xlsx", "csv")
+                                SearchEntryFilter.CODE -> listOf("rs", "kt", "py", "ts", "js", "json", "yaml", "sh")
+                                SearchEntryFilter.ARCHIVES -> listOf("zip", "7z", "tar", "gz", "rar")
+                                SearchEntryFilter.APKS -> listOf("apk", "xapk", "aab")
+                                else -> listOf("mp3", "mp4", "jpg", "png", "pdf", "md", "rs", "kt", "py", "json", "zip", "apk")
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = state.extensionFilter,
+                                onValueChange = onExtensionFilterChange,
+                                label = { Text("Filetype / extension") },
+                                placeholder = { Text("mp3, pdf, rs...") },
+                                prefix = { Text(".") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (state.extensionFilter.isNotEmpty()) {
+                                            IconButton(onClick = { onExtensionFilterChange("") }) {
+                                                Icon(Icons.Rounded.Close, contentDescription = "Clear extension")
+                                            }
+                                        }
+                                        IconButton(onClick = { extMenuOpen = true }) {
+                                            Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Pick filetype")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("search_extension_input"),
+                            )
+                            DropdownMenu(expanded = extMenuOpen, onDismissRequest = { extMenuOpen = false }) {
+                                quickExtensions.forEach { ext ->
+                                    DropdownMenuItem(
+                                        text = { Text(".$ext") },
+                                        onClick = {
+                                            extMenuOpen = false
+                                            onExtensionFilterChange(ext)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 FilterSection(title = "Modified date") {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    var modMenuOpen by remember { mutableStateOf(false) }
+                    val currentModLabel = if (
+                        (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE ||
+                            state.modifiedFilter == SearchModifiedFilter.AFTER_DATE) &&
+                        state.modifiedDateEpochMs != null
+                    ) {
+                        val op = if (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE) "Before" else "After"
+                        "$op ${formatPickerUtcDate(state.modifiedDateEpochMs)}"
+                    } else {
+                        state.modifiedFilter.label
+                    }
+                    FilterDropdownField(
+                        label = "Time range",
+                        valueText = currentModLabel,
+                        expanded = modMenuOpen,
+                        onExpandedChange = { modMenuOpen = it },
+                        testTag = "search_modified_dropdown",
                     ) {
                         SearchModifiedFilter.entries.forEach { modFilter ->
                             val isDateChoice = modFilter == SearchModifiedFilter.BEFORE_DATE ||
                                 modFilter == SearchModifiedFilter.AFTER_DATE
-                            val selected = state.modifiedFilter == modFilter
-                            val dateLabel = if (selected && isDateChoice && state.modifiedDateEpochMs != null) {
-                                val op = if (modFilter == SearchModifiedFilter.BEFORE_DATE) "<" else ">"
-                                "$op ${formatPickerUtcDate(state.modifiedDateEpochMs)}"
-                            } else {
-                                modFilter.label
-                            }
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    if (isDateChoice) {
-                                        pendingDateFilter = modFilter
-                                    } else {
-                                        onSelectModifiedFilter(modFilter, null)
-                                    }
-                                },
+                            DropdownMenuItem(
+                                text = { Text(modFilter.label) },
                                 leadingIcon = if (isDateChoice) {
-                                    {
-                                        Icon(
-                                            Icons.Rounded.CalendarMonth,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
+                                    { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) }
                                 } else null,
-                                label = { Text(dateLabel) },
-                                modifier = Modifier.testTag("search_modified_${modFilter.name.lowercase()}"),
+                                onClick = {
+                                    modMenuOpen = false
+                                    if (isDateChoice) pendingDateFilter = modFilter else onSelectModifiedFilter(modFilter, null)
+                                },
                             )
                         }
                     }
@@ -636,6 +730,43 @@ fun SearchScreen(
     }
 
     infoTarget?.let { FileInfoDialog(it, onDismiss = { infoTarget = null }) }
+}
+
+@Composable
+private fun FilterDropdownField(
+    label: String,
+    valueText: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    testTag: String,
+    menuContent: @Composable () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onExpandedChange(true) }
+                .testTag(testTag),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(valueText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                }
+                Icon(Icons.Rounded.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpandedChange(false) }) {
+            menuContent()
+        }
+    }
 }
 
 @Composable

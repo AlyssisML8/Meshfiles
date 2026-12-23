@@ -19,7 +19,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::MeshError;
 use crate::indexer::FileIndexer;
 use crate::list_live_directory;
-use crate::security::{resolve_confined_path, sanitize_virtual_path, verify_token};
+use crate::root_su::RootSu;
+use crate::security::{
+    is_protected_os_root_path, is_virtual_kernel_path, resolve_confined_path,
+    resolve_confined_path_with_su, sanitize_virtual_path, verify_token,
+};
 use crate::types::{
     FileEntry, FileKind, HealthResponse, MediaCategory, ModifiedDatePreset,
     SearchMode, SearchQuery, SearchScope, ServerConfig,
@@ -29,6 +33,7 @@ use crate::types::{
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub indexer: FileIndexer,
+    pub root_su: Option<Arc<RootSu>>,
     pub started_at: Instant,
 }
 
@@ -60,6 +65,7 @@ struct SearchParams {
     after: Option<i64>,
     #[serde(alias = "modified_preset")]
     modified: Option<String>,
+    ext: Option<String>,
     hidden: Option<bool>,
     limit: Option<usize>,
 }
@@ -143,7 +149,9 @@ async fn health_handler(State(state): State<AppState>, headers: HeaderMap) -> Re
     let (used, total) = state
         .config
         .shared_roots
-        .first()
+        .iter()
+        .find(|r| r.id != "root" && r.path != "/")
+        .or_else(|| state.config.shared_roots.first())
         .map(|r| disk_usage(Path::new(&r.path)))
         .unwrap_or((0, 0));
     Json(HealthResponse {
@@ -190,6 +198,7 @@ async fn list_handler(
         &state.config.shared_roots,
         &canonical_roots,
         Some(&state.indexer),
+        state.root_su.as_deref(),
         &raw_path,
         include_hidden,
         true,
@@ -227,19 +236,25 @@ async fn stat_handler(
         return resp;
     }
     let (_, fs_path, virtual_path) =
-        match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+        match resolve_confined_path_with_su(&state.config.shared_roots, &q.path, true, state.root_su.as_deref()) {
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
         };
-    let Ok(meta) = fs::symlink_metadata(&fs_path) else {
-        return api_err(StatusCode::NOT_FOUND, "not_found", "entry not found");
-    };
-    let name = fs_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| virtual_path.clone());
-    let hidden = name.starts_with('.');
-    Json(build_entry(&fs_path, &meta, name, virtual_path, hidden)).into_response()
+    if let Ok(meta) = fs::symlink_metadata(&fs_path) {
+        let name = fs_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| virtual_path.clone());
+        let hidden = name.starts_with('.');
+        return Json(build_entry(&fs_path, &meta, name, virtual_path, hidden)).into_response();
+    }
+    if let Some(su) = &state.root_su {
+        return match su.stat_entry(&fs_path, &virtual_path) {
+            Ok(entry) => Json(entry).into_response(),
+            Err(e) => map_mesh_err(e),
+        };
+    }
+    api_err(StatusCode::NOT_FOUND, "not_found", "entry not found")
 }
 
 async fn file_handler(
@@ -250,19 +265,46 @@ async fn file_handler(
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
-    let (_, fs_path, _) = match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
-        Ok(v) => v,
-        Err(e) => return map_mesh_err(e),
+    let (_, resolved_path, _) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &q.path, true, state.root_su.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    if is_virtual_kernel_path(&resolved_path) {
+        return api_err(StatusCode::BAD_REQUEST, "virtual_file", "virtual kernel files cannot be streamed");
+    }
+    let fs_path = match fs::metadata(&resolved_path) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return api_err(StatusCode::BAD_REQUEST, "not_file", "path is not a file");
+            }
+            if tokio::fs::File::open(&resolved_path).await.is_ok() {
+                resolved_path.clone()
+            } else if let Some(su) = &state.root_su {
+                match su.stage_regular_file(&resolved_path) {
+                    Ok(p) => p,
+                    Err(e) => return map_mesh_err(e),
+                }
+            } else {
+                return api_err(StatusCode::FORBIDDEN, "permission_denied", "cannot open file");
+            }
+        }
+        Err(_) => {
+            if let Some(su) = &state.root_su {
+                match su.stage_regular_file(&resolved_path) {
+                    Ok(p) => p,
+                    Err(e) => return map_mesh_err(e),
+                }
+            } else {
+                return api_err(StatusCode::NOT_FOUND, "not_found", "file not found");
+            }
+        }
     };
     let Ok(meta) = fs::metadata(&fs_path) else {
         return api_err(StatusCode::NOT_FOUND, "not_found", "file not found");
     };
-    if !meta.is_file() {
-        return api_err(StatusCode::BAD_REQUEST, "not_file", "path is not a file");
-    }
-
     let total_len = meta.len();
-    let mime = mime_guess::from_path(&fs_path)
+    let mime = mime_guess::from_path(&resolved_path)
         .first_or_octet_stream()
         .to_string();
     let content_type = HeaderValue::from_str(&mime)
@@ -322,11 +364,24 @@ async fn thumb_handler(
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
-    let (_, fs_path, _) =
-        match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
+    let (_, resolved_path, _) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &q.path, true, state.root_su.as_deref()) {
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
         };
+    if is_virtual_kernel_path(&resolved_path) {
+        return api_err(StatusCode::BAD_REQUEST, "virtual_file", "virtual kernel files have no thumbnail");
+    }
+    let fs_path = if fs::File::open(&resolved_path).is_ok() {
+        resolved_path
+    } else if let Some(su) = &state.root_su {
+        match su.stage_regular_file(&resolved_path) {
+            Ok(p) => p,
+            Err(e) => return map_mesh_err(e),
+        }
+    } else {
+        resolved_path
+    };
     let Ok(meta) = fs::metadata(&fs_path) else {
         return api_err(StatusCode::NOT_FOUND, "not_found", "file not found");
     };
@@ -432,7 +487,9 @@ async fn search_handler(
         Some("files") | Some("file") => (Some(FileKind::File), None),
         Some("images") => (None, Some(MediaCategory::Images)),
         Some("videos") => (None, Some(MediaCategory::Videos)),
+        Some("audio") => (None, Some(MediaCategory::Audio)),
         Some("docs") => (None, Some(MediaCategory::Docs)),
+        Some("code") => (None, Some(MediaCategory::Code)),
         Some("archives") => (None, Some(MediaCategory::Archives)),
         Some("apks") => (None, Some(MediaCategory::Apks)),
         Some("other") => (None, Some(MediaCategory::Other)),
@@ -457,6 +514,13 @@ async fn search_handler(
         }
         _ => None,
     };
+    let extensions = p
+        .ext
+        .unwrap_or_default()
+        .split([',', ' '])
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
     let query = SearchQuery {
         q: p.q.unwrap_or_default(),
         mode,
@@ -468,6 +532,7 @@ async fn search_handler(
         modified_before_ms: p.before,
         modified_after_ms: p.after,
         modified_preset,
+        extensions,
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),
     };
@@ -499,12 +564,22 @@ async fn mkdir_handler(
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
-    let (_, fs_path, _) = match resolve_confined_path(&state.config.shared_roots, &q.path, false) {
-        Ok(v) => v,
-        Err(e) => return map_mesh_err(e),
-    };
+    let (_, fs_path, virtual_path) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &q.path, false, state.root_su.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    if is_virtual_kernel_path(&fs_path) || is_protected_os_root_path(&virtual_path) {
+        return api_err(StatusCode::FORBIDDEN, "protected", "protected system directory cannot be modified");
+    }
     if let Err(e) = fs::create_dir_all(&fs_path) {
-        return map_mesh_err(MeshError::Io(e));
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            if let Some(su) = &state.root_su {
+                if let Err(se) = su.create_dir(&fs_path) { return map_mesh_err(se); }
+            } else { return map_mesh_err(MeshError::Io(e)); }
+        } else {
+            return map_mesh_err(MeshError::Io(e));
+        }
     }
     state.indexer.rebuild_in_background();
     StatusCode::CREATED.into_response()
@@ -518,19 +593,30 @@ async fn rename_handler(
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
-    let (_, from_path, from_virtual) = match resolve_confined_path(&state.config.shared_roots, &body.from, true) {
-        Ok(v) => v,
-        Err(e) => return map_mesh_err(e),
-    };
-    let (_, to_path, to_virtual) = match resolve_confined_path(&state.config.shared_roots, &body.to, false) {
-        Ok(v) => v,
-        Err(e) => return map_mesh_err(e),
-    };
+    let (_, from_path, from_virtual) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &body.from, true, state.root_su.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
+    let (_, to_path, to_virtual) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &body.to, false, state.root_su.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
     if let Some(resp) = reject_root_mutation(&from_virtual).or_else(|| reject_root_mutation(&to_virtual)) {
         return resp;
     }
-    if let Err(e) = fs::rename(from_path, to_path) {
-        return map_mesh_err(MeshError::Io(e));
+    if is_virtual_kernel_path(&from_path) || is_virtual_kernel_path(&to_path) {
+        return api_err(StatusCode::FORBIDDEN, "protected", "virtual kernel paths cannot be modified");
+    }
+    if let Err(e) = fs::rename(&from_path, &to_path) {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            if let Some(su) = &state.root_su {
+                if let Err(se) = su.rename(&from_path, &to_path) { return map_mesh_err(se); }
+            } else { return map_mesh_err(MeshError::Io(e)); }
+        } else {
+            return map_mesh_err(MeshError::Io(e));
+        }
     }
     state.indexer.move_prefix(&from_virtual, &to_virtual).await;
     state.indexer.rebuild_in_background();
@@ -558,35 +644,50 @@ async fn transfer_handler(state: AppState, headers: HeaderMap, body: RenameBody,
         return resp;
     }
     let (_, source, source_virtual) =
-        match resolve_confined_path(&state.config.shared_roots, &body.from, true) {
+        match resolve_confined_path_with_su(&state.config.shared_roots, &body.from, true, state.root_su.as_deref()) {
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
         };
     let (_, destination, dest_virtual) =
-        match resolve_confined_path(&state.config.shared_roots, &body.to, true) {
+        match resolve_confined_path_with_su(&state.config.shared_roots, &body.to, true, state.root_su.as_deref()) {
             Ok(v) => v,
             Err(e) => return map_mesh_err(e),
         };
-    if let Some(resp) = reject_root_mutation(&source_virtual) {
-        return resp;
+    if move_entry {
+        if let Some(resp) = reject_root_mutation(&source_virtual) { return resp; }
+    } else if crate::server::is_root_virtual_path(&source_virtual) {
+        return api_err(StatusCode::BAD_REQUEST, "root_immutable", "a shared root itself cannot be copied");
     }
-    if !destination.is_dir() {
-        return api_err(StatusCode::BAD_REQUEST, "invalid_destination", "destination is not a folder");
+    if is_virtual_kernel_path(&source) || is_virtual_kernel_path(&destination) {
+        return api_err(StatusCode::FORBIDDEN, "protected", "virtual kernel paths cannot be transferred");
     }
     let Some(name) = source.file_name() else {
         return api_err(StatusCode::BAD_REQUEST, "invalid_source", "source has no file name");
     };
     let target = destination.join(name);
-    if source == target || (source.is_dir() && target.starts_with(&source)) {
+    if source == target || target.starts_with(&source) {
         return api_err(StatusCode::BAD_REQUEST, "invalid_destination", "cannot transfer an item into itself");
     }
-    if target.exists() {
+    let direct_result = if !destination.is_dir() {
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "needs root check"))
+    } else if target.exists() {
         return api_err(StatusCode::CONFLICT, "destination_exists", "an item with that name already exists");
-    }
-    let result = if move_entry {
+    } else if move_entry {
         fs::rename(&source, &target)
     } else {
         copy_entry(&source, &target)
+    };
+    let result = match direct_result {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && state.root_su.is_some() => {
+            let su = state.root_su.as_ref().unwrap();
+            let su_res = if move_entry { su.rename(&source, &target) } else { su.copy(&source, &target) };
+            match su_res {
+                Ok(()) => Ok(()),
+                Err(se) => return map_mesh_err(se),
+            }
+        }
+        Err(e) => Err(e),
     };
     match result {
         Ok(()) => {
@@ -635,7 +736,9 @@ pub(crate) fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 pub(crate) fn remove_entry(path: &Path) -> std::io::Result<()> {
-    if path.is_dir() {
+    // Use symlink_metadata so deleting a symlink only unlinks the symlink, never its target dir.
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && !meta.file_type().is_symlink() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -650,20 +753,28 @@ async fn delete_handler(
     if let Err(resp) = require_auth(&state, &headers) {
         return resp;
     }
-    let (_, fs_path, virtual_path) = match resolve_confined_path(&state.config.shared_roots, &q.path, true) {
-        Ok(v) => v,
-        Err(e) => return map_mesh_err(e),
-    };
+    let (_, fs_path, virtual_path) =
+        match resolve_confined_path_with_su(&state.config.shared_roots, &q.path, true, state.root_su.as_deref()) {
+            Ok(v) => v,
+            Err(e) => return map_mesh_err(e),
+        };
     if let Some(resp) = reject_root_mutation(&virtual_path) {
         return resp;
     }
-    let res = if fs_path.is_dir() {
-        fs::remove_dir_all(fs_path)
-    } else {
-        fs::remove_file(fs_path)
-    };
+    if is_virtual_kernel_path(&fs_path) {
+        return api_err(StatusCode::FORBIDDEN, "protected", "virtual kernel paths cannot be deleted");
+    }
+    let res = remove_entry(&fs_path);
     match res {
         Ok(_) => {
+            state.indexer.remove_prefix(&virtual_path).await;
+            state.indexer.rebuild_in_background();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && state.root_su.is_some() => {
+            if let Err(se) = state.root_su.as_ref().unwrap().remove(&fs_path) {
+                return map_mesh_err(se);
+            }
             state.indexer.remove_prefix(&virtual_path).await;
             state.indexer.rebuild_in_background();
             StatusCode::NO_CONTENT.into_response()
@@ -739,11 +850,9 @@ pub(crate) fn is_root_virtual_path(virtual_path: &str) -> bool {
 
 fn reject_root_mutation(virtual_path: &str) -> Option<Response> {
     if is_root_virtual_path(virtual_path) {
-        Some(api_err(
-            StatusCode::BAD_REQUEST,
-            "root_immutable",
-            "a shared root itself cannot be modified",
-        ))
+        Some(api_err(StatusCode::BAD_REQUEST, "root_immutable", "a shared root itself cannot be modified"))
+    } else if is_protected_os_root_path(virtual_path) {
+        Some(api_err(StatusCode::FORBIDDEN, "protected", "protected system directory cannot be modified"))
     } else {
         None
     }

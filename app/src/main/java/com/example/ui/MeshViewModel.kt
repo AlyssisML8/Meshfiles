@@ -89,6 +89,7 @@ data class SearchUiState(
     val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     val modifiedDateEpochMs: Long? = null,
+    val extensionFilter: String = "",
     val result: SearchResultState = SearchResultState(),
     val selectedKeys: Set<String> = emptySet(),
 ) {
@@ -100,6 +101,7 @@ data class SearchUiState(
             if (scope != SearchScope.ALL) count++
             if (entryFilter != SearchEntryFilter.ALL) count++
             if (modifiedFilter != SearchModifiedFilter.ANY) count++
+            if (extensionFilter.isNotBlank()) count++
             return count
         }
 }
@@ -790,6 +792,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
+    fun setSearchExtensionFilter(ext: String) {
+        _search.update { it.copy(extensionFilter = ext) }
+        runSearch()
+    }
+
     fun resetSearchFilters() {
         _search.update {
             it.copy(
@@ -797,6 +804,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 entryFilter = SearchEntryFilter.ALL,
                 modifiedFilter = SearchModifiedFilter.ANY,
                 modifiedDateEpochMs = null,
+                extensionFilter = "",
             )
         }
         runSearch()
@@ -1000,6 +1008,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 entryFilter = s.entryFilter,
                 modifiedFilter = s.modifiedFilter,
                 modifiedDateEpochMs = s.modifiedDateEpochMs,
+                extensions = SearchRequest.parseExtensionFilter(s.extensionFilter),
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }
@@ -1305,6 +1314,29 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (!enabled && _browse.value.activeNodeId.startsWith("demo_")) {
             openFolder("local", "")
         }
+    }
+
+    fun setRootBrowsing(enabled: Boolean) {
+        container.updateSettings { it.copy(rootBrowsingEnabled = enabled) }
+        viewModelScope.launch {
+            invalidateCacheFor("local")
+            container.searchEngine.rebuildLocalIndex()
+            container.nodeDiscovery.refreshAll()
+            val cur = _browse.value
+            if (!enabled && cur.activeNodeId == "local" && (cur.currentPath == "root" || cur.currentPath.startsWith("root/"))) {
+                openFolder("local", "")
+            } else if (cur.activeNodeId == "local") {
+                reloadCurrentFolder()
+            }
+        }
+        showMessage(
+            if (enabled) "Root browsing (/) enabled — virtual /proc, /sys, /dev are guarded"
+            else "Root browsing disabled",
+        )
+    }
+
+    fun setKeepCpuAwake(enabled: Boolean) {
+        container.updateSettings { it.copy(keepCpuAwake = enabled) }
     }
 
     fun toggleSharedRoot(id: String) {

@@ -150,7 +150,9 @@ class MeshHttpClient {
                 SearchEntryFilter.FILES -> "files"
                 SearchEntryFilter.IMAGES -> "images"
                 SearchEntryFilter.VIDEOS -> "videos"
+                SearchEntryFilter.AUDIO -> "audio"
                 SearchEntryFilter.DOCS -> "docs"
+                SearchEntryFilter.CODE -> "code"
                 SearchEntryFilter.ARCHIVES -> "archives"
                 SearchEntryFilter.APKS -> "apks"
             }
@@ -173,6 +175,7 @@ class MeshHttpClient {
                     if (modifiedPreset.isNotEmpty()) addQueryParameter("modified", modifiedPreset)
                     if (beforeMs != null) addQueryParameter("before", beforeMs.toString())
                     if (afterMs != null) addQueryParameter("after", afterMs.toString())
+                    if (request.extensions.isNotEmpty()) addQueryParameter("ext", request.extensions.joinToString(","))
                 }
                 ?.addQueryParameter("hidden", request.includeHidden.toString())
                 ?.build() ?: error("Invalid URL")
@@ -324,7 +327,9 @@ class MeshHttpClient {
         val category = when (catStr) {
             "images" -> MediaCategory.Images
             "videos" -> MediaCategory.Videos
+            "audio" -> MediaCategory.Audio
             "docs" -> MediaCategory.Docs
+            "code" -> MediaCategory.Code
             "archives" -> MediaCategory.Archives
             "apks" -> MediaCategory.Apks
             "other" -> MediaCategory.Other

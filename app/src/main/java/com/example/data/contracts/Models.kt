@@ -6,36 +6,40 @@ import java.util.Calendar
 import java.util.TimeZone
 
 enum class MediaCategory {
-    Images, Videos, Docs, Archives, Apks, Other;
+    Images, Videos, Audio, Docs, Code, Archives, Apks, Other;
 
     companion object {
+        private val CODE_EXT = setOf(
+            "rs", "kt", "kts", "java", "py", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+            "c", "h", "cpp", "cc", "cxx", "hpp", "cs", "go", "rb", "php", "swift",
+            "dart", "sh", "bash", "zsh", "fish", "ps1", "sql", "html", "htm", "css",
+            "scss", "sass", "less", "vue", "svelte", "yaml", "yml", "json", "toml",
+            "xml", "gradle", "cmake", "mk", "lua", "r", "scala", "pl", "ex", "exs",
+            "erl", "hs", "clj", "zig", "nim", "proto", "graphql", "tf", "ini", "conf",
+            "env", "properties", "dockerfile",
+        )
+        private val CODE_NAMES = setOf("makefile", "dockerfile", "cmakelists.txt", ".gitignore")
+        private val AUDIO_EXT = setOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "wma", "alac", "aiff", "mid", "midi", "weba")
+        private val ARCHIVE_EXT = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "iso", "jar")
+        private val DOC_EXT = setOf("pdf", "txt", "md", "markdown", "rst", "org", "doc", "docx", "xls", "xlsx", "csv", "tsv", "ppt", "pptx", "rtf", "odt", "ods", "odp", "epub", "log")
+        private val IMAGE_EXT = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "dng", "avif", "bmp", "svg")
+        private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v")
+
         fun fromName(name: String, mime: String): MediaCategory {
             if (mime.startsWith("image/")) return Images
             if (mime.startsWith("video/")) return Videos
+            if (mime.startsWith("audio/")) return Audio
             if (mime == "application/vnd.android.package-archive") return Apks
             val lower = name.lowercase()
-            if (lower.endsWith(".apk") || lower.endsWith(".xapk") ||
-                lower.endsWith(".apks") || lower.endsWith(".aab")
-            ) return Apks
-            if (mime == "application/zip" || mime == "application/x-7z-compressed" ||
-                mime == "application/x-rar-compressed" || mime == "application/x-tar" ||
-                mime == "application/gzip" || mime == "application/zstd" ||
-                lower.endsWith(".zip") || lower.endsWith(".tar") || lower.endsWith(".gz") ||
-                lower.endsWith(".tgz") || lower.endsWith(".bz2") || lower.endsWith(".xz") ||
-                lower.endsWith(".7z") || lower.endsWith(".rar") || lower.endsWith(".zst") ||
-                lower.endsWith(".iso") || lower.endsWith(".jar")
-            ) return Archives
-            return when {
-                lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
-                    lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".heic") ||
-                    lower.endsWith(".dng") || lower.endsWith(".avif") -> Images
-                lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") ||
-                    lower.endsWith(".mov") || lower.endsWith(".avi") || lower.endsWith(".3gp") -> Videos
-                lower.endsWith(".pdf") || lower.endsWith(".txt") || lower.endsWith(".md") ||
-                    lower.endsWith(".doc") || lower.endsWith(".docx") || lower.endsWith(".csv") ||
-                    lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".json") ||
-                    lower.endsWith(".xml") || lower.endsWith(".toml") || lower.endsWith(".ppt") ||
-                    lower.endsWith(".pptx") || lower.endsWith(".rtf") -> Docs
+            val ext = lower.substringAfterLast('.', "")
+            if (ext in setOf("apk", "xapk", "apks", "aab")) return Apks
+            if (ext in AUDIO_EXT) return Audio
+            if (mime in setOf("application/zip", "application/x-7z-compressed", "application/x-rar-compressed", "application/x-tar", "application/gzip", "application/zstd") || ext in ARCHIVE_EXT) return Archives
+            if (mime in setOf("application/javascript", "application/typescript", "application/x-sh", "application/x-python", "application/json", "application/xml") || mime.startsWith("text/x-") || lower in CODE_NAMES || ext in CODE_EXT) return Code
+            return when (ext) {
+                in IMAGE_EXT -> Images
+                in VIDEO_EXT -> Videos
+                in DOC_EXT -> Docs
                 else -> Other
             }
         }
@@ -143,7 +147,9 @@ enum class SearchEntryFilter(val label: String) {
     FILES("Files only"),
     IMAGES("Images"),
     VIDEOS("Videos"),
+    AUDIO("Audio"),
     DOCS("Documents"),
+    CODE("Code"),
     ARCHIVES("Archives"),
     APKS("APKs"),
 }
@@ -168,8 +174,16 @@ data class SearchRequest(
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     /** UTC midnight millis returned by Material 3 DatePicker for BEFORE_DATE / AFTER_DATE. */
     val modifiedDateEpochMs: Long? = null,
+    val extensions: List<String> = emptyList(),
     val includeHidden: Boolean = false,
 ) {
+    companion object {
+        fun parseExtensionFilter(raw: String): List<String> =
+            raw.split(',', ' ')
+                .map { it.trim().trimStart('.').lowercase() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+    }
     fun resolvedBeforeEpochMs(): Long? {
         if (modifiedFilter != SearchModifiedFilter.BEFORE_DATE) return null
         val utcMs = modifiedDateEpochMs ?: return null
@@ -271,6 +285,8 @@ data class AppSettings(
     val useMockDemo: Boolean = false,
     /** Optional MagicDNS name for this device, put in the pairing link. Blank means "pair by IP only". */
     val magicDnsHost: String = "",
+    val rootBrowsingEnabled: Boolean = false,
+    val keepCpuAwake: Boolean = false,
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

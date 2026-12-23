@@ -12,7 +12,9 @@ pub enum FileKind {
 pub enum MediaCategory {
     Images,
     Videos,
+    Audio,
     Docs,
+    Code,
     Archives,
     Apks,
     Other,
@@ -20,41 +22,52 @@ pub enum MediaCategory {
 
 impl MediaCategory {
     pub fn from_name_and_mime(name: &str, mime: &str) -> Self {
-        if mime.starts_with("image/") {
-            return MediaCategory::Images;
-        }
-        if mime.starts_with("video/") {
-            return MediaCategory::Videos;
-        }
-        if mime == "application/vnd.android.package-archive" {
-            return MediaCategory::Apks;
-        }
+        if mime.starts_with("image/") { return MediaCategory::Images; }
+        if mime.starts_with("video/") { return MediaCategory::Videos; }
+        if mime.starts_with("audio/") { return MediaCategory::Audio; }
+        if mime == "application/vnd.android.package-archive" { return MediaCategory::Apks; }
         let lower = name.to_ascii_lowercase();
         for ext in [".apk", ".xapk", ".apks", ".aab"] {
-            if lower.ends_with(ext) {
-                return MediaCategory::Apks;
-            }
+            if lower.ends_with(ext) { return MediaCategory::Apks; }
+        }
+        for ext in [".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".wma", ".alac", ".aiff", ".mid", ".midi", ".weba"] {
+            if lower.ends_with(ext) { return MediaCategory::Audio; }
         }
         if matches!(
             mime,
-            "application/zip"
-                | "application/x-7z-compressed"
-                | "application/x-rar-compressed"
-                | "application/x-tar"
-                | "application/gzip"
-                | "application/zstd"
+            "application/zip" | "application/x-7z-compressed" | "application/x-rar-compressed"
+                | "application/x-tar" | "application/gzip" | "application/zstd"
         ) {
             return MediaCategory::Archives;
         }
         for ext in [".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".iso", ".jar"] {
-            if lower.ends_with(ext) {
-                return MediaCategory::Archives;
-            }
+            if lower.ends_with(ext) { return MediaCategory::Archives; }
         }
-        for ext in [".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".ppt", ".pptx", ".rtf", ".json", ".toml", ".xml"] {
-            if lower.ends_with(ext) {
-                return MediaCategory::Docs;
-            }
+        if matches!(
+            mime,
+            "application/javascript" | "application/typescript" | "application/x-sh"
+                | "application/x-python" | "application/json" | "application/xml"
+        ) || mime.starts_with("text/x-")
+            || matches!(lower.as_str(), "makefile" | "dockerfile" | "cmakelists.txt" | ".gitignore")
+        {
+            return MediaCategory::Code;
+        }
+        for ext in [
+            ".rs", ".kt", ".kts", ".java", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+            ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".cs", ".go", ".rb", ".php", ".swift",
+            ".dart", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".sql", ".html", ".htm", ".css",
+            ".scss", ".sass", ".less", ".vue", ".svelte", ".yaml", ".yml", ".json", ".toml",
+            ".xml", ".gradle", ".cmake", ".mk", ".lua", ".r", ".scala", ".pl", ".ex", ".exs",
+            ".erl", ".hs", ".clj", ".zig", ".nim", ".proto", ".graphql", ".tf", ".ini", ".conf",
+            ".env", ".properties", ".dockerfile",
+        ] {
+            if lower.ends_with(ext) { return MediaCategory::Code; }
+        }
+        for ext in [
+            ".pdf", ".txt", ".md", ".markdown", ".rst", ".org", ".doc", ".docx", ".xls", ".xlsx",
+            ".csv", ".tsv", ".ppt", ".pptx", ".rtf", ".odt", ".ods", ".odp", ".epub", ".log",
+        ] {
+            if lower.ends_with(ext) { return MediaCategory::Docs; }
         }
         MediaCategory::Other
     }
@@ -135,6 +148,8 @@ pub struct SearchQuery {
     pub modified_after_ms: Option<i64>,
     #[serde(default)]
     pub modified_preset: Option<ModifiedDatePreset>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
     pub include_hidden: bool,
     pub limit: usize,
 }
@@ -211,4 +226,7 @@ pub struct ServerConfig {
     pub shared_roots: Vec<SharedRoot>,
     pub state_dir: String,
     pub is_rooted: bool,
+    /// When true (Android app with root enabled), root paths fall back to a persistent `su` bridge.
+    #[serde(default)]
+    pub allow_root_su: bool,
 }

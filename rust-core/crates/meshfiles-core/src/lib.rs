@@ -4,6 +4,7 @@ pub mod error;
 pub mod indexer;
 pub mod pairing;
 pub mod prefetch;
+pub mod root_su;
 pub mod security;
 pub mod server;
 pub mod types;
@@ -18,7 +19,11 @@ use tokio::sync::oneshot;
 
 use crate::error::MeshError;
 use crate::indexer::{directory_etag, FileIndexer};
-use crate::security::{resolve_confined_path, sanitize_virtual_path};
+use crate::root_su::RootSu;
+use crate::security::{
+    is_protected_os_root_path, is_virtual_kernel_path, resolve_confined_path,
+    resolve_confined_path_with_su, sanitize_virtual_path,
+};
 use crate::server::{
     build_entry, build_router, copy_entry, disk_usage, is_root_virtual_path, remove_entry, AppState,
 };
@@ -61,20 +66,22 @@ impl RunningServer {
 }
 
 pub async fn start_server(config: ServerConfig) -> error::Result<RunningServer> {
-    let indexer = FileIndexer::new(config.shared_roots.clone(), &config.state_dir);
+    let indexer = FileIndexer::with_options(
+        config.shared_roots.clone(),
+        &config.state_dir,
+        crate::indexer::MAX_INDEX_ENTRIES,
+        config.allow_root_su,
+    );
     let _ = indexer.load_snapshot().await;
-    let idx_bg = indexer.clone();
-    tokio::spawn(async move {
-        let _ = idx_bg.rebuild().await;
-    });
-    start_server_with_indexer(config, indexer).await
+    indexer.rebuild_in_background();
+    let su = config.allow_root_su.then(|| Arc::new(RootSu::new(&config.state_dir)));
+    start_server_with_indexer(config, indexer, su).await
 }
 
-/// Starts serving `config` on an existing indexer without loading or rebuilding
-/// it: the caller owns the indexer's lifecycle and may already be searching it.
 async fn start_server_with_indexer(
     config: ServerConfig,
     indexer: FileIndexer,
+    root_su: Option<Arc<RootSu>>,
 ) -> error::Result<RunningServer> {
     let addr: SocketAddr = format!("{}:{}", config.bind_addr, config.port)
         .parse()
@@ -85,6 +92,7 @@ async fn start_server_with_indexer(
     let state = AppState {
         config: Arc::new(config),
         indexer: indexer.clone(),
+        root_su,
         started_at: Instant::now(),
     };
     let app = build_router(state);
@@ -146,10 +154,8 @@ impl From<MeshError> for EngineError {
 pub struct MeshFilesEngine {
     runtime: Runtime,
     server: std::sync::Mutex<Option<RunningServer>>,
-    /// Indexer used by local search/index calls independently of the HTTP
-    /// server. Clones of it share one index, and starting the server with the
-    /// same config reuses this exact indexer instead of building a second one.
     shared_indexer: std::sync::Mutex<Option<Arc<FileIndexer>>>,
+    root_su: std::sync::Mutex<Option<Arc<RootSu>>>,
 }
 
 #[uniffi::export]
@@ -165,6 +171,7 @@ impl MeshFilesEngine {
             runtime,
             server: std::sync::Mutex::new(None),
             shared_indexer: std::sync::Mutex::new(None),
+            root_su: std::sync::Mutex::new(None),
         }
     }
 
@@ -198,7 +205,8 @@ impl MeshFilesEngine {
             self.runtime.block_on(old.stop_and_wait());
         }
         let indexer = self.ensure_shared_indexer(&cfg)?;
-        let srv = self.runtime.block_on(start_server_with_indexer(cfg, (*indexer).clone()))?;
+        let su = self.current_root_su();
+        let srv = self.runtime.block_on(start_server_with_indexer(cfg, (*indexer).clone(), su))?;
         let addr = srv.local_addr().to_string();
         *guard = Some(srv);
         Ok(addr)
@@ -257,10 +265,12 @@ impl MeshFilesEngine {
         let roots = indexer.roots();
         let canonical = indexer.canonical_roots();
         let clean = sanitize_virtual_path(&path)?;
+        let su = self.current_root_su();
         let resp = self.runtime.block_on(list_live_directory(
             &roots,
             &canonical,
             Some(&indexer),
+            su.as_deref(),
             &clean,
             include_hidden,
             with_child_counts,
@@ -314,24 +324,40 @@ impl MeshFilesEngine {
                 reason: "choose a shared folder first".into(),
             });
         }
-        let (_, parent_fs, parent_virtual) = resolve_confined_path(&roots, &clean_parent, true)?;
-        if !parent_fs.is_dir() {
-            return Err(EngineError::InvalidInput {
-                reason: format!("not a folder: {clean_parent}"),
-            });
-        }
+        let su = self.current_root_su();
+        let (_, parent_fs, parent_virtual) =
+            resolve_confined_path_with_su(&roots, &clean_parent, true, su.as_deref())?;
         let target = parent_fs.join(name);
         let target_virtual = format!("{parent_virtual}/{name}");
-        if target.exists() {
-            if target.is_dir() {
-                return stat_entry_json(&target, &target_virtual);
-            }
-            return Err(EngineError::Failed {
-                reason: format!("a file with that name already exists: {name}"),
+        if is_virtual_kernel_path(&target) || is_protected_os_root_path(&target_virtual) {
+            return Err(EngineError::InvalidInput {
+                reason: "protected system directory cannot be modified".into(),
             });
         }
-        std::fs::create_dir(&target).map_err(MeshError::Io)?;
-        let entry = stat_entry(&target, &target_virtual)?;
+        let entry = if parent_fs.is_dir() {
+            if target.exists() {
+                if target.is_dir() {
+                    return stat_entry_json(&target, &target_virtual);
+                }
+                return Err(EngineError::Failed {
+                    reason: format!("a file with that name already exists: {name}"),
+                });
+            }
+            match std::fs::create_dir(&target) {
+                Ok(()) => stat_entry(&target, &target_virtual)?,
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
+                    let su = su.as_ref().unwrap();
+                    su.create_dir(&target)?;
+                    su.stat_entry(&target, &target_virtual)?
+                }
+                Err(e) => return Err(MeshError::Io(e).into()),
+            }
+        } else if let Some(su) = su.as_ref() {
+            su.create_dir(&target)?;
+            su.stat_entry(&target, &target_virtual)?
+        } else {
+            return Err(EngineError::InvalidInput { reason: format!("not a folder: {clean_parent}") });
+        };
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.upsert_entry(entry.clone()));
         }
@@ -342,30 +368,37 @@ impl MeshFilesEngine {
     /// Renames/moves `from` to the full virtual path `to`; returns the entry.
     pub fn rename_local(&self, from: String, to: String) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
-        let (_, from_fs, from_virtual) = resolve_confined_path(&roots, &from, true)?;
-        let (_, to_fs, to_virtual) = resolve_confined_path(&roots, &to, false)?;
-        if is_root_virtual_path(&from_virtual) || is_root_virtual_path(&to_virtual) {
+        let su = self.current_root_su();
+        let (_, from_fs, from_virtual) = resolve_confined_path_with_su(&roots, &from, true, su.as_deref())?;
+        let (_, to_fs, to_virtual) = resolve_confined_path_with_su(&roots, &to, false, su.as_deref())?;
+        if is_root_virtual_path(&from_virtual)
+            || is_root_virtual_path(&to_virtual)
+            || is_protected_os_root_path(&from_virtual)
+            || is_protected_os_root_path(&to_virtual)
+            || is_virtual_kernel_path(&from_fs)
+            || is_virtual_kernel_path(&to_fs)
+        {
             return Err(EngineError::InvalidInput {
-                reason: "a shared root itself cannot be modified".into(),
+                reason: "a shared root or protected system folder cannot be modified".into(),
             });
         }
         if from_fs == to_fs {
             return Err(EngineError::InvalidInput { reason: "source and destination are the same".into() });
         }
-        match to_fs.parent() {
-            Some(parent) if parent.is_dir() => {}
-            _ => {
-                return Err(EngineError::InvalidInput {
-                    reason: "destination folder does not exist".into(),
-                })
+        let renamed_entry = match std::fs::rename(&from_fs, &to_fs) {
+            Ok(()) => stat_entry(&to_fs, &to_virtual)?,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
+                let su = su.as_ref().unwrap();
+                su.rename(&from_fs, &to_fs)?;
+                su.stat_entry(&to_fs, &to_virtual)?
             }
-        }
-        std::fs::rename(&from_fs, &to_fs).map_err(MeshError::Io)?;
+            Err(e) => return Err(MeshError::Io(e).into()),
+        };
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.move_prefix(&from_virtual, &to_virtual));
         }
         self.trigger_rebuild();
-        stat_entry_json(&to_fs, &to_virtual)
+        serde_json::to_string(&renamed_entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
     /// Copies `from` into the folder `destination`; returns the new entry.
@@ -381,13 +414,20 @@ impl MeshFilesEngine {
     /// Deletes `path` (recursively for folders). Shared roots are rejected.
     pub fn delete_local(&self, path: String) -> Result<(), EngineError> {
         let roots = self.shared_indexer()?.roots();
-        let (_, fs_path, virtual_path) = resolve_confined_path(&roots, &path, true)?;
-        if is_root_virtual_path(&virtual_path) {
+        let su = self.current_root_su();
+        let (_, fs_path, virtual_path) = resolve_confined_path_with_su(&roots, &path, true, su.as_deref())?;
+        if is_root_virtual_path(&virtual_path) || is_protected_os_root_path(&virtual_path) || is_virtual_kernel_path(&fs_path) {
             return Err(EngineError::InvalidInput {
-                reason: "a shared root itself cannot be modified".into(),
+                reason: "a shared root or protected system folder cannot be modified".into(),
             });
         }
-        remove_entry(&fs_path).map_err(MeshError::Io)?;
+        match remove_entry(&fs_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
+                su.as_ref().unwrap().remove(&fs_path)?;
+            }
+            Err(e) => return Err(MeshError::Io(e).into()),
+        }
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.remove_prefix(&virtual_path));
         }
@@ -395,23 +435,36 @@ impl MeshFilesEngine {
         Ok(())
     }
 
-    /// Resolves a virtual path to its confined absolute filesystem path.
-    /// Errors when the entry does not exist or escapes the shared roots.
+    /// Resolves a virtual path to a readable local filesystem path (staging root-only files safely).
     pub fn resolve_local_path(&self, path: String) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
-        let (_, fs_path, _) = resolve_confined_path(&roots, &path, true)?;
+        let su = self.current_root_su();
+        let (_, fs_path, _) = resolve_confined_path_with_su(&roots, &path, true, su.as_deref())?;
+        if is_virtual_kernel_path(&fs_path) {
+            return Err(EngineError::InvalidInput {
+                reason: "virtual kernel files in /proc, /sys, or /dev cannot be opened".into(),
+            });
+        }
+        if std::fs::File::open(&fs_path).is_ok() {
+            return Ok(fs_path.to_string_lossy().to_string());
+        }
+        if let Some(su) = su {
+            let staged = su.stage_regular_file(&fs_path)?;
+            return Ok(staged.to_string_lossy().to_string());
+        }
         Ok(fs_path.to_string_lossy().to_string())
     }
 
-    /// `(used, total)` disk bytes for the first shared root, as JSON
-    /// `{"used":…,"total":…}` (zeros when no root is configured).
+    /// `(used, total)` disk bytes for the primary storage root (excluding `/` when user roots exist).
     pub fn storage_stats(&self) -> Result<String, EngineError> {
         let indexer = self.shared_indexer()?;
         let canonical = indexer.canonical_roots();
         let fallback = indexer.roots();
-        let (used, total) = canonical
-            .first()
-            .or_else(|| fallback.first())
+        fn pick(list: &[SharedRoot]) -> Option<&SharedRoot> {
+            list.iter().find(|r| r.id != "root" && r.path != "/").or_else(|| list.first())
+        }
+        let (used, total) = pick(&canonical)
+            .or_else(|| pick(&fallback))
             .map(|r| disk_usage(Path::new(&r.path)))
             .unwrap_or((0, 0));
         Ok(serde_json::json!({ "used": used, "total": total }).to_string())
@@ -422,7 +475,20 @@ impl MeshFilesEngine {
     /// Returns the standalone indexer for `cfg`, creating it (and starting its
     /// snapshot load + background rebuild) when none exists or the configured
     /// roots/state directory changed.
+    fn current_root_su(&self) -> Option<Arc<RootSu>> {
+        self.root_su.lock().ok().and_then(|g| g.clone())
+    }
+
     fn ensure_shared_indexer(&self, cfg: &ServerConfig) -> Result<Arc<FileIndexer>, EngineError> {
+        if let Ok(mut su_guard) = self.root_su.lock() {
+            if cfg.allow_root_su {
+                if su_guard.is_none() {
+                    *su_guard = Some(Arc::new(RootSu::new(&cfg.state_dir)));
+                }
+            } else {
+                *su_guard = None;
+            }
+        }
         let mut guard = self
             .shared_indexer
             .lock()
@@ -430,11 +496,17 @@ impl MeshFilesEngine {
         if let Some(existing) = &*guard {
             if existing.roots() == cfg.shared_roots
                 && existing.state_dir() == std::path::PathBuf::from(&cfg.state_dir)
+                && existing.skip_root_scan() == cfg.allow_root_su
             {
                 return Ok(existing.clone());
             }
         }
-        let indexer = Arc::new(FileIndexer::new(cfg.shared_roots.clone(), &cfg.state_dir));
+        let indexer = Arc::new(FileIndexer::with_options(
+            cfg.shared_roots.clone(),
+            &cfg.state_dir,
+            crate::indexer::MAX_INDEX_ENTRIES,
+            cfg.allow_root_su,
+        ));
         *guard = Some(indexer.clone());
         let idx_bg = indexer.clone();
         self.runtime.spawn(async move {
@@ -489,62 +561,61 @@ impl MeshFilesEngine {
         move_entry: bool,
     ) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
-        let (_, source, source_virtual) = resolve_confined_path(&roots, from, true)?;
-        if is_root_virtual_path(&source_virtual) {
+        let su = self.current_root_su();
+        let (_, source, source_virtual) = resolve_confined_path_with_su(&roots, from, true, su.as_deref())?;
+        if is_root_virtual_path(&source_virtual)
+            || (move_entry && is_protected_os_root_path(&source_virtual))
+            || is_virtual_kernel_path(&source)
+        {
             return Err(EngineError::InvalidInput {
-                reason: "a shared root itself cannot be modified".into(),
+                reason: "a shared root or protected system folder cannot be modified".into(),
             });
         }
-        let (_, dest_fs, _) = resolve_confined_path(&roots, destination, true)?;
-        if !dest_fs.is_dir() {
-            return Err(EngineError::InvalidInput {
-                reason: "destination is not a folder".into(),
-            });
+        let (_, dest_fs, _) = resolve_confined_path_with_su(&roots, destination, true, su.as_deref())?;
+        if is_virtual_kernel_path(&dest_fs) {
+            return Err(EngineError::InvalidInput { reason: "cannot transfer into a virtual kernel path".into() });
         }
         let Some(name) = source.file_name() else {
-            return Err(EngineError::InvalidInput {
-                reason: "source has no file name".into(),
-            });
+            return Err(EngineError::InvalidInput { reason: "source has no file name".into() });
         };
         let target = dest_fs.join(name);
-        if source == target || (source.is_dir() && target.starts_with(&source)) {
-            return Err(EngineError::InvalidInput {
-                reason: "cannot transfer an item into itself".into(),
-            });
+        if source == target || target.starts_with(&source) {
+            return Err(EngineError::InvalidInput { reason: "cannot transfer an item into itself".into() });
         }
-        if target.exists() {
-            return Err(EngineError::Failed {
-                reason: "an item with that name already exists in the destination".into(),
-            });
-        }
-        let result = if move_entry {
+        let dest_virtual = sanitize_virtual_path(destination).unwrap_or_default();
+        let target_virtual = format!("{dest_virtual}/{name}", name = name.to_string_lossy());
+
+        let direct = if !dest_fs.is_dir() {
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "needs root"))
+        } else if target.exists() {
+            return Err(EngineError::Failed { reason: "an item with that name already exists in the destination".into() });
+        } else if move_entry {
             std::fs::rename(&source, &target)
         } else {
             copy_entry(&source, &target)
         };
-        match result {
-            Ok(()) => {
-                let target_name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let dest_virtual = sanitize_virtual_path(destination).unwrap_or_default();
-                let target_virtual = format!("{dest_virtual}/{target_name}");
-                let entry = stat_entry(&target, &target_virtual)?;
-                if let Ok(indexer) = self.shared_indexer() {
-                    if move_entry {
-                        self.runtime.block_on(indexer.move_prefix(&source_virtual, &target_virtual));
-                    } else if !target.is_dir() {
-                        self.runtime.block_on(indexer.upsert_entry(entry.clone()));
-                    }
-                }
-                self.trigger_rebuild();
-                serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
+
+        let entry = match direct {
+            Ok(()) => stat_entry(&target, &target_virtual)?,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
+                let su = su.as_ref().unwrap();
+                if move_entry { su.rename(&source, &target)?; } else { su.copy(&source, &target)?; }
+                su.stat_entry(&target, &target_virtual)?
             }
             Err(e) => {
-                if !move_entry {
-                    let _ = remove_entry(&target);
-                }
-                Err(MeshError::Io(e).into())
+                if !move_entry { let _ = remove_entry(&target); }
+                return Err(MeshError::Io(e).into());
+            }
+        };
+        if let Ok(indexer) = self.shared_indexer() {
+            if move_entry {
+                self.runtime.block_on(indexer.move_prefix(&source_virtual, &target_virtual));
+            } else if entry.kind == FileKind::File {
+                self.runtime.block_on(indexer.upsert_entry(entry.clone()));
             }
         }
+        self.trigger_rebuild();
+        serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 }
 
@@ -581,6 +652,7 @@ pub(crate) async fn list_live_directory(
     roots: &[SharedRoot],
     canonical_roots: &[SharedRoot],
     indexer: Option<&FileIndexer>,
+    root_su: Option<&RootSu>,
     clean_path: &str,
     include_hidden: bool,
     with_child_counts: bool,
@@ -635,7 +707,21 @@ pub(crate) async fn list_live_directory(
         });
     }
 
-    let (_, fs_path, virtual_path) = resolve_confined_path(roots, clean_path, true)?;
+    let (_, fs_path, virtual_path) = resolve_confined_path_with_su(roots, clean_path, true, root_su)?;
+    let use_su = root_su.is_some()
+        && (virtual_path == "root" || virtual_path.starts_with("root/") || !fs_path.is_dir());
+    if use_su {
+        if let Some(su) = root_su {
+            let entries = su.list_dir(&fs_path, &virtual_path, include_hidden)?;
+            let etag = directory_etag(&entries);
+            return Ok(ListResponse {
+                path: virtual_path,
+                etag,
+                total_items: entries.len() as u64,
+                entries,
+            });
+        }
+    }
     if !fs_path.is_dir() {
         return Err(MeshError::InvalidPath(format!("not a folder: {clean_path}")));
     }
@@ -653,6 +739,7 @@ pub(crate) async fn list_live_directory(
             continue;
         };
         let is_dir = meta.is_dir();
+        let is_virtual = is_virtual_kernel_path(&path);
         let kind = if is_dir { FileKind::Directory } else { FileKind::File };
         let mime = if is_dir {
             "inode/directory".to_string()
@@ -669,7 +756,7 @@ pub(crate) async fn list_live_directory(
             name,
             path: child_virtual,
             kind,
-            size_bytes: if is_dir { 0 } else { meta.len() },
+            size_bytes: if is_dir || is_virtual { 0 } else { meta.len() },
             modified_epoch_ms: modified_ms(&meta),
             mime_type: mime,
             category,
@@ -772,8 +859,10 @@ mod tests {
                 shared_roots: roots.clone(),
                 state_dir: state_dir.to_string_lossy().to_string(),
                 is_rooted: false,
+                allow_root_su: false,
             }),
             indexer: FileIndexer::new(roots, state_dir),
+            root_su: None,
             started_at: Instant::now(),
         }
     }
@@ -927,6 +1016,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
+                extensions: Vec::new(),
                 include_hidden: false,
                 limit: 50,
             })
@@ -946,6 +1036,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
+                extensions: Vec::new(),
                 include_hidden: false,
                 limit: 50,
             })
@@ -967,6 +1058,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
+                extensions: Vec::new(),
                 include_hidden: true,
                 limit: 50,
             })
@@ -1319,7 +1411,7 @@ mod tests {
 
         let mk = |mode, q: &str, limit| SearchQuery {
             q: q.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, include_hidden: false, limit,
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), include_hidden: false, limit,
         };
 
         // Literal, case-insensitive: matches all 51 report files, returns only 5, shortest name first.

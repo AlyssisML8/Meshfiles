@@ -22,8 +22,10 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DataObject
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
@@ -31,11 +33,19 @@ import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
@@ -72,7 +82,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HighlightRange
 import com.example.data.contracts.MediaCategory
@@ -133,10 +145,91 @@ fun categoryIcon(item: FileItem): ImageVector = when {
     item.isDirectory -> Icons.Rounded.Folder
     item.category == MediaCategory.Images -> Icons.Rounded.Image
     item.category == MediaCategory.Videos -> Icons.Rounded.Movie
+    item.category == MediaCategory.Audio -> Icons.Rounded.MusicNote
+    item.category == MediaCategory.Code -> Icons.Rounded.Code
     item.category == MediaCategory.Docs -> Icons.Rounded.Description
     item.category == MediaCategory.Archives -> Icons.Rounded.FolderZip
     item.category == MediaCategory.Apks -> Icons.Rounded.Android
     else -> Icons.Rounded.InsertDriveFile
+}
+
+private data class FileBadgeSpec(val icon: ImageVector, val badgeLabel: String?, val tint: Color)
+
+private fun fileBadgeSpec(item: FileItem): FileBadgeSpec {
+    val ext = item.name.substringAfterLast('.', "").lowercase()
+    return when (item.category) {
+        MediaCategory.Images -> FileBadgeSpec(Icons.Rounded.Image, ext.uppercase().take(4).ifEmpty { null }, Color(0xFF00897B))
+        MediaCategory.Videos -> FileBadgeSpec(Icons.Rounded.Movie, ext.uppercase().take(4).ifEmpty { null }, Color(0xFFE53935))
+        MediaCategory.Audio -> FileBadgeSpec(Icons.Rounded.MusicNote, ext.uppercase().take(4).ifEmpty { "AUD" }, Color(0xFF8E24AA))
+        MediaCategory.Apks -> FileBadgeSpec(Icons.Rounded.Android, ext.uppercase().take(4).ifEmpty { "APK" }, Color(0xFF2E7D32))
+        MediaCategory.Archives -> FileBadgeSpec(Icons.Rounded.FolderZip, ext.uppercase().take(4).ifEmpty { "ZIP" }, Color(0xFFD97706))
+        MediaCategory.Code -> when (ext) {
+            "sh", "bash", "zsh", "fish", "ps1" -> FileBadgeSpec(Icons.Rounded.Terminal, ext.uppercase(), Color(0xFF1B8A5A))
+            "json", "yaml", "yml", "toml", "xml", "ini", "conf", "properties", "env" ->
+                FileBadgeSpec(Icons.Rounded.DataObject, ext.uppercase().take(4), Color(0xFF00838F))
+            "rs" -> FileBadgeSpec(Icons.Rounded.Code, "RS", Color(0xFFD84315))
+            "kt", "kts" -> FileBadgeSpec(Icons.Rounded.Code, "KT", Color(0xFF6A1B9A))
+            "py" -> FileBadgeSpec(Icons.Rounded.Code, "PY", Color(0xFF1565C0))
+            "js", "jsx", "mjs", "cjs" -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(3), Color(0xFFF59E0B))
+            "ts", "tsx" -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(3), Color(0xFF0284C7))
+            else -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(4).ifEmpty { "CODE" }, Color(0xFF3949AB))
+        }
+        MediaCategory.Docs -> when (ext) {
+            "pdf" -> FileBadgeSpec(Icons.Rounded.PictureAsPdf, "PDF", Color(0xFFC62828))
+            "csv", "tsv", "xls", "xlsx", "ods" -> FileBadgeSpec(Icons.Rounded.TableChart, ext.uppercase().take(4), Color(0xFF2E7D32))
+            "ppt", "pptx", "odp" -> FileBadgeSpec(Icons.Rounded.Slideshow, ext.uppercase().take(4), Color(0xFFEF6C00))
+            else -> FileBadgeSpec(Icons.Rounded.Description, ext.uppercase().take(4).ifEmpty { "DOC" }, Color(0xFF1E88E5))
+        }
+        MediaCategory.Other -> when (ext) {
+            "ttf", "otf", "woff", "woff2" -> FileBadgeSpec(Icons.Rounded.FontDownload, ext.uppercase().take(4), Color(0xFF5D4037))
+            "db", "sqlite", "sqlite3" -> FileBadgeSpec(Icons.Rounded.Storage, "DB", Color(0xFF00695C))
+            "so", "bin", "exe", "dll", "deb", "rpm", "img" -> FileBadgeSpec(Icons.Rounded.Memory, ext.uppercase().take(4), Color(0xFF546E7A))
+            else -> FileBadgeSpec(
+                Icons.Rounded.InsertDriveFile,
+                ext.takeIf { it.isNotEmpty() && it.length <= 4 && !item.name.startsWith('.') }?.uppercase(),
+                Color(0xFF607D8B),
+            )
+        }
+    }
+}
+
+@Composable
+fun FileTypeBadge(item: FileItem, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val spec = remember(item.name, item.category) { fileBadgeSpec(item) }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
+            .background(spec.tint.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = spec.icon,
+            contentDescription = null,
+            tint = spec.tint,
+            modifier = Modifier
+                .size(if (compact) 20.dp else 24.dp)
+                .padding(bottom = if (spec.badgeLabel != null) 4.dp else 0.dp),
+        )
+        spec.badgeLabel?.let { label ->
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = spec.tint,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (compact) 2.dp else 3.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontSize = if (compact) 7.sp else 8.sp,
+                    lineHeight = if (compact) 8.sp else 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
 }
 
 /**

@@ -103,11 +103,17 @@ object DemoMeshFixtures {
                 SearchEntryFilter.FILES -> !item.isDirectory
                 SearchEntryFilter.IMAGES -> !item.isDirectory && item.category == MediaCategory.Images
                 SearchEntryFilter.VIDEOS -> !item.isDirectory && item.category == MediaCategory.Videos
+                SearchEntryFilter.AUDIO -> !item.isDirectory && item.category == MediaCategory.Audio
                 SearchEntryFilter.DOCS -> !item.isDirectory && item.category == MediaCategory.Docs
+                SearchEntryFilter.CODE -> !item.isDirectory && item.category == MediaCategory.Code
                 SearchEntryFilter.ARCHIVES -> !item.isDirectory && item.category == MediaCategory.Archives
                 SearchEntryFilter.APKS -> !item.isDirectory && item.category == MediaCategory.Apks
             }
             if (!passesEntry) return@mapNotNull null
+            if (request.extensions.isNotEmpty()) {
+                if (item.isDirectory) return@mapNotNull null
+                if (item.name.substringAfterLast('.', "").lowercase() !in request.extensions) return@mapNotNull null
+            }
             if (beforeMs != null && item.modifiedEpochMs >= beforeMs) return@mapNotNull null
             if (afterMs != null && item.modifiedEpochMs <= afterMs) return@mapNotNull null
             if (request.scope == SearchScope.FOLDER && !request.folderPrefix.isNullOrBlank() &&

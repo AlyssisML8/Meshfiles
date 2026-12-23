@@ -194,6 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shared_roots,
         state_dir,
         is_rooted,
+        allow_root_su: false,
     };
 
     let mut running = start_server(cfg).await?;

@@ -3,9 +3,14 @@ package com.example.data.rust
 import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import com.example.data.contracts.FileItem
 import java.io.File
@@ -70,6 +75,147 @@ class VideoThumbnailCache(
             }
         } finally {
             mutexes.remove(key, mutex)
+        }
+    }
+
+    /** Extracts and caches embedded album art for audio files, or null if none. */
+    suspend fun loadAudioArt(item: FileItem, url: String, headers: Map<String, String>): File? {
+        if (url.isBlank() || item.isDirectory) return null
+        val key = "${keyFor(item)}_aud"
+        val out = File(dir, "$key.jpg")
+        val emptyMarker = File(dir, "$key.none")
+        if (out.isFile && out.length() > 0) {
+            out.setLastModified(System.currentTimeMillis())
+            return out
+        }
+        if (emptyMarker.isFile) return null
+        val mutex = mutexes.computeIfAbsent(key) { Mutex() }
+        try {
+            return mutex.withLock {
+                if (out.isFile && out.length() > 0) return@withLock out
+                if (emptyMarker.isFile) return@withLock null
+                val permits = if (item.isLocal) localPermits else remotePermits
+                permits.withPermit {
+                    withContext(Dispatchers.IO) {
+                        val bmp = extractAudioArtBitmap(url, headers)
+                        if (bmp == null) {
+                            runCatching { emptyMarker.createNewFile() }
+                            null
+                        } else {
+                            writeScaledBitmap(bmp, out)
+                        }
+                    }
+                }
+            }
+        } finally {
+            mutexes.remove(key, mutex)
+        }
+    }
+
+    /** Renders and caches page 1 of a local PDF file (up to 64 MB). */
+    suspend fun loadPdfThumb(item: FileItem, fileUriOrPath: String): File? {
+        if (!item.isLocal || item.isDirectory || fileUriOrPath.isBlank() || item.sizeBytes > 64L * 1024 * 1024) {
+            return null
+        }
+        val path = if (fileUriOrPath.startsWith("file:")) Uri.parse(fileUriOrPath).path else fileUriOrPath
+        if (path.isNullOrBlank()) return null
+        val key = "${keyFor(item)}_pdf"
+        val out = File(dir, "$key.jpg")
+        if (out.isFile && out.length() > 0) {
+            out.setLastModified(System.currentTimeMillis())
+            return out
+        }
+        val mutex = mutexes.computeIfAbsent(key) { Mutex() }
+        try {
+            return mutex.withLock {
+                if (out.isFile && out.length() > 0) return@withLock out
+                localPermits.withPermit {
+                    withContext(Dispatchers.IO) {
+                        val bmp = renderPdfFirstPage(File(path)) ?: return@withContext null
+                        writeScaledBitmap(bmp, out)
+                    }
+                }
+            }
+        } finally {
+            mutexes.remove(key, mutex)
+        }
+    }
+
+    private suspend fun writeScaledBitmap(bitmap: Bitmap, out: File): File? {
+        val scaled = scaleDown(bitmap, TARGET_PX)
+        try {
+            currentCoroutineContext().ensureActive()
+            dir.mkdirs()
+            val tmp = File(dir, "${out.name}.${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tmp).use { scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+                currentCoroutineContext().ensureActive()
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                throw e
+            } catch (_: Exception) {
+                tmp.delete()
+                return null
+            }
+            trimCache()
+            return out
+        } finally {
+            scaled.recycle()
+            if (scaled !== bitmap) bitmap.recycle()
+        }
+    }
+
+    private fun extractAudioArtBitmap(url: String, headers: Map<String, String>): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                retriever.setDataSource(url, headers)
+            } else {
+                val path = if (url.startsWith("file:")) Uri.parse(url).path ?: url else url
+                retriever.setDataSource(path)
+            }
+            val bytes = retriever.embeddedPicture ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / sample > TARGET_PX * 2 || bounds.outHeight / sample > TARGET_PX * 2) {
+                sample *= 2
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun renderPdfFirstPage(file: File): Bitmap? {
+        if (!file.isFile || !file.canRead()) return null
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        var page: PdfRenderer.Page? = null
+        return try {
+            pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+            if (renderer.pageCount <= 0) return null
+            page = renderer.openPage(0)
+            val pw = page.width.coerceAtLeast(1)
+            val ph = page.height.coerceAtLeast(1)
+            val scale = TARGET_PX.toFloat() / maxOf(pw, ph).toFloat()
+            val bmp = Bitmap.createBitmap((pw * scale).toInt().coerceAtLeast(1), (ph * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawColor(Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { page?.close() }
+            runCatching { renderer?.close() }
+            runCatching { pfd?.close() }
         }
     }
 
@@ -183,7 +329,7 @@ class VideoThumbnailCache(
     /** Oldest-first trim to [MAX_BYTES] (access time is refreshed on cache hits). */
     private fun trimCache() {
         try {
-            val files = dir.listFiles()?.filter { it.isFile && it.name.endsWith(".jpg") } ?: return
+            val files = dir.listFiles()?.filter { it.isFile && (it.name.endsWith(".jpg") || it.name.endsWith(".none")) } ?: return
             var total = files.sumOf { it.length() }
             if (total <= MAX_BYTES) return
             for (file in files.sortedBy { it.lastModified() }) {

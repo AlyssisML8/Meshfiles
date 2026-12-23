@@ -384,7 +384,9 @@ class RealSearchEngine(
         val category = when (request.entryFilter) {
             SearchEntryFilter.IMAGES -> "images"
             SearchEntryFilter.VIDEOS -> "videos"
+            SearchEntryFilter.AUDIO -> "audio"
             SearchEntryFilter.DOCS -> "docs"
+            SearchEntryFilter.CODE -> "code"
             SearchEntryFilter.ARCHIVES -> "archives"
             SearchEntryFilter.APKS -> "apks"
             else -> null
@@ -397,6 +399,7 @@ class RealSearchEngine(
         }
         val beforeMs = request.resolvedBeforeEpochMs()
         val afterMs = request.resolvedAfterEpochMs()
+        val extArray = JSONArray().apply { request.extensions.forEach { put(it) } }
         val queryJson = JSONObject()
             .put("q", request.query)
             .put("mode", mode)
@@ -408,6 +411,7 @@ class RealSearchEngine(
             .put("modified_before_ms", beforeMs ?: JSONObject.NULL)
             .put("modified_after_ms", afterMs ?: JSONObject.NULL)
             .put("modified_preset", modifiedPreset ?: JSONObject.NULL)
+            .put("extensions", extArray)
             .put("include_hidden", request.includeHidden)
             .put("limit", LOCAL_SEARCH_LIMIT)
             .toString()

@@ -1,0 +1,385 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use sha2::{Digest, Sha256};
+
+use crate::error::{MeshError, Result};
+use crate::security::is_virtual_kernel_path;
+use crate::types::{FileEntry, FileKind, MediaCategory};
+
+const MAX_STAGE_BYTES: u64 = 256 * 1024 * 1024;
+const STAGE_CACHE_LIMIT_BYTES: u64 = 384 * 1024 * 1024;
+
+struct SuSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+/// Persistent `su` shell managed by Rust. Every argument is POSIX single-quoted
+/// (`shell_quote`) so special characters can never escape into shell syntax.
+pub struct RootSu {
+    session: Mutex<Option<SuSession>>,
+    seq: AtomicU64,
+    stage_dir: PathBuf,
+}
+
+impl RootSu {
+    pub fn new(state_dir: impl AsRef<Path>) -> Self {
+        Self {
+            session: Mutex::new(None),
+            seq: AtomicU64::new(1),
+            stage_dir: state_dir.as_ref().join("root_cache"),
+        }
+    }
+
+    fn run_script(&self, body: &str) -> Result<Vec<String>> {
+        let id = self.seq.fetch_add(1, Ordering::Relaxed);
+        let ok_marker = format!("__MESH_OK_{id}__");
+        let err_marker = format!("__MESH_ERR_{id}__");
+        let payload = format!(
+            "{body}\nif [ $? -eq 0 ]; then printf '%s\\n' '{ok_marker}'; else printf '%s\\n' '{err_marker}'; fi\n"
+        );
+        let mut guard = self.session.lock().map_err(|e| MeshError::Server(e.to_string()))?;
+        if guard.is_none() {
+            *guard = Some(spawn_su_session()?);
+        }
+        let res = {
+            let sess = guard.as_mut().expect("session present");
+            exec_on_session(sess, &payload, &ok_marker, &err_marker)
+        };
+        if res.is_err() {
+            if let Some(mut dead) = guard.take() {
+                let _ = dead.child.kill();
+                let _ = dead.child.wait();
+            }
+        }
+        res
+    }
+
+    pub fn canonicalize(&self, path: &Path, must_exist: bool) -> Result<PathBuf> {
+        let raw = path.to_string_lossy();
+        if must_exist {
+            let q = shell_quote(&raw);
+            let lines = self.run_script(&format!(
+                "if [ -e {q} ] || [ -L {q} ]; then readlink -f {q}; else false; fi"
+            ))?;
+            let resolved = lines
+                .into_iter()
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| MeshError::NotFound(raw.to_string()))?;
+            return Ok(PathBuf::from(resolved));
+        }
+
+        let mut ancestor = path;
+        let mut tail = Vec::new();
+        while !ancestor.as_os_str().is_empty() {
+            let q = shell_quote(&ancestor.to_string_lossy());
+            if let Ok(lines) = self.run_script(&format!("if [ -e {q} ]; then readlink -f {q}; else false; fi")) {
+                if let Some(base) = lines.into_iter().next().filter(|s| !s.is_empty()) {
+                    let mut out = PathBuf::from(base.trim());
+                    for seg in tail.into_iter().rev() {
+                        out.push(seg);
+                    }
+                    return Ok(out);
+                }
+            }
+            let Some(name) = ancestor.file_name() else { break };
+            tail.push(name.to_os_string());
+            ancestor = match ancestor.parent() {
+                Some(p) => p,
+                None => break,
+            };
+        }
+        Err(MeshError::NotFound(raw.to_string()))
+    }
+
+    pub fn list_dir(&self, abs_dir: &Path, virtual_dir: &str, include_hidden: bool) -> Result<Vec<FileEntry>> {
+        let q_dir = shell_quote(&abs_dir.to_string_lossy());
+        let virtual_kernel = is_virtual_kernel_path(abs_dir);
+        let script = if !virtual_kernel {
+            format!(
+                "if [ -d {q_dir} ]; then \
+                   find {q_dir} -maxdepth 1 ! -path {q_dir} -exec stat -c '%f|%s|%Y|%n' {{}} + 2>/dev/null | \
+                   while IFS='|' read -r m sz mt p; do \
+                     t='n'; \
+                     if [ -L \"$p\" ]; then \
+                       if [ -d \"$p\" ]; then t='ld'; elif [ -f \"$p\" ]; then t='lf'; else t='lo'; fi; \
+                     fi; \
+                     printf '%s|%s|%s|%s|%s\\n' \"$t\" \"$m\" \"$sz\" \"$mt\" \"$p\"; \
+                   done; true; \
+                 else false; fi"
+            )
+        } else {
+            format!(
+                "if [ -d {q_dir} ]; then \
+                   find {q_dir} -maxdepth 1 ! -path {q_dir} -exec stat -c 'n|%f|%s|%Y|%n' {{}} + 2>/dev/null; true; \
+                 else false; fi"
+            )
+        };
+        let lines = self.run_script(&script)?;
+        let ancestor_hidden = virtual_dir.split('/').any(|s| s.starts_with('.'));
+        let mut entries = Vec::with_capacity(lines.len());
+        for line in lines {
+            let Some(mut entry) = parse_stat_line(&line, virtual_dir, ancestor_hidden) else { continue };
+            if !include_hidden && entry.hidden { continue; }
+            if virtual_kernel && entry.kind == FileKind::File {
+                entry.size_bytes = 0;
+            }
+            entries.push(entry);
+        }
+        entries.sort_by(|a, b| match (a.kind, b.kind) {
+            (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+            (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        });
+        Ok(entries)
+    }
+
+    pub fn stat_entry(&self, abs_path: &Path, virtual_path: &str) -> Result<FileEntry> {
+        let q = shell_quote(&abs_path.to_string_lossy());
+        let follow = !is_virtual_kernel_path(abs_path);
+        let script = if follow {
+            format!(
+                "if [ -e {q} ] || [ -L {q} ]; then \
+                   m=$(stat -c '%f|%s|%Y|%n' {q} 2>/dev/null) && \
+                   if [ -L {q} ]; then \
+                     if [ -d {q} ]; then t='ld'; elif [ -f {q} ]; then t='lf'; else t='lo'; fi; \
+                   else t='n'; fi && \
+                   printf '%s|%s\\n' \"$t\" \"$m\"; \
+                 else false; fi"
+            )
+        } else {
+            format!("stat -c 'n|%f|%s|%Y|%n' {q} 2>/dev/null")
+        };
+        let lines = self.run_script(&script)?;
+        let line = lines.into_iter().next().ok_or_else(|| MeshError::NotFound(virtual_path.into()))?;
+        let parent_virtual = virtual_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let ancestor_hidden = parent_virtual.split('/').any(|s| s.starts_with('.'));
+        parse_stat_line(&line, parent_virtual, ancestor_hidden)
+            .ok_or_else(|| MeshError::NotFound(virtual_path.into()))
+    }
+
+    /// Stages a root-only regular file into app-private `root_cache` (owned by app UID, mode 0600)
+    /// so ExoPlayer, Coil, PdfRenderer, HTTP Range streaming, and FileProvider can read it safely.
+    pub fn stage_regular_file(&self, abs_path: &Path) -> Result<PathBuf> {
+        if is_virtual_kernel_path(abs_path) {
+            return Err(MeshError::InvalidPath("virtual kernel files (/proc, /sys, /dev) cannot be opened".into()));
+        }
+        let q = shell_quote(&abs_path.to_string_lossy());
+        let lines = self.run_script(&format!("if [ -f {q} ]; then stat -L -c '%s|%Y' {q}; else false; fi"))?;
+        let meta = lines.into_iter().next().ok_or_else(|| MeshError::InvalidPath("not a regular file".into()))?;
+        let mut parts = meta.splitn(2, '|');
+        let size: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let mtime: u64 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        if size > MAX_STAGE_BYTES {
+            return Err(MeshError::InvalidPath("root file exceeds 256 MB staging cap".into()));
+        }
+        fs::create_dir_all(&self.stage_dir)?;
+        let mut hasher = Sha256::new();
+        hasher.update(abs_path.to_string_lossy().as_bytes());
+        hasher.update(size.to_le_bytes());
+        hasher.update(mtime.to_le_bytes());
+        let hash = hex::encode(hasher.finalize());
+        let ext = abs_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let staged = self.stage_dir.join(format!("{hash}{ext}"));
+        if staged.is_file() {
+            return Ok(staged);
+        }
+        let tmp = self.stage_dir.join(format!("{hash}.tmp"));
+        let q_state = shell_quote(&self.stage_dir.to_string_lossy());
+        let q_tmp = shell_quote(&tmp.to_string_lossy());
+        let q_dst = shell_quote(&staged.to_string_lossy());
+        let cmd = format!(
+            "__owner=$(stat -c '%u:%g' {q_state}) && cp -L {q} {q_tmp} && chown \"$__owner\" {q_tmp} && chmod 600 {q_tmp} && mv -f {q_tmp} {q_dst}"
+        );
+        if let Err(e) = self.run_script(&cmd) {
+            let _ = self.run_script(&format!("rm -f {q_tmp}"));
+            return Err(e);
+        }
+        trim_stage_cache(&self.stage_dir, STAGE_CACHE_LIMIT_BYTES);
+        Ok(staged)
+    }
+
+    pub fn create_dir(&self, abs_path: &Path) -> Result<()> {
+        self.run_script(&format!("mkdir -p {}", shell_quote(&abs_path.to_string_lossy()))).map(|_| ())
+    }
+
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        self.run_script(&format!(
+            "mv {} {}",
+            shell_quote(&from.to_string_lossy()),
+            shell_quote(&to.to_string_lossy())
+        ))
+        .map(|_| ())
+    }
+
+    pub fn copy(&self, from: &Path, to: &Path) -> Result<()> {
+        self.run_script(&format!(
+            "cp -a {} {}",
+            shell_quote(&from.to_string_lossy()),
+            shell_quote(&to.to_string_lossy())
+        ))
+        .map(|_| ())
+    }
+
+    pub fn remove(&self, abs_path: &Path) -> Result<()> {
+        let q = shell_quote(&abs_path.to_string_lossy());
+        self.run_script(&format!(
+            "if [ -L {q} ] || [ ! -d {q} ]; then rm -f {q}; else rm -rf {q}; fi"
+        ))
+        .map(|_| ())
+    }
+}
+
+fn spawn_su_session() -> Result<SuSession> {
+    let mut child = Command::new("su")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| MeshError::Server(format!("Root (su) unavailable: {e}")))?;
+    let stdin = child.stdin.take().ok_or_else(|| MeshError::Server("su stdin missing".into()))?;
+    let stdout = child.stdout.take().ok_or_else(|| MeshError::Server("su stdout missing".into()))?;
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(stderr);
+            let mut sink = String::new();
+            while r.read_line(&mut sink).unwrap_or(0) > 0 { sink.clear(); }
+        });
+    }
+    Ok(SuSession { child, stdin, stdout: BufReader::new(stdout) })
+}
+
+fn exec_on_session(sess: &mut SuSession, script: &str, ok_marker: &str, err_marker: &str) -> Result<Vec<String>> {
+    sess.stdin.write_all(script.as_bytes()).map_err(|e| MeshError::Server(format!("su write: {e}")))?;
+    sess.stdin.flush().map_err(|e| MeshError::Server(format!("su flush: {e}")))?;
+    let mut out = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if sess.stdout.read_line(&mut line).map_err(|e| MeshError::Server(format!("su read: {e}")))? == 0 {
+            return Err(MeshError::Unauthorized);
+        }
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed == ok_marker { return Ok(out); }
+        if trimmed == err_marker { return Err(MeshError::Server("Root operation failed".into())); }
+        out.push(trimmed.to_string());
+    }
+}
+
+pub(crate) fn shell_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' { out.push_str("'\\''"); } else { out.push(ch); }
+    }
+    out.push('\'');
+    out
+}
+
+pub(crate) fn parse_stat_line(line: &str, virtual_dir: &str, ancestor_hidden: bool) -> Option<FileEntry> {
+    let mut parts = line.splitn(5, '|');
+    let link_kind = parts.next()?;
+    let mode_hex = parts.next()?;
+    let size_bytes: u64 = parts.next()?.trim().parse().ok()?;
+    let mtime_secs: i64 = parts.next()?.trim().parse().ok()?;
+    let full_path = parts.next()?;
+    let name = Path::new(full_path).file_name()?.to_string_lossy().to_string();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let mode = u32::from_str_radix(mode_hex.trim(), 16).ok()?;
+    let fmt = mode & 0o170000;
+    let is_dir = match link_kind {
+        "ld" => true,
+        "lf" | "lo" => false,
+        _ => fmt == 0o040000,
+    };
+    let kind = if is_dir { FileKind::Directory } else { FileKind::File };
+    let mime = if is_dir {
+        "inode/directory".to_string()
+    } else if fmt == 0o020000 {
+        "inode/chardevice".to_string()
+    } else if fmt == 0o060000 {
+        "inode/blockdevice".to_string()
+    } else if fmt == 0o010000 {
+        "inode/fifo".to_string()
+    } else if fmt == 0o140000 {
+        "inode/socket".to_string()
+    } else {
+        mime_guess::from_path(&name).first_or_octet_stream().to_string()
+    };
+    let category = MediaCategory::from_name_and_mime(&name, &mime);
+    let hidden = name.starts_with('.') || ancestor_hidden;
+    let vpath = if virtual_dir.is_empty() {
+        name.clone()
+    } else {
+        format!("{virtual_dir}/{name}")
+    };
+    Some(FileEntry {
+        name,
+        path: vpath,
+        kind,
+        size_bytes: if is_dir { 0 } else { size_bytes },
+        modified_epoch_ms: mtime_secs.saturating_mul(1000),
+        mime_type: mime,
+        category,
+        hidden,
+        child_count: None,
+        visible_child_count: None,
+        total_child_count: None,
+    })
+}
+
+fn trim_stage_cache(dir: &Path, limit: u64) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            if !m.is_file() { return None; }
+            let t = m.modified().ok().and_then(|x| x.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            Some((e.path(), m.len(), t))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    if total <= limit { return; }
+    files.sort_by_key(|(_, _, t)| *t);
+    for (p, len, _) in files {
+        if total <= limit { break; }
+        if fs::remove_file(p).is_ok() { total = total.saturating_sub(len); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_quote_escapes_single_quotes_and_specials() {
+        assert_eq!(shell_quote("/data/a b/c'd$e;rm -rf /"), "'/data/a b/c'\\''d$e;rm -rf /'");
+    }
+
+    #[test]
+    fn parse_stat_line_handles_dirs_symlinks_and_pipes() {
+        let dir = parse_stat_line("ld|a1ff|4|1700000000|/sdcard", "root", false).unwrap();
+        assert_eq!(dir.kind, FileKind::Directory);
+        assert_eq!(dir.path, "root/sdcard");
+        let pipe_name = parse_stat_line("n|81a4|42|1700000000|/data/a|b.txt", "root/data", false).unwrap();
+        assert_eq!(pipe_name.name, "a|b.txt");
+        assert_eq!(pipe_name.size_bytes, 42);
+    }
+}

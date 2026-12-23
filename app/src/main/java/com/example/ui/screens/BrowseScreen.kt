@@ -361,16 +361,20 @@ fun BrowseScreen(
                                 isLocal = isLocal,
                                 cacheTier = tier,
                                 selected = selected,
-                                // Videos carry their media URL (file or peer /file):
-                                // the frame is extracted+cached client-side, the
-                                // peer /thumb endpoint cannot decode video.
-                                thumbnailUrl = when (item.category) {
-                                    MediaCategory.Images -> resolveThumbnailUrl(item)
-                                    MediaCategory.Videos -> resolveMediaUrl(item)
+                                thumbnailUrl = when {
+                                    item.isDirectory -> ""
+                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio ||
+                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        resolveMediaUrl(item)
                                     else -> ""
                                 },
-                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
-                                    item.category == MediaCategory.Videos
+                                thumbnailHeaders = if (!item.isDirectory && (
+                                        item.category == MediaCategory.Images ||
+                                        item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio
+                                    )
                                 ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
@@ -437,16 +441,20 @@ fun BrowseScreen(
                                 selected = selected,
                                 compact = compactDensity,
                                 sortField = state.sortField,
-                                // Videos carry their media URL (file or peer /file):
-                                // the frame is extracted+cached client-side, the
-                                // peer /thumb endpoint cannot decode video.
-                                thumbnailUrl = when (item.category) {
-                                    MediaCategory.Images -> resolveThumbnailUrl(item)
-                                    MediaCategory.Videos -> resolveMediaUrl(item)
+                                thumbnailUrl = when {
+                                    item.isDirectory -> ""
+                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio ||
+                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        resolveMediaUrl(item)
                                     else -> ""
                                 },
-                                thumbnailHeaders = if (item.category == MediaCategory.Images ||
-                                    item.category == MediaCategory.Videos
+                                thumbnailHeaders = if (!item.isDirectory && (
+                                        item.category == MediaCategory.Images ||
+                                        item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio
+                                    )
                                 ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
@@ -775,27 +783,40 @@ private fun FileThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    // Video frames come from the persistent 320px disk cache (extracted once,
-    // deduped + concurrency-capped there). produceState cancellation on
-    // leaving composition cancels the pending extraction await.
-    val videoThumbFile = if (!item.isDirectory && item.category == MediaCategory.Videos && url.isNotBlank()) {
-        produceState<File?>(initialValue = null, item.key, url, headers) {
-            val started = SystemClock.elapsedRealtime()
-            value = VideoThumbnails.get(context).load(item, url, headers)
-            if (BuildConfig.DEBUG) {
-                Log.d("MeshFilesBrowse", "video thumbnail ${SystemClock.elapsedRealtime() - started} ms path=${item.path}")
-            }
-        }.value
+    val isPdf = !item.isDirectory && item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)
+    val extractedThumbFile = if (!item.isDirectory && url.isNotBlank()) {
+        when {
+            item.category == MediaCategory.Videos ->
+                produceState<File?>(initialValue = null, item.key, url, headers) {
+                    val started = SystemClock.elapsedRealtime()
+                    value = VideoThumbnails.get(context).load(item, url, headers)
+                    if (BuildConfig.DEBUG) {
+                        Log.d("MeshFilesBrowse", "video thumbnail ${SystemClock.elapsedRealtime() - started} ms path=${item.path}")
+                    }
+                }.value
+            item.category == MediaCategory.Audio ->
+                produceState<File?>(initialValue = null, item.key, url, headers) {
+                    value = VideoThumbnails.get(context).loadAudioArt(item, url, headers)
+                }.value
+            isPdf ->
+                produceState<File?>(initialValue = null, item.key, url) {
+                    value = VideoThumbnails.get(context).loadPdfThumb(item, url)
+                }.value
+            else -> null
+        }
     } else null
 
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Icon(
-            imageVector = categoryIcon(item),
-            contentDescription = null,
-            tint = if (item.isDirectory) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(30.dp),
-        )
+    Box(modifier = modifier.clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+        if (item.isDirectory) {
+            Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(30.dp),
+            )
+        } else {
+            FileTypeBadge(item = item, modifier = Modifier.fillMaxSize())
+        }
         when {
             item.category == MediaCategory.Images && !item.isDirectory && url.isNotBlank() -> {
                 val request = remember(item.key, item.modifiedEpochMs, url, headers) {
@@ -811,16 +832,11 @@ private fun FileThumbnail(
                             onStart = { startedAt = SystemClock.elapsedRealtime() },
                             onSuccess = { _, _ ->
                                 if (BuildConfig.DEBUG) {
-                                    Log.d(
-                                        "MeshFilesBrowse",
-                                        "thumbnail ${SystemClock.elapsedRealtime() - startedAt} ms path=${item.path}",
-                                    )
+                                    Log.d("MeshFilesBrowse", "thumbnail ${SystemClock.elapsedRealtime() - startedAt} ms path=${item.path}")
                                 }
                             },
                             onError = { _, _ ->
-                                if (BuildConfig.DEBUG) {
-                                    Log.d("MeshFilesBrowse", "thumbnail failed path=${item.path}")
-                                }
+                                if (BuildConfig.DEBUG) Log.d("MeshFilesBrowse", "thumbnail failed path=${item.path}")
                             },
                         )
                         .build()
@@ -832,16 +848,16 @@ private fun FileThumbnail(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            item.category == MediaCategory.Videos && videoThumbFile != null -> {
+            extractedThumbFile != null -> {
                 AsyncImage(
-                    model = videoThumbFile,
+                    model = extractedThumbFile,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
         }
-        if (item.category == MediaCategory.Videos && videoThumbFile != null) {
+        if (item.category == MediaCategory.Videos && extractedThumbFile != null) {
             VideoPlayBadge(modifier = Modifier.align(Alignment.Center))
         }
     }

@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +30,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -48,11 +53,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +79,7 @@ import com.example.data.contracts.StartupMode
 import com.example.data.pairing.MagicDnsName
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.TailscaleAddress
+import com.example.service.BackgroundKeepAlive
 import com.example.service.ShizukuHelper
 import com.example.ui.LocalPairingUi
 import com.example.ui.util.FormatUtils
@@ -95,6 +106,8 @@ fun SettingsScreen(
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
     onSetUseMockDemo: (Boolean) -> Unit,
+    onSetRootBrowsing: (Boolean) -> Unit,
+    onSetKeepCpuAwake: (Boolean) -> Unit,
     onSetDeviceIdentity: (alias: String) -> Unit,
     onResetDeviceAlias: () -> Unit,
     onRefreshLocalPairing: () -> Unit,
@@ -103,6 +116,22 @@ fun SettingsScreen(
 ) {
     BackHandler { onClose() }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var bgRevision by remember { mutableIntStateOf(0) }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        bgRevision++
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) bgRevision++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val ignoringBatteryOpt = remember(bgRevision) { BackgroundKeepAlive.isIgnoringBatteryOptimizations(context) }
+    val bgRestricted = remember(bgRevision) { BackgroundKeepAlive.isBackgroundRestricted(context) }
+    val hasNotifPerm = remember(bgRevision) { BackgroundKeepAlive.hasNotificationPermission(context) }
+    val hasWakeLockPerm = remember { BackgroundKeepAlive.hasManifestPermission(context, Manifest.permission.WAKE_LOCK) }
     val shizukuStatus = remember { ShizukuHelper.check(context) }
     var showAddRoot by remember { mutableStateOf(false) }
     var showPairingQr by remember { mutableStateOf(false) }
@@ -230,7 +259,12 @@ fun SettingsScreen(
                             }
                             Switch(
                                 checked = settings.serverEnabled,
-                                onCheckedChange = onToggleServer,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    onToggleServer(enabled)
+                                },
                                 modifier = Modifier.testTag("settings_server_switch"),
                             )
                         }
@@ -252,6 +286,47 @@ fun SettingsScreen(
                         )
                         serverStatus.lastError?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (settings.serverEnabled && (!ignoringBatteryOpt || bgRestricted || !hasNotifPerm)) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (!hasNotifPerm) {
+                                            "Allow notifications so the background service isn't killed"
+                                        } else {
+                                            "Battery restriction may stop sharing a few minutes after screen-off"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                BackgroundKeepAlive.openBatteryOptimizationFix(context)
+                                            }
+                                        },
+                                    ) {
+                                        Text("Fix")
+                                    }
+                                }
+                            }
                         }
                         FilledTonalButton(
                             onClick = { showPairingQr = true },
@@ -465,6 +540,13 @@ fun SettingsScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("Copy pairing link")
                                 }
+                                ToggleRow(
+                                    "Keep CPU awake while sharing",
+                                    if (hasWakeLockPerm) "Prevents aggressive OEM sleep (uses more battery)"
+                                    else "Add WAKE_LOCK permission in AndroidManifest.xml to enable",
+                                    settings.keepCpuAwake,
+                                    onSetKeepCpuAwake,
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -567,6 +649,13 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        ToggleRow(
+                            "Root browsing (/)",
+                            "Requires su · Safely skips /proc, /sys, /dev during indexing",
+                            settings.rootBrowsingEnabled,
+                            onSetRootBrowsing,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                         sharedRoots.forEach { root ->
                             Row(
                                 modifier = Modifier

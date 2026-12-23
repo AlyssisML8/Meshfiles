@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 use subtle::ConstantTimeEq;
 
 use crate::error::{MeshError, Result};
+use crate::root_su::RootSu;
 use crate::types::SharedRoot;
 
 /// Constant-time shared-token check supporting either `X-MeshFiles-Token`
@@ -142,4 +143,127 @@ pub fn resolve_confined_path(
         format!("{}/{rel}", root.id)
     };
     Ok((root, verified, normalized_virtual))
+}
+
+/// Virtual kernel filesystems that must never be indexed or streamed as regular files.
+pub fn is_virtual_kernel_path(abs_path: &Path) -> bool {
+    const PREFIXES: [&str; 6] = ["/proc", "/sys", "/dev", "/acct", "/config", "/d"];
+    PREFIXES.iter().any(|p| abs_path == Path::new(p) || abs_path.starts_with(p))
+}
+
+/// Duplicate Android storage mount mirrors that cause recursive loops or double indexing under `/`.
+pub fn is_android_duplicate_mount(abs_path: &Path) -> bool {
+    const PREFIXES: [&str; 7] = [
+        "/mnt/runtime",
+        "/mnt/user",
+        "/mnt/pass_through",
+        "/mnt/androidwritable",
+        "/mnt/installer",
+        "/mnt/full",
+        "/storage/self",
+    ];
+    PREFIXES.iter().any(|p| abs_path == Path::new(p) || abs_path.starts_with(p))
+}
+
+/// Reads `/proc/mounts` (pure std) to collect kernel pseudo-filesystem mount points.
+pub fn load_virtual_mount_points() -> Vec<PathBuf> {
+    let Ok(raw) = std::fs::read_to_string("/proc/mounts") else {
+        return Vec::new();
+    };
+    const PSEUDO_FS: [&str; 19] = [
+        "proc", "sysfs", "devtmpfs", "devpts", "debugfs", "tracefs", "securityfs", "selinuxfs",
+        "pstore", "bpf", "cgroup", "cgroup2", "configfs", "fusectl", "binder", "mqueue",
+        "hugetlbfs", "autofs", "efivarfs",
+    ];
+    raw.lines()
+        .filter_map(|line| {
+            let mut cols = line.split_whitespace();
+            let _src = cols.next()?;
+            let target = cols.next()?;
+            let fstype = cols.next()?;
+            if PSEUDO_FS.contains(&fstype) {
+                Some(PathBuf::from(target.replace("\\040", " ")))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Blocks destructive mutations on virtual kernel paths and top-level OS partitions under `root`.
+pub fn is_protected_os_root_path(virtual_path: &str) -> bool {
+    let clean = virtual_path.trim_matches('/');
+    if clean == "root" {
+        return true;
+    }
+    let Some(rel) = clean.strip_prefix("root/") else {
+        return false;
+    };
+    if rel.is_empty() {
+        return true;
+    }
+    if rel == "proc" || rel.starts_with("proc/")
+        || rel == "sys" || rel.starts_with("sys/")
+        || rel == "dev" || rel.starts_with("dev/")
+        || rel == "acct" || rel.starts_with("acct/")
+        || rel == "config" || rel.starts_with("config/")
+    {
+        return true;
+    }
+    !rel.contains('/')
+        && matches!(
+            rel,
+            "system" | "vendor" | "product" | "system_ext" | "odm" | "apex" | "data"
+                | "storage" | "mnt" | "etc" | "bin" | "lib" | "lib64" | "linkerconfig"
+                | "sdcard" | "d"
+        )
+}
+
+/// Like `resolve_confined_path`, falling back to `RootSu::canonicalize` on `PermissionDenied`
+/// while preserving strict `starts_with(&root_canon)` confinement.
+pub fn resolve_confined_path_with_su(
+    roots: &[SharedRoot],
+    virtual_path: &str,
+    must_exist: bool,
+    root_su: Option<&RootSu>,
+) -> Result<(SharedRoot, PathBuf, String)> {
+    match resolve_confined_path(roots, virtual_path, must_exist) {
+        Ok(ok) => Ok(ok),
+        Err(orig_err) => {
+            let Some(su) = root_su else {
+                return Err(orig_err);
+            };
+            let cleaned = sanitize_virtual_path(virtual_path)?;
+            if cleaned.is_empty() {
+                return Err(MeshError::InvalidPath("root id required".into()));
+            }
+            let (root_id, rel) = cleaned.split_once('/').unwrap_or((cleaned.as_str(), ""));
+            let root = roots
+                .iter()
+                .find(|r| r.id == root_id)
+                .cloned()
+                .ok_or_else(|| MeshError::NotFound(format!("unknown shared root: {root_id}")))?;
+            if root.path != "/" && root.id != "root" {
+                return Err(orig_err);
+            }
+            let root_canon = std::fs::canonicalize(&root.path)
+                .map_err(|e| MeshError::NotFound(format!("shared root unavailable: {e}")))?;
+            let mut candidate = root_canon.clone();
+            if !rel.is_empty() {
+                for comp in Path::new(rel).components() {
+                    match comp {
+                        Component::Normal(seg) => candidate.push(seg),
+                        Component::CurDir => {}
+                        _ => return Err(MeshError::PathEscape),
+                    }
+                }
+            }
+            let verified = su.canonicalize(&candidate, must_exist)?;
+            if !verified.starts_with(&root_canon) {
+                return Err(MeshError::PathEscape);
+            }
+            let norm = if rel.is_empty() { root.id.clone() } else { format!("{}/{rel}", root.id) };
+            Ok((root, verified, norm))
+        }
+    }
 }

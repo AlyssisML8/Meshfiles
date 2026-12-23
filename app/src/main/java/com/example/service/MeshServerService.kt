@@ -1,5 +1,7 @@
 package com.example.service
 
+import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,8 +10,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -34,6 +41,9 @@ class MeshServerService : Service() {
     private var tickerJob: Job? = null
     private var reloadJob: Job? = null
     private var startTimeMs: Long = 0L
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,6 +77,8 @@ class MeshServerService : Service() {
                 )
                 // No rebuildLocalIndex() here: Rust start_local_server() already
                 // configured the shared indexer and kicked off its rebuild.
+                acquireKeepAliveLocks(app.container.settings.value.keepCpuAwake)
+                registerNetworkWatcher(srv)
                 watchRustConfig(app, srv)
                 tickerJob?.cancel()
                 tickerJob = serviceScope.launch {
@@ -117,19 +129,108 @@ class MeshServerService : Service() {
     private fun watchRustConfig(app: MeshFilesApp, rust: RustLocalServer) {
         reloadJob?.cancel()
         reloadJob = serviceScope.launch {
-            combine(app.container.settings, app.container.sharedRoots) { _, _ -> rust.configJson() }
+            combine(app.container.settings, app.container.sharedRoots) { s, _ ->
+                s.keepCpuAwake to rust.configJson()
+            }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
+                .collect { (keepAwake, _) ->
+                    syncCpuWakeLock(keepAwake)
                     runCatching { rust.reload() }
                         .onFailure { Log.w(TAG, "Rust config reload failed", it) }
                 }
         }
     }
 
+    private fun acquireKeepAliveLocks(keepCpuAwake: Boolean) {
+        if (wifiLock == null) {
+            runCatching {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "meshfiles:server_wifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.onFailure { Log.w(TAG, "WifiLock unavailable", it) }
+        }
+        syncCpuWakeLock(keepCpuAwake)
+    }
+
+    private fun syncCpuWakeLock(enabled: Boolean) {
+        if (!enabled) {
+            runCatching { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() }
+            cpuWakeLock = null
+            return
+        }
+        if (!BackgroundKeepAlive.hasManifestPermission(this, Manifest.permission.WAKE_LOCK)) return
+        if (cpuWakeLock == null) {
+            runCatching {
+                val pm = getSystemService(PowerManager::class.java)
+                cpuWakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "meshfiles:server_cpu")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }.onFailure { Log.w(TAG, "WakeLock unavailable", it) }
+        }
+    }
+
+    private fun releaseKeepAliveLocks() {
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
+        runCatching { if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release() }
+        cpuWakeLock = null
+    }
+
+    private fun registerNetworkWatcher(rust: RustLocalServer) {
+        if (networkCallback != null) return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                serviceScope.launch {
+                    delay(400)
+                    runCatching { rust.reload() }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkWatcher() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val app = application as MeshFilesApp
+        if (!app.container.settings.value.serverEnabled) return
+        // Schedule immediate resurrection if an OEM kills the service when the task is swiped away.
+        runCatching {
+            val am = getSystemService(AlarmManager::class.java) ?: return
+            val pi = PendingIntent.getBroadcast(
+                applicationContext,
+                4402,
+                Intent(applicationContext, BootReceiver::class.java).setAction(ACTION_RESTART_SERVER),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1_200L, pi)
+        }
+    }
+
     private fun stopServerAndSelf() {
         tickerJob?.cancel()
         reloadJob?.cancel()
+        unregisterNetworkWatcher()
+        releaseKeepAliveLocks()
         localServer?.stop()
         localServer = null
         val app = application as MeshFilesApp
@@ -145,6 +246,8 @@ class MeshServerService : Service() {
     override fun onDestroy() {
         tickerJob?.cancel()
         reloadJob?.cancel()
+        unregisterNetworkWatcher()
+        releaseKeepAliveLocks()
         localServer?.stop()
         localServer = null
         super.onDestroy()
@@ -193,6 +296,7 @@ class MeshServerService : Service() {
         private const val NOTIF_ID = 4401
         private const val TAG = "MeshServerService"
         const val ACTION_STOP = "com.example.meshfiles.ACTION_STOP_SERVER"
+        const val ACTION_RESTART_SERVER = "com.example.meshfiles.ACTION_RESTART_SERVER"
 
         fun start(context: Context) {
             val intent = Intent(context, MeshServerService::class.java)

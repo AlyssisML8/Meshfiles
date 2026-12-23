@@ -40,13 +40,12 @@ class RustLocalServer(
     fun configJson(port: Int = settingsProvider().serverPort): String {
         val s = settingsProvider()
         val roots = JSONArray()
-        rootsProvider().filter { it.enabled }.forEach { r ->
-            roots.put(
-                JSONObject()
-                    .put("id", r.id)
-                    .put("label", r.label)
-                    .put("path", r.path)
-            )
+        val enabledRoots = rootsProvider().filter { it.enabled }
+        enabledRoots.forEach { r ->
+            roots.put(JSONObject().put("id", r.id).put("label", r.label).put("path", r.path))
+        }
+        if (s.rootBrowsingEnabled && enabledRoots.none { it.id == "root" || it.path == "/" }) {
+            roots.put(JSONObject().put("id", "root").put("label", "Root (/)").put("path", "/"))
         }
         return JSONObject()
             .put("bind_addr", "0.0.0.0")
@@ -56,7 +55,8 @@ class RustLocalServer(
             .put("advertised_address", TailscaleAddress.advertisedHost(s))
             .put("shared_roots", roots)
             .put("state_dir", stateDir.absolutePath)
-            .put("is_rooted", false)
+            .put("is_rooted", s.rootBrowsingEnabled)
+            .put("allow_root_su", s.rootBrowsingEnabled)
             .toString()
     }
 

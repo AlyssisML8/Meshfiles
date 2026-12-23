@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::error::{MeshError, Result};
+use crate::security::{
+    is_android_duplicate_mount, is_virtual_kernel_path, load_virtual_mount_points,
+};
 use crate::types::{
     FileEntry, FileKind, HighlightSpan, MediaCategory, ModifiedDatePreset, SearchHit, SearchMode,
     SearchQuery, SearchResponse, SearchScope, SharedRoot,
@@ -222,7 +225,8 @@ pub(crate) fn deduplicate_roots(roots: &[SharedRoot]) -> Vec<SharedRoot> {
             let Some(other_canon) = other else {
                 return false;
             };
-            canon != other_canon && canon.starts_with(other_canon)
+            // Never let `/` swallow explicit user roots like `/storage/emulated/0`.
+            *other_canon != Path::new("/") && canon != other_canon && canon.starts_with(other_canon)
         });
         if has_ancestor {
             continue;
@@ -246,17 +250,27 @@ pub struct FileIndexer {
     version: Arc<AtomicU64>,
     rebuilding: Arc<AtomicBool>,
     max_entries: usize,
+    skip_root_scan: bool,
     /// Whether the current index generation was capped at `max_entries`.
     truncated: Arc<AtomicBool>,
 }
 
 impl FileIndexer {
     pub fn new(roots: Vec<SharedRoot>, state_dir: impl AsRef<Path>) -> Self {
-        Self::with_max_entries(roots, state_dir, MAX_INDEX_ENTRIES)
+        Self::with_options(roots, state_dir, MAX_INDEX_ENTRIES, false)
     }
 
     /// Like [`Self::new`] but with an explicit entry cap (tests use a small cap).
     pub fn with_max_entries(roots: Vec<SharedRoot>, state_dir: impl AsRef<Path>, max_entries: usize) -> Self {
+        Self::with_options(roots, state_dir, max_entries, false)
+    }
+
+    pub fn with_options(
+        roots: Vec<SharedRoot>,
+        state_dir: impl AsRef<Path>,
+        max_entries: usize,
+        skip_root_scan: bool,
+    ) -> Self {
         let snapshot_path = state_dir.as_ref().join("index.snapshot.zst");
         let deduped = deduplicate_roots(&roots);
         Self {
@@ -267,8 +281,13 @@ impl FileIndexer {
             version: Arc::new(AtomicU64::new(0)),
             rebuilding: Arc::new(AtomicBool::new(false)),
             max_entries,
+            skip_root_scan,
             truncated: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn skip_root_scan(&self) -> bool {
+        self.skip_root_scan
     }
 
     pub fn roots(&self) -> Vec<SharedRoot> {
@@ -483,8 +502,9 @@ impl FileIndexer {
     pub async fn rebuild(&self) -> Result<usize> {
         let roots = self.roots.clone();
         let max_entries = self.max_entries;
+        let skip_root_scan = self.skip_root_scan;
         let (scanned, scanned_truncated) =
-            tokio::task::spawn_blocking(move || scan_roots(&roots, max_entries))
+            tokio::task::spawn_blocking(move || scan_roots(&roots, max_entries, skip_root_scan))
                 .await
                 .map_err(|e| MeshError::Server(e.to_string()))?;
         let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(scanned)))
@@ -647,6 +667,13 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
         (None, Some(b)) => Some(b),
         (None, None) => None,
     };
+    let ext_suffixes: Vec<String> = query
+        .extensions
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(".{s}"))
+        .collect();
 
     let passes = |i: usize| -> bool {
         let e = &entries[i];
@@ -672,6 +699,11 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
             if e.kind == FileKind::Directory || e.category != cat {
                 return false;
             }
+        }
+        if !ext_suffixes.is_empty()
+            && (e.kind == FileKind::Directory || !ext_suffixes.iter().any(|s| lower[i].ends_with(s.as_str())))
+        {
+            return false;
         }
         if let (Some(prefix), Some(prefix_slash)) = (&folder_prefix, &folder_prefix_slash) {
             if e.path != *prefix && !e.path.starts_with(prefix_slash.as_str()) {
@@ -790,20 +822,33 @@ fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Ve
     Ok((q, total_matches, hits))
 }
 
-fn scan_roots(roots: &[SharedRoot], max_entries: usize) -> (Vec<FileEntry>, bool) {
-    let deduped = deduplicate_roots(roots);
+fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) -> (Vec<FileEntry>, bool) {
+    let mut deduped = deduplicate_roots(roots);
+    // Scan explicit user roots before `/` so user files are indexed first and bind mounts deduplicate cleanly.
+    deduped.sort_by_key(|r| r.path == "/" || r.id == "root");
+    let virtual_mounts: HashSet<PathBuf> = load_virtual_mount_points().into_iter().collect();
     let mut results = Vec::new();
     let mut truncated = false;
-    // Canonical directories already descended into across all shared roots.
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
+    #[cfg(unix)]
+    let mut visited_dev_ino: HashSet<(u64, u64)> = HashSet::new();
+
     'roots: for root in &deduped {
+        if skip_root_scan && (root.path == "/" || root.id == "root") {
+            continue;
+        }
         let Ok(root_canon) = fs::canonicalize(&root.path) else {
             continue;
         };
         if !visited_dirs.insert(root_canon.clone()) {
             continue;
         }
-        // Stack of (absolute directory, its path relative to the root, per component).
+        #[cfg(unix)]
+        if let Ok(meta) = fs::symlink_metadata(&root_canon) {
+            use std::os::unix::fs::MetadataExt;
+            visited_dev_ino.insert((meta.dev(), meta.ino()));
+        }
+        let scanning_system_root = root_canon == Path::new("/");
         let mut stack: Vec<(PathBuf, Vec<String>)> = vec![(root_canon.clone(), Vec::new())];
         while let Some((dir, rel_components)) = stack.pop() {
             let Ok(read_dir) = fs::read_dir(&dir) else {
@@ -815,26 +860,47 @@ fn scan_roots(roots: &[SharedRoot], max_entries: usize) -> (Vec<FileEntry>, bool
                     break 'roots;
                 }
                 let path = child.path();
+                if is_virtual_kernel_path(&path) || virtual_mounts.contains(&path) {
+                    continue;
+                }
+                if scanning_system_root && is_android_duplicate_mount(&path) {
+                    continue;
+                }
                 // DirEntry metadata does not follow symlinks, like symlink_metadata.
                 let Ok(meta) = child.metadata() else {
                     continue;
                 };
-                // Skip symlinks to prevent escaping shared roots (and symlink cycles).
+                // Skip symlinks and non-regular special files (FIFOs, sockets, device nodes).
                 if meta.file_type().is_symlink() {
                     continue;
                 }
-                let name = child.file_name().to_string_lossy().to_string();
                 let is_dir = meta.is_dir();
+                if !is_dir && !meta.is_file() {
+                    continue;
+                }
+                let name = child.file_name().to_string_lossy().to_string();
                 if is_dir && is_junk_dir_name(&name) {
                     continue;
                 }
                 let mut descend = false;
                 if is_dir {
                     if let Ok(canon) = fs::canonicalize(&path) {
-                        if visited_dirs.contains(&canon) {
+                        if is_virtual_kernel_path(&canon) || virtual_mounts.contains(&canon) {
                             continue;
                         }
-                        visited_dirs.insert(canon);
+                        if scanning_system_root && is_android_duplicate_mount(&canon) {
+                            continue;
+                        }
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::MetadataExt;
+                            if !visited_dev_ino.insert((meta.dev(), meta.ino())) {
+                                continue;
+                            }
+                        }
+                        if !visited_dirs.insert(canon) {
+                            continue;
+                        }
                         descend = true;
                     }
                 }
@@ -999,6 +1065,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
+            extensions: Vec::new(),
             include_hidden: false,
             limit: 100,
         };
@@ -1060,6 +1127,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
+                extensions: Vec::new(),
                 include_hidden: false,
                 limit: 100,
             };
@@ -1087,6 +1155,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
+            extensions: Vec::new(),
             include_hidden: true,
             limit: 100,
         };
@@ -1118,7 +1187,7 @@ mod tests {
             path: root.to_string_lossy().to_string(),
         }];
 
-        let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES);
+        let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES, false);
         assert!(!truncated);
         // 4 keepers + sub + sub/real.txt; junk dirs and the symlink are not indexed.
         assert_eq!(entries.len(), 6, "{entries:?}");
@@ -1127,7 +1196,7 @@ mod tests {
             && !e.path.contains(".thumbnails")
             && !e.path.contains("loop")));
 
-        let (capped, truncated) = scan_roots(&roots, 3);
+        let (capped, truncated) = scan_roots(&roots, 3, false);
         assert!(truncated);
         assert_eq!(capped.len(), 3);
     }
@@ -1163,6 +1232,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
+            extensions: Vec::new(),
             include_hidden: false,
             limit: 10,
         };
@@ -1223,6 +1293,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
+                extensions: Vec::new(),
                 include_hidden: false,
                 limit: 100,
             })
@@ -1269,6 +1340,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
+            extensions: Vec::new(),
             include_hidden: false,
             limit: 100,
         };
@@ -1295,10 +1367,16 @@ mod tests {
         let after_hits = search_index(&index, &after_q).unwrap().2;
         assert_eq!(after_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
 
-        let mut preset_q = base;
+        let mut preset_q = base.clone();
         preset_q.modified_preset = Some(ModifiedDatePreset::Last24Hours);
         let preset_hits = search_index(&index, &preset_q).unwrap().2;
         assert_eq!(preset_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
+
+        let mut ext_q = base;
+        ext_q.extensions = vec![".ZIP".into(), "apk".into()];
+        let ext_hits = search_index(&index, &ext_q).unwrap().2;
+        assert_eq!(ext_hits.len(), 2);
+        assert!(ext_hits.iter().all(|h| h.entry.kind == FileKind::File));
     }
 
     #[test]
@@ -1408,7 +1486,7 @@ mod bench {
 
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, include_hidden: false, limit: 100 }
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), include_hidden: false, limit: 100 }
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse
