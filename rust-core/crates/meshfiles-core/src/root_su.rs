@@ -109,36 +109,31 @@ impl RootSu {
     pub fn list_dir(&self, abs_dir: &Path, virtual_dir: &str, include_hidden: bool) -> Result<Vec<FileEntry>> {
         let q_dir = shell_quote(&abs_dir.to_string_lossy());
         let virtual_kernel = is_virtual_kernel_path(abs_dir);
-        let script = if !virtual_kernel {
-            format!(
-                "if [ -d {q_dir} ]; then \
-                   find {q_dir} -maxdepth 1 ! -path {q_dir} -exec stat -c '%f|%s|%Y|%n' {{}} + 2>/dev/null | \
-                   while IFS='|' read -r m sz mt p; do \
-                     t='n'; \
-                     if [ -L \"$p\" ]; then \
-                       if [ -d \"$p\" ]; then t='ld'; elif [ -f \"$p\" ]; then t='lf'; else t='lo'; fi; \
-                     fi; \
-                     printf '%s|%s|%s|%s|%s\\n' \"$t\" \"$m\" \"$sz\" \"$mt\" \"$p\"; \
-                   done; true; \
-                 else false; fi"
-            )
-        } else {
-            format!(
-                "if [ -d {q_dir} ]; then \
-                   find {q_dir} -maxdepth 1 ! -path {q_dir} -exec stat -c 'n|%f|%s|%Y|%n' {{}} + 2>/dev/null; true; \
-                 else false; fi"
-            )
-        };
+        let script = format!(
+            "d=$(readlink -f {q_dir} 2>/dev/null) || false; \
+             if [ -n \"$d\" ] && [ -d \"$d\" ]; then \
+               find \"$d\" -maxdepth 1 ! -path \"$d\" -exec stat -c '%f|%s|%Y|%n' {{}} + 2>/dev/null; true; \
+             else false; fi"
+        );
         let lines = self.run_script(&script)?;
         let ancestor_hidden = virtual_dir.split('/').any(|s| s.starts_with('.'));
         let mut entries = Vec::with_capacity(lines.len());
+        let mut symlink_indices: Vec<(usize, String)> = Vec::new();
         for line in lines {
-            let Some(mut entry) = parse_stat_line(&line, virtual_dir, ancestor_hidden) else { continue };
+            let Some((mut entry, full_path, is_symlink)) = parse_raw_stat_line(&line, virtual_dir, ancestor_hidden) else {
+                continue;
+            };
             if !include_hidden && entry.hidden { continue; }
             if virtual_kernel && entry.kind == FileKind::File {
                 entry.size_bytes = 0;
             }
+            if is_symlink && !virtual_kernel {
+                symlink_indices.push((entries.len(), full_path));
+            }
             entries.push(entry);
+        }
+        if !symlink_indices.is_empty() {
+            self.resolve_symlink_kinds(&mut entries, &symlink_indices);
         }
         entries.sort_by(|a, b| match (a.kind, b.kind) {
             (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
@@ -146,6 +141,36 @@ impl RootSu {
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         });
         Ok(entries)
+    }
+
+    fn resolve_symlink_kinds(&self, entries: &mut [FileEntry], symlinks: &[(usize, String)]) {
+        let mut path_to_idx: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (idx, p) in symlinks {
+            path_to_idx.entry(p.as_str()).or_default().push(*idx);
+        }
+        for chunk in symlinks.chunks(150) {
+            let mut cmd = String::from("stat -L -c '%f|%n'");
+            for (_, p) in chunk {
+                cmd.push(' ');
+                cmd.push_str(&shell_quote(p));
+            }
+            cmd.push_str(" 2>/dev/null; true");
+            if let Ok(lines) = self.run_script(&cmd) {
+                for line in lines {
+                    let Some((mode_hex, full_path)) = line.split_once('|') else { continue };
+                    let Ok(mode) = u32::from_str_radix(mode_hex.trim(), 16) else { continue };
+                    if (mode & 0o170000) == 0o040000 {
+                        if let Some(indices) = path_to_idx.get(full_path) {
+                            for &idx in indices {
+                                entries[idx].kind = FileKind::Directory;
+                                entries[idx].mime_type = "inode/directory".to_string();
+                                entries[idx].size_bytes = 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Live folder search under `abs_dir` for `SearchScope::Folder` inside `root`.
@@ -214,16 +239,32 @@ impl RootSu {
         }
 
         let q_dir = shell_quote(&abs_dir.to_string_lossy());
-        let max_depth = if abs_dir == Path::new("/") { 4 } else { 8 };
-        let find_script = format!(
-            "if [ -d {q_dir} ]; then \
-               find {q_dir} -maxdepth 1 ! -path {q_dir} -print 2>/dev/null; \
-               find {q_dir} -mindepth 2 -maxdepth {max_depth} \\( {prune_expr} \\) -prune -o -print 2>/dev/null | head -n 50000; \
-               true; \
-             else false; fi"
-        );
+        let has_post_filters = query.kind.is_some()
+            || query.category.is_some()
+            || query.modified_before_ms.is_some()
+            || query.modified_after_ms.is_some()
+            || query.modified_preset.is_some();
+        let fast_empty = q.is_empty() && exts.is_empty() && !has_post_filters;
+        let max_depth = if abs_dir == Path::new("/") { 3 } else { 6 };
+        let line_cap = if fast_empty { 300 } else { 20_000 };
+        let find_script = if fast_empty {
+            format!(
+                "if [ -d {q_dir} ]; then \
+                   find {q_dir} -maxdepth 1 ! -path {q_dir} -print 2>/dev/null | head -n {line_cap}; \
+                   true; \
+                 else false; fi"
+            )
+        } else {
+            format!(
+                "if [ -d {q_dir} ]; then \
+                   find {q_dir} -maxdepth 1 ! -path {q_dir} -print 2>/dev/null; \
+                   find {q_dir} -mindepth 2 -maxdepth {max_depth} \\( {prune_expr} \\) -prune -o -print 2>/dev/null | head -n {line_cap}; \
+                   true; \
+                 else false; fi"
+            )
+        };
         let raw_paths = self.run_script(&find_script)?;
-        let truncated = raw_paths.len() >= 50_000;
+        let truncated = !fast_empty && raw_paths.len() >= line_cap;
 
         let ancestor_hidden = virtual_dir.split('/').any(|s| s.starts_with('.'));
         let mut seen: HashSet<String> = HashSet::new();
@@ -270,37 +311,42 @@ impl RootSu {
                     format!("{virtual_dir}/{rel_str}")
                 };
                 candidates.push((full_trim.to_string(), vpath));
-                if candidates.len() >= 1000 { break; }
+                let cap = if has_post_filters { 450 } else { query.limit.clamp(1, 200) };
+                if candidates.len() >= cap { break; }
             }
         }
 
         let mut entries: Vec<FileEntry> = Vec::with_capacity(candidates.len());
         let mut vmap: HashMap<String, String> = candidates.iter().cloned().collect();
-        for chunk in candidates.chunks(100) {
-            let mut cmd = String::from("for p in");
+        let mut symlinks: Vec<(usize, String)> = Vec::new();
+        for chunk in candidates.chunks(150) {
+            let mut cmd = String::from("stat -c '%f|%s|%Y|%n'");
             for (abs, _) in chunk {
                 cmd.push(' ');
                 cmd.push_str(&shell_quote(abs));
             }
-            cmd.push_str(
-                "; do m=$(stat -c '%f|%s|%Y|%n' \"$p\" 2>/dev/null) || continue; \
-                 t='n'; if [ -L \"$p\" ]; then if [ -d \"$p\" ]; then t='ld'; elif [ -f \"$p\" ]; then t='lf'; else t='lo'; fi; fi; \
-                 printf '%s|%s\\n' \"$t\" \"$m\"; done; true",
-            );
+            cmd.push_str(" 2>/dev/null; true");
             if let Ok(lines) = self.run_script(&cmd) {
                 for line in lines {
-                    let Some(mut e) = parse_stat_line(&line, virtual_dir, ancestor_hidden) else { continue };
-                    let full_p = line.splitn(5, '|').nth(4).unwrap_or("");
-                    if let Some(vp) = vmap.remove(full_p) {
+                    let Some((mut e, full_p, is_sym)) = parse_raw_stat_line(&line, virtual_dir, ancestor_hidden) else {
+                        continue;
+                    };
+                    if let Some(vp) = vmap.remove(full_p.as_str()) {
                         e.path = vp;
                         e.hidden = ancestor_hidden || e.path.split('/').any(|s| s.starts_with('.'));
                     }
-                    if is_virtual_kernel_path(Path::new(full_p)) && e.kind == FileKind::File {
+                    if is_virtual_kernel_path(Path::new(&full_p)) && e.kind == FileKind::File {
                         e.size_bytes = 0;
+                    }
+                    if is_sym {
+                        symlinks.push((entries.len(), full_p));
                     }
                     entries.push(e);
                 }
             }
+        }
+        if !symlinks.is_empty() {
+            self.resolve_symlink_kinds(&mut entries, &symlinks);
         }
 
         let lower: Vec<String> = entries.iter().map(|e| e.name.to_lowercase()).collect();
@@ -485,6 +531,61 @@ pub(crate) fn shell_quote(s: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+pub(crate) fn parse_raw_stat_line(
+    line: &str,
+    virtual_dir: &str,
+    ancestor_hidden: bool,
+) -> Option<(FileEntry, String, bool)> {
+    let mut parts = line.splitn(4, '|');
+    let mode_hex = parts.next()?;
+    let size_bytes: u64 = parts.next()?.trim().parse().ok()?;
+    let mtime_secs: i64 = parts.next()?.trim().parse().ok()?;
+    let full_path = parts.next()?;
+    let name = Path::new(full_path).file_name()?.to_string_lossy().to_string();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let mode = u32::from_str_radix(mode_hex.trim(), 16).ok()?;
+    let fmt = mode & 0o170000;
+    let is_symlink = fmt == 0o120000;
+    let is_dir = fmt == 0o040000;
+    let kind = if is_dir { FileKind::Directory } else { FileKind::File };
+    let mime = if is_dir {
+        "inode/directory".to_string()
+    } else if fmt == 0o020000 {
+        "inode/chardevice".to_string()
+    } else if fmt == 0o060000 {
+        "inode/blockdevice".to_string()
+    } else if fmt == 0o010000 {
+        "inode/fifo".to_string()
+    } else if fmt == 0o140000 {
+        "inode/socket".to_string()
+    } else {
+        mime_guess::from_path(&name).first_or_octet_stream().to_string()
+    };
+    let category = MediaCategory::from_name_and_mime(&name, &mime);
+    let hidden = name.starts_with('.') || ancestor_hidden;
+    let vpath = if virtual_dir.is_empty() {
+        name.clone()
+    } else {
+        format!("{virtual_dir}/{name}")
+    };
+    let entry = FileEntry {
+        name,
+        path: vpath,
+        kind,
+        size_bytes: if is_dir { 0 } else { size_bytes },
+        modified_epoch_ms: mtime_secs.saturating_mul(1000),
+        mime_type: mime,
+        category,
+        hidden,
+        child_count: None,
+        visible_child_count: None,
+        total_child_count: None,
+    };
+    Some((entry, full_path.to_string(), is_symlink))
 }
 
 pub(crate) fn parse_stat_line(line: &str, virtual_dir: &str, ancestor_hidden: bool) -> Option<FileEntry> {

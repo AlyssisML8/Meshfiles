@@ -407,7 +407,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     error = null,
                 )
             }
-            if (node.isLocal) fillLocalFolderCounts(node, cacheKey, requestId, merged, includeHidden)
+            if (node.isLocal && clean != "root" && !clean.startsWith("root/")) {
+                fillLocalFolderCounts(node, cacheKey, requestId, merged, includeHidden)
+            }
         }.onFailure { err ->
             _browse.update { state ->
                 if (requestId != directoryRequestId) return@update state
@@ -995,7 +997,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private fun runSearch() {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            delay(80)
+            val s0 = _search.value
+            val isRootLive = s0.scope == SearchScope.FOLDER &&
+                (_browse.value.currentPath == "root" || _browse.value.currentPath.startsWith("root/"))
+            delay(if (isRootLive) 250 else 80)
             val s = _search.value
             val node = activeNode()
             val req = SearchRequest(

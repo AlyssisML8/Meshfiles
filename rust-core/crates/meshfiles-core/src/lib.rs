@@ -721,10 +721,28 @@ pub(crate) async fn list_live_directory(
         });
     }
 
+    if let Some(su) = root_su {
+        if (clean_path == "root" || clean_path.starts_with("root/"))
+            && roots.iter().any(|r| r.id == "root" && r.path == "/")
+        {
+            let rel = clean_path.strip_prefix("root/").unwrap_or("");
+            let candidate = if rel.is_empty() {
+                std::path::PathBuf::from("/")
+            } else {
+                std::path::Path::new("/").join(rel)
+            };
+            let entries = su.list_dir(&candidate, clean_path, include_hidden)?;
+            let etag = directory_etag(&entries);
+            return Ok(ListResponse {
+                path: clean_path.to_string(),
+                etag,
+                total_items: entries.len() as u64,
+                entries,
+            });
+        }
+    }
     let (_, fs_path, virtual_path) = resolve_confined_path_with_su(roots, clean_path, true, root_su)?;
-    let use_su = root_su.is_some()
-        && (virtual_path == "root" || virtual_path.starts_with("root/") || !fs_path.is_dir());
-    if use_su {
+    if !fs_path.is_dir() {
         if let Some(su) = root_su {
             let entries = su.list_dir(&fs_path, &virtual_path, include_hidden)?;
             let etag = directory_etag(&entries);
