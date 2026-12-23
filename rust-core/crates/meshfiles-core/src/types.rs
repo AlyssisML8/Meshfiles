@@ -150,6 +150,10 @@ pub struct SearchQuery {
     pub modified_preset: Option<ModifiedDatePreset>,
     #[serde(default)]
     pub extensions: Vec<String>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub sort: Option<String>,
     pub include_hidden: bool,
     pub limit: usize,
 }

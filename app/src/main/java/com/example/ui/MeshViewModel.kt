@@ -16,6 +16,7 @@ import com.example.data.contracts.AppSettings
 import com.example.data.contracts.CacheSummary
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
+import com.example.data.contracts.HomeCategory
 import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedFolder
@@ -44,6 +45,8 @@ import com.example.data.pairing.PairingLink
 import com.example.data.pairing.PairingProbe
 import com.example.data.pairing.ProbeOutcome
 import com.example.data.pairing.ReverseDnsResolver
+import com.example.data.rust.RemovableStorageDetector
+import com.example.data.rust.RemovableVolume
 import com.example.data.rust.TailscaleAddress
 import com.example.di.AppContainer
 import com.example.ui.util.FormatUtils
@@ -78,6 +81,7 @@ data class BrowseUiState(
     val sortField: SortField = SortField.NAME,
     val sortAscending: Boolean = true,
     val selectedKeys: Set<String> = emptySet(),
+    val pendingScrollToKey: String? = null,
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
     val isInArchive: Boolean get() = archivePath != null
@@ -94,6 +98,7 @@ data class SearchUiState(
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     val modifiedDateEpochMs: Long? = null,
     val extensionFilter: String = "",
+    val maxDepth: Int? = null,
     val result: SearchResultState = SearchResultState(),
     val selectedKeys: Set<String> = emptySet(),
 ) {
@@ -106,8 +111,24 @@ data class SearchUiState(
             if (entryFilter != SearchEntryFilter.ALL) count++
             if (modifiedFilter != SearchModifiedFilter.ANY) count++
             if (extensionFilter.isNotBlank()) count++
+            if (maxDepth != null) count++
             return count
         }
+}
+
+@Immutable
+data class CategoryUiState(
+    val open: Boolean = false,
+    val category: HomeCategory = HomeCategory.IMAGES,
+    val items: List<FileItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val gridView: Boolean = false,
+    val sortField: SortField = SortField.MODIFIED,
+    val sortAscending: Boolean = false,
+    val selectedKeys: Set<String> = emptySet(),
+) {
+    val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
 }
 
 data class GalleryUiState(
@@ -152,6 +173,24 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private val _offlineOpen = MutableStateFlow(false)
     val offlineOpen: StateFlow<Boolean> = _offlineOpen.asStateFlow()
 
+    private val _otherStorageOpen = MutableStateFlow(false)
+    val otherStorageOpen: StateFlow<Boolean> = _otherStorageOpen.asStateFlow()
+
+    private val _settingsInitialTailscale = MutableStateFlow(false)
+    val settingsInitialTailscale: StateFlow<Boolean> = _settingsInitialTailscale.asStateFlow()
+
+    private val _removableVolumes = MutableStateFlow<List<RemovableVolume>>(emptyList())
+    val removableVolumes: StateFlow<List<RemovableVolume>> = _removableVolumes.asStateFlow()
+
+    private val _categoryCounts = MutableStateFlow<Map<HomeCategory, Int>>(emptyMap())
+    val categoryCounts: StateFlow<Map<HomeCategory, Int>> = _categoryCounts.asStateFlow()
+
+    private val _recentFiles = MutableStateFlow<List<FileItem>>(emptyList())
+    val recentFiles: StateFlow<List<FileItem>> = _recentFiles.asStateFlow()
+
+    private val _category = MutableStateFlow(CategoryUiState())
+    val category: StateFlow<CategoryUiState> = _category.asStateFlow()
+
     private val _snackbar = MutableStateFlow<String?>(null)
     val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
 
@@ -176,9 +215,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     )
     val browse: StateFlow<BrowseUiState> = _browse.asStateFlow()
 
-    private fun buildRootLabels(): Map<String, String> = buildMap {
-        put("root", "Root (/)")
+    fun buildRootLabels(): Map<String, String> = buildMap {
+        put("root", "/")
+        put("internal", "Internal Storage")
         sharedRoots.value.forEach { put(it.id, it.label) }
+        _removableVolumes.value.forEach { put(it.id, it.label) }
     }
 
     private val _search = MutableStateFlow(SearchUiState())
@@ -243,6 +284,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     init {
         refreshLocalPairing()
+        refreshRemovableStorage()
         viewModelScope.launch {
             val shouldStartServer = withContext(Dispatchers.IO) {
                 settings.value.serverEnabled && !container.rustLocalServer.isRunning()
@@ -253,6 +295,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 container.searchEngine.rebuildLocalIndex()
             }
             container.nodeDiscovery.refreshAll()
+            refreshHomeInsights()
             loadDirectory("local", "")
         }
     }
@@ -261,12 +304,174 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _activeTab.value = tab
     }
 
-    fun setSettingsOpen(open: Boolean) {
+    fun setSettingsOpen(open: Boolean, openTailscaleDirectly: Boolean = false) {
+        _settingsInitialTailscale.value = open && openTailscaleDirectly
         _settingsOpen.value = open
+    }
+
+    fun setOtherStorageOpen(open: Boolean) {
+        _otherStorageOpen.value = open
     }
 
     fun setOfflineOpen(open: Boolean) {
         _offlineOpen.value = open
+    }
+
+    fun refreshRemovableStorage() {
+        viewModelScope.launch {
+            val vols = withContext(Dispatchers.IO) {
+                RemovableStorageDetector.detect(container.appContext)
+            }
+            _removableVolumes.value = vols
+            // Register newly mounted SD/USB roots so Rust can browse and search them.
+            val current = sharedRoots.value
+            val knownPaths = current.map { it.path.trimEnd('/') }.toSet()
+            val added = vols.filter { it.path.trimEnd('/') !in knownPaths }.map { it.toSharedRoot(enabled = true) }
+            if (added.isNotEmpty()) {
+                container.updateSharedRoots(current + added)
+                container.searchEngine.rebuildLocalIndex()
+            }
+        }
+    }
+
+    fun refreshHomeInsights() {
+        viewModelScope.launch {
+            val local = nodeById("local") ?: return@launch
+            val includeHidden = settings.value.showHiddenFiles
+            val counts = mutableMapOf<HomeCategory, Int>()
+            for (cat in HomeCategory.entries) {
+                val res = container.searchEngine.search(
+                    SearchRequest(
+                        query = "",
+                        mode = SearchMode.LITERAL,
+                        scope = SearchScope.DEVICE,
+                        nodeId = local.id,
+                        entryFilter = cat.entryFilter,
+                        includeHidden = includeHidden,
+                        limit = 1,
+                    ),
+                    local,
+                    "",
+                )
+                if (res.error == null) counts[cat] = res.totalMatches
+            }
+            _categoryCounts.value = counts
+
+            val recentRes = container.searchEngine.search(
+                SearchRequest(
+                    query = "",
+                    mode = SearchMode.LITERAL,
+                    scope = SearchScope.DEVICE,
+                    nodeId = local.id,
+                    entryFilter = SearchEntryFilter.FILES,
+                    modifiedFilter = SearchModifiedFilter.LAST_7_DAYS,
+                    sort = "modified_desc",
+                    includeHidden = includeHidden,
+                    limit = 20,
+                ),
+                local,
+                "",
+            )
+            if (recentRes.error == null) {
+                _recentFiles.value = recentRes.hits
+                    .map { it.item }
+                    .filter { !it.isDirectory }
+                    .sortedByDescending { it.modifiedEpochMs }
+                    .take(10)
+            }
+        }
+    }
+
+    fun openCategory(category: HomeCategory) {
+        _category.value = CategoryUiState(
+            open = true,
+            category = category,
+            gridView = category == HomeCategory.IMAGES || category == HomeCategory.VIDEOS,
+            isLoading = true,
+        )
+        reloadCategory()
+    }
+
+    fun closeCategory() {
+        _category.update { it.copy(open = false, selectedKeys = emptySet()) }
+    }
+
+    fun toggleCategoryGrid() {
+        _category.update { it.copy(gridView = !it.gridView) }
+    }
+
+    fun setCategorySort(field: SortField, ascending: Boolean) {
+        _category.update { c ->
+            c.copy(
+                sortField = field,
+                sortAscending = ascending,
+                items = applySort(c.items, field, ascending),
+            )
+        }
+    }
+
+    fun toggleCategorySelection(item: FileItem) {
+        _category.update { c ->
+            val next = if (item.key in c.selectedKeys) c.selectedKeys - item.key else c.selectedKeys + item.key
+            c.copy(selectedKeys = next)
+        }
+    }
+
+    fun selectAllCategory() {
+        _category.update { c -> c.copy(selectedKeys = c.items.map { it.key }.toSet()) }
+    }
+
+    fun clearCategorySelection() {
+        _category.update { it.copy(selectedKeys = emptySet()) }
+    }
+
+    fun deleteCategorySelected() {
+        val c = _category.value
+        val items = c.items.filter { it.key in c.selectedKeys }
+        val local = nodeById("local") ?: return
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            container.storageEngine.deleteEntries(local, items)
+                .onSuccess {
+                    invalidateCacheFor(local.id)
+                    clearCategorySelection()
+                    showMessage("Deleted ${FormatUtils.plural(items.size, "item")}")
+                    reloadCategory()
+                    refreshHomeInsights()
+                }
+                .onFailure { showMessage(it.message ?: "Delete failed") }
+        }
+    }
+
+    fun reloadCategory() {
+        val current = _category.value
+        val local = nodeById("local") ?: return
+        val sortParam = when (current.sortField) {
+            SortField.MODIFIED -> if (current.sortAscending) "modified_asc" else "modified_desc"
+            SortField.SIZE -> if (current.sortAscending) "size_asc" else "size_desc"
+            SortField.NAME -> if (current.sortAscending) "name_asc" else "name_desc"
+        }
+        viewModelScope.launch {
+            _category.update { it.copy(isLoading = true, error = null) }
+            val res = container.searchEngine.search(
+                SearchRequest(
+                    query = "",
+                    mode = SearchMode.LITERAL,
+                    scope = SearchScope.DEVICE,
+                    nodeId = local.id,
+                    entryFilter = current.category.entryFilter,
+                    sort = sortParam,
+                    limit = 2000,
+                    includeHidden = settings.value.showHiddenFiles,
+                ),
+                local,
+                "",
+            )
+            val ordered = applySort(res.hits.map { it.item }, current.sortField, current.sortAscending)
+            _category.update { c ->
+                if (!c.open) c else c.copy(items = ordered, isLoading = false, error = res.error)
+            }
+        }
     }
 
     fun clearSnackbar() {
@@ -297,8 +502,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun onAppResumed() {
+        refreshRemovableStorage()
         val local = nodes.value.firstOrNull { it.isLocal } ?: return
         viewModelScope.launch {
+            refreshHomeInsights()
             val grantedReindex = withContext(Dispatchers.IO) {
                 container.rustLocalServer.reindexAfterStorageAccessGranted()
             }
@@ -685,6 +892,26 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _browse.update { it.copy(selectedKeys = emptySet()) }
     }
 
+    fun clearPendingScroll() {
+        _browse.update { it.copy(pendingScrollToKey = null) }
+    }
+
+    fun goToItemPath(item: FileItem) {
+        val parent = item.path.substringBeforeLast('/', "")
+        closeSearch()
+        closeCategory()
+        _activeTab.value = AppTab.BROWSE
+        _browse.update {
+            it.copy(
+                selectedKeys = emptySet(),
+                archivePath = null,
+                archiveInnerPath = "",
+                pendingScrollToKey = item.key,
+            )
+        }
+        viewModelScope.launch { loadDirectory(item.nodeId, parent) }
+    }
+
     fun selectedItems(): List<FileItem> =
         _browse.value.entries.filter { _browse.value.selectedKeys.contains(it.key) }
 
@@ -820,12 +1047,14 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (node.isLocal) return
         val path = _browse.value.currentPath
         val items = _browse.value.entries
-        if (node.id.startsWith("demo_")) {
-            showMessage("Preview mode: preload tracks real remote peers")
+        val files = items.filter { !it.isDirectory }
+        if (files.isEmpty()) {
+            showMessage("No direct files in this folder to save offline")
             return
         }
         viewModelScope.launch {
-            container.prefetcher.preloadFolder(node, path, items)
+            container.prefetcher.preloadFolder(node, path, files)
+            showMessage("Saving ${FormatUtils.plural(files.size, "file")} offline…")
         }
     }
 
@@ -833,14 +1062,34 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val node = activeNode() ?: return
         val items = selectedItems()
         if (node.isLocal || items.isEmpty()) return
-        if (node.id.startsWith("demo_")) {
-            showMessage("Preview mode: connect a live peer to cache files")
-            return
-        }
         viewModelScope.launch {
-            container.prefetcher.preloadItems(node, items, pin = pin)
+            val files = items.filter { !it.isDirectory }
+            val folders = items.filter { it.isDirectory }
+            var saved = 0
+            if (files.isNotEmpty()) {
+                saved += container.prefetcher.preloadItems(node, files, pin = pin)
+            }
+            for (folder in folders) {
+                val entries = container.storageEngine.listDirectory(node, folder.path, settings.value.showHiddenFiles)
+                    .getOrNull().orEmpty()
+                val folderFiles = entries.filter { !it.isDirectory }
+                if (folderFiles.isNotEmpty()) {
+                    if (pin) {
+                        container.prefetcher.preloadFolder(node, folder.path, folderFiles)
+                        saved += folderFiles.size
+                    } else {
+                        saved += container.prefetcher.preloadItems(node, folderFiles, pin = false)
+                    }
+                }
+            }
             clearSelection()
-            showMessage(if (pin) "Pinned offline" else "Preloaded to temp cache")
+            showMessage(
+                when {
+                    saved == 0 -> "No files found to ${if (pin) "pin" else "preload"}"
+                    pin -> "Pinned ${FormatUtils.plural(saved, "file")} offline"
+                    else -> "Preloaded ${FormatUtils.plural(saved, "file")} to temp cache"
+                },
+            )
         }
     }
 
@@ -889,15 +1138,47 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun removeShortcut(id: String) = container.removeShortcut(id)
 
+    fun isFolderShortcut(nodeId: String, path: String): Boolean {
+        val clean = path.trim('/')
+        return shortcuts.value.any { it.nodeId == nodeId && it.path.trim('/') == clean }
+    }
+
+    fun toggleFolderShortcut(nodeId: String, nodeAlias: String, path: String) {
+        val clean = path.trim('/')
+        if (clean.isEmpty()) return
+        val existing = shortcuts.value.firstOrNull { it.nodeId == nodeId && it.path.trim('/') == clean }
+        if (existing != null) {
+            container.removeShortcut(existing.id)
+            showMessage("Removed from shortcuts")
+        } else {
+            val label = FormatUtils.formatDisplayPath(clean, buildRootLabels())
+                .substringAfterLast(" / ")
+                .ifBlank { clean }
+            val id = "sc_${nodeId}_${clean.hashCode()}"
+            container.addShortcut(
+                PinnedShortcut(
+                    id = id,
+                    nodeId = nodeId,
+                    nodeAlias = nodeAlias,
+                    label = label,
+                    path = clean,
+                ),
+            )
+            showMessage("Added $label to shortcuts")
+        }
+    }
+
     // --- Search ---
     fun formatPathDisplay(node: MeshNode?, path: String): String {
         val clean = path.trim('/')
         if (clean.isEmpty()) return node?.alias ?: "This device"
         val labels = if (node?.isLocal == true) buildRootLabels() else emptyMap()
-        val parts = clean.split('/').mapIndexed { idx, seg ->
-            if (idx == 0) labels[seg] ?: seg else seg
+        val formatted = FormatUtils.formatDisplayPath(clean, labels)
+        return if (formatted.startsWith("/")) {
+            "${node?.alias ?: "Device"} $formatted"
+        } else {
+            "${node?.alias ?: "Device"} / $formatted"
         }
-        return "${node?.alias ?: "Device"} / ${parts.joinToString(" / ")}"
     }
 
     private fun computeSearchLocationLabel(scope: SearchScope): String {
@@ -910,13 +1191,14 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun openSearch(defaultScope: SearchScope) {
+    fun openSearch(defaultScope: SearchScope, presetEntryFilter: SearchEntryFilter = SearchEntryFilter.ALL) {
         val st = settings.value
         _search.value = SearchUiState(
             open = true,
             mode = st.defaultSearchMode,
             caseSensitive = st.defaultSearchCaseSensitive,
             scope = defaultScope,
+            entryFilter = presetEntryFilter,
             locationLabel = computeSearchLocationLabel(defaultScope),
         )
         runSearch()
@@ -997,6 +1279,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
+    fun setSearchMaxDepth(depth: Int?) {
+        _search.update { it.copy(maxDepth = depth) }
+        runSearch()
+    }
+
     fun resetSearchFilters() {
         _search.update {
             it.copy(
@@ -1005,6 +1292,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 modifiedFilter = SearchModifiedFilter.ANY,
                 modifiedDateEpochMs = null,
                 extensionFilter = "",
+                maxDepth = null,
             )
         }
         runSearch()
@@ -1207,6 +1495,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 modifiedFilter = s.modifiedFilter,
                 modifiedDateEpochMs = s.modifiedDateEpochMs,
                 extensions = SearchRequest.parseExtensionFilter(s.extensionFilter),
+                maxDepth = s.maxDepth,
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }

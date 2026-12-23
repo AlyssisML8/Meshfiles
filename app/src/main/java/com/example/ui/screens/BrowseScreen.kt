@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.Check
@@ -73,7 +74,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -102,6 +107,8 @@ import com.example.ui.theme.StatusCached
 import com.example.ui.theme.StatusPinned
 import com.example.ui.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,6 +153,9 @@ fun BrowseScreen(
     onExtractArchive: (String, List<String>?) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onRemoveShortcut: (String) -> Unit,
+    isFolderShortcut: (nodeId: String, path: String) -> Boolean = { _, _ -> false },
+    onToggleShortcut: (nodeId: String, nodeAlias: String, path: String) -> Unit = { _, _, _ -> },
+    onClearPendingScroll: () -> Unit = {},
 ) {
     val isLocal = node?.isLocal == true
     var sortSheetOpen by remember { mutableStateOf(false) }
@@ -153,14 +163,46 @@ fun BrowseScreen(
     var deviceMenuOpen by remember { mutableStateOf(false) }
     var overflowMenuOpen by remember { mutableStateOf(false) }
 
+    val coroutineScope = rememberCoroutineScope()
     val listState = remember(
         state.activeNodeId, state.currentPath, state.archivePath, state.archiveInnerPath,
-        state.sortField, state.sortAscending,
+        state.sortField, state.sortAscending, showHiddenFiles,
     ) { LazyListState() }
     val gridState = remember(
         state.activeNodeId, state.currentPath, state.archivePath, state.archiveInnerPath,
-        state.sortField, state.sortAscending,
+        state.sortField, state.sortAscending, showHiddenFiles,
     ) { LazyGridState() }
+
+    // Highlight & scroll to a target item when navigated via Search -> "Go to path".
+    var highlightedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.pendingScrollToKey, state.entries) {
+        val target = state.pendingScrollToKey ?: return@LaunchedEffect
+        val idx = state.entries.indexOfFirst { it.key == target }
+        if (idx >= 0) {
+            highlightedKey = target
+            withFrameNanos { }
+            if (state.gridView) gridState.animateScrollToItem(idx) else listState.animateScrollToItem(idx)
+            onClearPendingScroll()
+            delay(1800L)
+            if (highlightedKey == target) highlightedKey = null
+        }
+    }
+
+    // Contextual "Files" jump pill only when a folder has many subfolders and files below the fold.
+    val folderCount = remember(state.entries) { state.entries.count { it.isDirectory } }
+    val firstFileIndex = remember(state.entries) { state.entries.indexOfFirst { !it.isDirectory } }
+    val showJumpToFiles by remember(state.entries, state.gridView, state.isSelecting, state.currentPath, state.isInArchive) {
+        derivedStateOf {
+            if (state.isSelecting || state.currentPath.isEmpty() || state.isInArchive) return@derivedStateOf false
+            if (folderCount < 8 || firstFileIndex < 0) return@derivedStateOf false
+            val lastVisible = if (state.gridView) {
+                gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            } else {
+                listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            }
+            firstFileIndex > lastVisible
+        }
+    }
 
     BackHandler(enabled = true) {
         onNavigateBack()
@@ -208,6 +250,17 @@ fun BrowseScreen(
                                 DropdownMenuItem(
                                     text = { Text("Extract to…") },
                                     onClick = { dismiss(); onExtractArchive(singleSelected.path, null) },
+                                )
+                            }
+                            if (singleSelected != null && singleSelected.isDirectory && node != null) {
+                                val pinned = isFolderShortcut(node.id, singleSelected.path)
+                                DropdownMenuItem(
+                                    text = { Text(if (pinned) "Remove from shortcuts" else "Add to shortcuts") },
+                                    onClick = {
+                                        dismiss()
+                                        onToggleShortcut(node.id, node.alias, singleSelected.path)
+                                        onClearSelection()
+                                    },
                                 )
                             }
                             if (singleSelected != null) {
@@ -300,9 +353,19 @@ fun BrowseScreen(
                                     trailingIcon = if (showHiddenFiles) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                                     onClick = { overflowMenuOpen = false; onToggleShowHidden() },
                                 )
+                                if (node != null && state.currentPath.isNotEmpty() && !state.isInArchive) {
+                                    val pinned = isFolderShortcut(node.id, state.currentPath)
+                                    DropdownMenuItem(
+                                        text = { Text(if (pinned) "Remove from shortcuts" else "Add to shortcuts") },
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            onToggleShortcut(node.id, node.alias, state.currentPath)
+                                        },
+                                    )
+                                }
                                 if (!isLocal && !state.isInArchive) {
                                     DropdownMenuItem(
-                                        text = { Text("Preload folder offline") },
+                                        text = { Text("Save folder offline") },
                                         onClick = { overflowMenuOpen = false; onPreloadFolder() },
                                     )
                                 }
@@ -324,11 +387,40 @@ fun BrowseScreen(
         },
         floatingActionButton = {
             if (!state.isSelecting && !state.isInArchive) {
-                FloatingActionButton(
-                    onClick = { showNewFolder = true },
-                    modifier = Modifier.testTag("browse_new_folder_fab"),
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                    AnimatedVisibility(visible = showJumpToFiles) {
+                        androidx.compose.material3.SmallFloatingActionButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    if (firstFileIndex >= 0) {
+                                        if (state.gridView) gridState.animateScrollToItem(firstFileIndex)
+                                        else listState.animateScrollToItem(firstFileIndex)
+                                    }
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.testTag("browse_jump_files_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Jump to files", modifier = Modifier.size(16.dp))
+                                Text("Files", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    FloatingActionButton(
+                        onClick = { showNewFolder = true },
+                        modifier = Modifier.testTag("browse_new_folder_fab"),
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                    }
                 }
             }
         },
@@ -493,7 +585,7 @@ fun BrowseScreen(
                                 item = item,
                                 isLocal = isLocal,
                                 cacheTier = tier,
-                                selected = selected,
+                                selected = selected || highlightedKey == item.key,
                                 thumbnailUrl = when {
                                     item.isDirectory -> ""
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
@@ -571,7 +663,7 @@ fun BrowseScreen(
                                 item = item,
                                 isLocal = isLocal,
                                 cacheTier = tier,
-                                selected = selected,
+                                selected = selected || highlightedKey == item.key,
                                 compact = compactDensity,
                                 sortField = state.sortField,
                                 thumbnailUrl = when {
@@ -698,6 +790,12 @@ private fun BreadcrumbRow(
 ) {
     val segments = remember(path) { path.split('/').filter { it.isNotBlank() } }
     val arcSegments = remember(archiveInnerPath) { archiveInnerPath.split('/').filter { it.isNotBlank() } }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(path, archivePath, archiveInnerPath) {
+        withFrameNanos { }
+        withFrameNanos { }
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -707,7 +805,7 @@ private fun BreadcrumbRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .horizontalScroll(rememberScrollState()),
+                .horizontalScroll(scrollState),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { onSegmentClick("") }, modifier = Modifier.size(34.dp)) {
@@ -720,7 +818,13 @@ private fun BreadcrumbRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val target = segments.take(idx + 1).joinToString("/")
-                val label = if (idx == 0) rootLabels[seg] ?: seg else seg
+                val label = if (idx == 0) {
+                    when (seg) {
+                        "root" -> "/"
+                        "internal" -> rootLabels[seg] ?: "Internal Storage"
+                        else -> rootLabels[seg] ?: seg
+                    }
+                } else seg
                 TextButton(
                     onClick = { onSegmentClick(target) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -933,7 +1037,7 @@ private fun FileGridTile(
 }
 
 @Composable
-private fun FileThumbnail(
+fun FileThumbnail(
     item: FileItem,
     url: String,
     headers: Map<String, String>,
@@ -1079,7 +1183,7 @@ private fun ShortcutListRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = shortcut.path,
+                    text = FormatUtils.formatDisplayPath(shortcut.path),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

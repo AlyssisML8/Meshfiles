@@ -513,8 +513,10 @@ class RealSearchEngine(
             .put("modified_after_ms", afterMs ?: JSONObject.NULL)
             .put("modified_preset", modifiedPreset ?: JSONObject.NULL)
             .put("extensions", extArray)
+            .put("max_depth", request.maxDepth ?: JSONObject.NULL)
+            .put("sort", request.sort ?: JSONObject.NULL)
             .put("include_hidden", request.includeHidden)
-            .put("limit", LOCAL_SEARCH_LIMIT)
+            .put("limit", request.limit.coerceIn(1, 10_000))
             .toString()
         val root = JSONObject(rustLocalServer.searchLocal(queryJson))
         val arr = root.optJSONArray("hits") ?: JSONArray()
@@ -722,22 +724,33 @@ class RealMediaPrefetcher(
         }
     }
 
-    override suspend fun preloadItems(node: MeshNode, items: List<FileItem>, pin: Boolean) {
-        if (node.isLocal) return
-        withContext(Dispatchers.IO) {
+    override suspend fun preloadItems(node: MeshNode, items: List<FileItem>, pin: Boolean): Int {
+        if (node.isLocal) return 0
+        return withContext(Dispatchers.IO) {
+            var count = 0
             items.filter { !it.isDirectory }.forEach { item ->
                 _slotStates.update { it + (item.key to CacheTier.LOADING) }
+                val existing = diskCache.tierFor(item.key)
+                if (existing != CacheTier.NONE) {
+                    if (pin && existing != CacheTier.PINNED) diskCache.setPinned(item.key, true)
+                    val tier = if (pin) CacheTier.PINNED else existing
+                    _slotStates.update { it + (item.key to tier) }
+                    count++
+                    return@forEach
+                }
                 val bytes = httpClient.fetchBytes(node, item.path).getOrNull()
                 if (bytes != null) {
                     diskCache.put(item.key, bytes, pinned = pin)
                     _slotStates.update {
                         it + (item.key to if (pin) CacheTier.PINNED else CacheTier.TEMP_CACHED)
                     }
+                    count++
                 } else {
                     _slotStates.update { it + (item.key to CacheTier.NONE) }
                 }
             }
             _cacheSummary.value = diskCache.summary()
+            count
         }
     }
 

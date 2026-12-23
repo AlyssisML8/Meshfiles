@@ -716,6 +716,22 @@ pub(crate) fn search_entries(
             if e.path != *prefix && !e.path.starts_with(prefix_slash.as_str()) {
                 return false;
             }
+            if let Some(max_d) = query.max_depth {
+                if e.path == *prefix {
+                    return false;
+                }
+                let rel = &e.path[prefix_slash.len()..];
+                let depth = rel.bytes().filter(|&b| b == b'/').count();
+                if depth > max_d {
+                    return false;
+                }
+            }
+        } else if let Some(max_d) = query.max_depth {
+            let rel = e.path.split_once('/').map(|(_, r)| r).unwrap_or("");
+            let depth = rel.bytes().filter(|&b| b == b'/').count();
+            if depth > max_d {
+                return false;
+            }
         }
         true
     };
@@ -769,10 +785,31 @@ pub(crate) fn search_entries(
     // Phase 2: partial-select the top `limit`, then fully order only those.
     let total_matches = scored.len();
     let limit = if query.limit == 0 { DEFAULT_LIMIT } else { query.limit.min(MAX_LIMIT) };
-    let cmp = |a: &(usize, i64), b: &(usize, i64)| {
-        b.1.cmp(&a.1)
+    let sort_mode = query.sort.as_deref().unwrap_or("relevance");
+    let cmp = |a: &(usize, i64), b: &(usize, i64)| match sort_mode {
+        "modified_desc" => entries[b.0]
+            .modified_epoch_ms
+            .cmp(&entries[a.0].modified_epoch_ms)
+            .then_with(|| lower[a.0].cmp(&lower[b.0])),
+        "modified_asc" => entries[a.0]
+            .modified_epoch_ms
+            .cmp(&entries[b.0].modified_epoch_ms)
+            .then_with(|| lower[a.0].cmp(&lower[b.0])),
+        "size_desc" => entries[b.0]
+            .size_bytes
+            .cmp(&entries[a.0].size_bytes)
+            .then_with(|| lower[a.0].cmp(&lower[b.0])),
+        "size_asc" => entries[a.0]
+            .size_bytes
+            .cmp(&entries[b.0].size_bytes)
+            .then_with(|| lower[a.0].cmp(&lower[b.0])),
+        "name_asc" => lower[a.0].cmp(&lower[b.0]).then_with(|| a.0.cmp(&b.0)),
+        "name_desc" => lower[b.0].cmp(&lower[a.0]).then_with(|| a.0.cmp(&b.0)),
+        _ => b
+            .1
+            .cmp(&a.1)
             .then_with(|| lower[a.0].cmp(&lower[b.0]))
-            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.0.cmp(&b.0)),
     };
     if scored.len() > limit {
         scored.select_nth_unstable_by(limit, cmp);
@@ -1072,7 +1109,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
-            extensions: Vec::new(),
+            extensions: Vec::new(), max_depth: None, sort: None,
             include_hidden: false,
             limit: 100,
         };
@@ -1134,7 +1171,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
-                extensions: Vec::new(),
+                extensions: Vec::new(), max_depth: None, sort: None,
                 include_hidden: false,
                 limit: 100,
             };
@@ -1162,7 +1199,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
-            extensions: Vec::new(),
+            extensions: Vec::new(), max_depth: None, sort: None,
             include_hidden: true,
             limit: 100,
         };
@@ -1239,7 +1276,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
-            extensions: Vec::new(),
+            extensions: Vec::new(), max_depth: None, sort: None,
             include_hidden: false,
             limit: 10,
         };
@@ -1300,7 +1337,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
-                extensions: Vec::new(),
+                extensions: Vec::new(), max_depth: None, sort: None,
                 include_hidden: false,
                 limit: 100,
             })
@@ -1347,7 +1384,7 @@ mod tests {
             modified_before_ms: None,
             modified_after_ms: None,
             modified_preset: None,
-            extensions: Vec::new(),
+            extensions: Vec::new(), max_depth: None, sort: None,
             include_hidden: false,
             limit: 100,
         };
@@ -1493,7 +1530,7 @@ mod bench {
 
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), include_hidden: false, limit: 100 }
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, include_hidden: false, limit: 100 }
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse

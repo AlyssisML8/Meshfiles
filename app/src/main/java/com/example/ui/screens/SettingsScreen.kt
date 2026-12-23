@@ -5,7 +5,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,14 +20,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
@@ -65,17 +65,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.contracts.AppSettings
 import com.example.data.contracts.CACHE_LIMIT_STEPS_GB
 import com.example.data.contracts.CacheSummary
@@ -84,7 +85,6 @@ import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StartupMode
 import com.example.data.pairing.MagicDnsName
-import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.TailscaleAddress
 import com.example.service.BackgroundKeepAlive
 import com.example.service.ShizukuHelper
@@ -92,6 +92,14 @@ import com.example.ui.LocalPairingUi
 import com.example.ui.util.FormatUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+enum class SettingsPage(val title: String) {
+    ROOT("Settings"),
+    APPEARANCE("Appearance & browsing"),
+    STORAGE_CACHE("Storage & cache"),
+    TAILSCALE("Tailscale & sharing"),
+    ADVANCED("Advanced & root"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +109,7 @@ fun SettingsScreen(
     serverStatus: ServerStatus,
     sharedRoots: List<SharedRootConfig>,
     localPairing: LocalPairingUi,
+    initialPage: SettingsPage = SettingsPage.ROOT,
     onClose: () -> Unit,
     onOpenOffline: () -> Unit,
     onToggleServer: (Boolean) -> Unit,
@@ -123,7 +132,16 @@ fun SettingsScreen(
     onCopyPairingLink: () -> Unit,
     onSetMagicDnsHost: (String) -> String?,
 ) {
-    BackHandler { onClose() }
+    var page by remember(initialPage) { mutableStateOf(initialPage) }
+    val navigateBack: () -> Unit = {
+        if (page != SettingsPage.ROOT && initialPage == SettingsPage.ROOT) {
+            page = SettingsPage.ROOT
+        } else {
+            onClose()
+        }
+    }
+    BackHandler { navigateBack() }
+
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var bgRevision by remember { mutableIntStateOf(0) }
@@ -142,18 +160,16 @@ fun SettingsScreen(
     val hasNotifPerm = remember(bgRevision) { BackgroundKeepAlive.hasNotificationPermission(context) }
     val hasWakeLockPerm = remember { BackgroundKeepAlive.hasManifestPermission(context, Manifest.permission.WAKE_LOCK) }
     val shizukuStatus = remember { ShizukuHelper.check(context) }
+
     var showAddRoot by remember { mutableStateOf(false) }
     var showPairingQr by remember { mutableStateOf(false) }
     var confirmRegenerate by remember { mutableStateOf(false) }
 
-    // Warm up the Tailscale IP / MagicDNS lookup so the QR sheet is ready when it is opened.
-    LaunchedEffect(Unit) { onRefreshLocalPairing() }
-
-    // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.
-    val reachableHost = remember(settings.localAlias, settings.magicDnsHost, localPairing.detectedTailscaleIp) {
-        TailscaleAddress.advertisedHost(settings)
+    LaunchedEffect(page) {
+        if (page == SettingsPage.TAILSCALE) onRefreshLocalPairing()
     }
 
+    val usedCache = cacheSummary.tempBytes + cacheSummary.pinnedBytes
     val cacheStepIndex = remember(settings.cacheLimitGb) {
         CACHE_LIMIT_STEPS_GB.indices.minByOrNull { abs(CACHE_LIMIT_STEPS_GB[it] - settings.cacheLimitGb) } ?: 3
     }
@@ -162,653 +178,529 @@ fun SettingsScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("settings_back_button")) {
+                    IconButton(onClick = navigateBack, modifier = Modifier.testTag("settings_back_button")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text("Settings", fontWeight = FontWeight.Bold) },
+                title = { Text(page.title, fontWeight = FontWeight.Bold) },
             )
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                SectionHeader("Offline & Cache")
-                val used = cacheSummary.tempBytes + cacheSummary.pinnedBytes
-                ElevatedCard(
-                    onClick = onOpenOffline,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth().testTag("settings_offline_card"),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        when (page) {
+            SettingsPage.ROOT -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                item {
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Palette,
+                        title = "Appearance & browsing",
+                        subtitle = "Density, hidden files, dynamic color, search default",
+                        tag = "settings_nav_appearance",
+                        onClick = { page = SettingsPage.APPEARANCE },
+                    )
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.CloudDone,
+                        title = "Storage & cache",
+                        subtitle = "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · window ±${settings.prefetchWindow}",
+                        tag = "settings_nav_storage",
+                        onClick = { page = SettingsPage.STORAGE_CACHE },
+                    )
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.Hub,
+                        title = "Tailscale & sharing",
+                        subtitle = if (serverStatus.running) "Sharing on · port ${settings.serverPort}" else "Sharing off · QR pairing & remote folders",
+                        tag = "settings_nav_tailscale",
+                        onClick = { page = SettingsPage.TAILSCALE },
+                    )
+                    SettingsMenuRow(
+                        icon = Icons.Rounded.AdminPanelSettings,
+                        title = "Advanced & root",
+                        subtitle = if (settings.rootBrowsingEnabled) "Root browsing (/) enabled" else "Root browsing disabled",
+                        tag = "settings_nav_advanced",
+                        onClick = { page = SettingsPage.ADVANCED },
+                    )
+                }
+            }
+
+            SettingsPage.APPEARANCE -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    ElevatedCard(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Manage cached & pinned files", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${FormatUtils.formatBytes(used)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            ToggleRow("Compact density", "Fit more files per screen", settings.compactDensity, onSetCompactDensity)
+                            ToggleRow("Show hidden files", "Applies to listings, search, and archives", settings.showHiddenFiles, onSetShowHidden)
+                            ToggleRow("Dynamic color (Material You)", "Adapt colors to wallpaper on Android 12+", settings.dynamicColor, onSetDynamicColor)
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Default search mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                val modes = listOf(SearchMode.LITERAL, SearchMode.REGEX, SearchMode.FUZZY)
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    modes.forEachIndexed { idx, mode ->
+                                        SegmentedButton(
+                                            selected = settings.defaultSearchMode == mode,
+                                            onClick = { onSetDefaultSearchMode(mode) },
+                                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
+                                            icon = {},
+                                            label = { Text(mode.label, maxLines = 1) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SettingsPage.STORAGE_CACHE -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    ElevatedCard(
+                        onClick = onOpenOffline,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_offline_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Manage offline & cached files", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                item {
+                    SectionHeader("Cache limits")
+                    ElevatedCard(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Gallery prefetch window", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text("±${settings.prefetchWindow}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(
+                                value = settings.prefetchWindow.toFloat(),
+                                onValueChange = { onSetPrefetchWindow(it.roundToInt()) },
+                                valueRange = 1f..5f,
+                                steps = 3,
+                                modifier = Modifier.testTag("settings_prefetch_slider"),
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Temporary cache limit", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(FormatUtils.formatGb(CACHE_LIMIT_STEPS_GB[cacheStepIndex]), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Slider(
+                                value = cacheStepIndex.toFloat(),
+                                onValueChange = { idx ->
+                                    onSetCacheLimitGb(CACHE_LIMIT_STEPS_GB[idx.roundToInt().coerceIn(0, CACHE_LIMIT_STEPS_GB.lastIndex)])
+                                },
+                                valueRange = 0f..CACHE_LIMIT_STEPS_GB.lastIndex.toFloat(),
+                                modifier = Modifier.testTag("settings_cache_slider"),
                             )
                         }
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            item {
-                SectionHeader("Browsing & Defaults")
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        ToggleRow("Compact density", "Fit more files per screen", settings.compactDensity, onSetCompactDensity)
-                        ToggleRow("Show hidden files", "Applies to listings, search, and archives", settings.showHiddenFiles, onSetShowHidden)
-                        ToggleRow("Dynamic color (Material You)", "Adapt palette to wallpaper on Android 12+", settings.dynamicColor, onSetDynamicColor)
-                        ToggleRow(
-                            "Root browsing (/)",
-                            "Requires su · Safely skips /proc, /sys, /dev during indexing",
-                            settings.rootBrowsingEnabled,
-                            onSetRootBrowsing,
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text("Default search mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            val modes = listOf(SearchMode.LITERAL, SearchMode.REGEX, SearchMode.FUZZY)
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                modes.forEachIndexed { idx, mode ->
-                                    SegmentedButton(
-                                        selected = settings.defaultSearchMode == mode,
-                                        onClick = { onSetDefaultSearchMode(mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
-                                        icon = {},
-                                        label = { Text(mode.label, maxLines = 1) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                SectionHeader("Remote Sharing & Tailscale")
-                Text(
-                    "This device",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
-                    val changed = aliasField.trim() != settings.localAlias
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = aliasField,
-                            onValueChange = { aliasField = it },
-                            label = { Text("Device alias") },
-                            supportingText = {
-                                Text(
-                                    if (settings.customLocalAlias) "Custom name"
-                                    else "Automatic from Tailscale or device model",
-                                )
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
-                        )
-                        if (changed || settings.customLocalAlias) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (changed) {
-                                    Button(
-                                        onClick = { onSetDeviceIdentity(aliasField) },
-                                        enabled = aliasField.isNotBlank(),
-                                        modifier = Modifier.testTag("settings_identity_save"),
-                                    ) {
-                                        Text("Save")
-                                    }
-                                }
-                                if (settings.customLocalAlias) {
-                                    TextButton(onClick = onResetDeviceAlias) {
-                                        Text("Reset to auto")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Local Server Card (minimal by default, expandable advanced options)
-            item {
-                SectionHeader("Local Server")
-                var serverOptionsExpanded by remember { mutableStateOf(false) }
-                val manualHost = (MagicDnsName.parseUserInput(settings.magicDnsHost) as? MagicDnsName.UserHost.Valid)
-                    ?.host
+            SettingsPage.TAILSCALE -> {
+                val reachableHost = TailscaleAddress.advertisedHost(settings)
+                val manualHost = (MagicDnsName.parseUserInput(settings.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
                 val detectedIp = localPairing.detectedTailscaleIp
                 val detectedHost = localPairing.detectedMagicDnsHost
                 val isRefreshing = localPairing.detecting || localPairing.resolvingHost
 
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(innerPadding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
+                    item {
+                        ElevatedCard(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Share this device", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (serverStatus.running) "Running · ${FormatUtils.formatUptime(serverStatus.uptimeSecs)}"
-                                    else "Stopped",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = settings.serverEnabled,
-                                onCheckedChange = { enabled ->
-                                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                    onToggleServer(enabled)
-                                },
-                                modifier = Modifier.testTag("settings_server_switch"),
-                            )
-                        }
-                        val endpointText = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
-                            "Tailscale offline · port ${settings.serverPort}"
-                        } else {
-                            "http://$reachableHost:${settings.serverPort}"
-                        }
-                        Text(
-                            text = endpointText,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        serverStatus.lastError?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                        if (settings.serverEnabled && (!ignoringBatteryOpt || bgRestricted || !hasNotifPerm)) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                modifier = Modifier.fillMaxWidth(),
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Warning,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Text(
-                                        text = if (!hasNotifPerm) {
-                                            "Allow notifications so the background service isn't killed"
-                                        } else {
-                                            "Battery restriction may stop sharing a few minutes after screen-off"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            } else {
-                                                BackgroundKeepAlive.openBatteryOptimizationFix(context)
-                                            }
-                                        },
-                                    ) {
-                                        Text("Fix")
-                                    }
-                                }
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = { showPairingQr = true },
-                            modifier = Modifier.fillMaxWidth().testTag("settings_show_pairing_qr"),
-                        ) {
-                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Show pairing QR")
-                        }
-
-                        HorizontalDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { serverOptionsExpanded = !serverOptionsExpanded }
-                                .padding(vertical = 4.dp)
-                                .testTag("settings_server_more_options"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("More options", style = MaterialTheme.typography.labelLarge)
-                                Text(
-                                    "Tailscale, MagicDNS, auth token & engine",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Icon(
-                                imageVector = if (serverOptionsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = if (serverOptionsExpanded) "Hide options" else "Show options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-
-                        AnimatedVisibility(visible = serverOptionsExpanded) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                var editingMagicOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
-                                var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
-                                var magicError by remember { mutableStateOf<String?>(null) }
-
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().testTag("settings_tailscale_status"),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            when {
-                                                manualHost != null -> {
-                                                    StatusPill(
-                                                        "Manual override",
-                                                        MaterialTheme.colorScheme.secondaryContainer,
-                                                        MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    )
-                                                    if (detectedIp == null && !localPairing.detecting) {
-                                                        StatusPill(
-                                                            "Tailscale offline",
-                                                            MaterialTheme.colorScheme.surfaceVariant,
-                                                            MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                }
-                                                localPairing.detecting -> StatusPill(
-                                                    "Detecting",
-                                                    MaterialTheme.colorScheme.surfaceVariant,
-                                                    MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                detectedIp == null -> StatusPill(
-                                                    "Tailscale offline",
-                                                    MaterialTheme.colorScheme.surfaceVariant,
-                                                    MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                detectedHost != null -> StatusPill(
-                                                    "Auto-detected",
-                                                    MaterialTheme.colorScheme.tertiaryContainer,
-                                                    MaterialTheme.colorScheme.onTertiaryContainer,
-                                                )
-                                                else -> StatusPill(
-                                                    "Using IP",
-                                                    MaterialTheme.colorScheme.secondaryContainer,
-                                                    MaterialTheme.colorScheme.onSecondaryContainer,
-                                                )
-                                            }
-                                            Spacer(Modifier.weight(1f))
-                                            if (isRefreshing) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                )
-                                            } else {
-                                                IconButton(
-                                                    onClick = onRefreshLocalPairing,
-                                                    modifier = Modifier.size(36.dp).testTag("settings_refresh_tailscale"),
-                                                ) {
-                                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale detection")
-                                                }
-                                            }
-                                        }
-                                        if (manualHost != null) {
-                                            ConnectionValue("MagicDNS override", manualHost)
-                                        } else {
-                                            detectedHost?.let { ConnectionValue("MagicDNS", it) }
-                                        }
-                                        detectedIp?.let { ConnectionValue("Tailscale IP", it) }
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.End,
-                                        ) {
-                                            TextButton(
-                                                onClick = {
-                                                    editingMagicOverride = !editingMagicOverride
-                                                    magicField = settings.magicDnsHost
-                                                    magicError = null
-                                                },
-                                                modifier = Modifier.testTag("settings_magicdns_override_toggle"),
-                                            ) {
-                                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(if (manualHost == null) "Override" else "Edit override")
-                                            }
-                                            if (manualHost != null) {
-                                                TextButton(
-                                                    onClick = {
-                                                        magicError = onSetMagicDnsHost("")
-                                                        if (magicError == null) {
-                                                            magicField = ""
-                                                            editingMagicOverride = false
-                                                        }
-                                                    },
-                                                    modifier = Modifier.testTag("settings_magicdns_reset"),
-                                                ) {
-                                                    Text("Reset to auto")
-                                                }
-                                            }
-                                        }
-                                        if (editingMagicOverride) {
-                                            OutlinedTextField(
-                                                value = magicField,
-                                                onValueChange = {
-                                                    magicField = it
-                                                    magicError = null
-                                                },
-                                                label = { Text("MagicDNS hostname") },
-                                                placeholder = { Text("my-phone.tail1234.ts.net") },
-                                                singleLine = true,
-                                                isError = magicError != null,
-                                                supportingText = {
-                                                    magicError?.let { Text(it) }
-                                                },
-                                                modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
-                                            )
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.End,
-                                            ) {
-                                                TextButton(
-                                                    onClick = {
-                                                        magicField = settings.magicDnsHost
-                                                        magicError = null
-                                                        editingMagicOverride = false
-                                                    },
-                                                ) {
-                                                    Text("Cancel")
-                                                }
-                                                TextButton(
-                                                    onClick = {
-                                                        magicError = onSetMagicDnsHost(magicField)
-                                                        if (magicError == null) editingMagicOverride = false
-                                                    },
-                                                    enabled = magicField.trim().isNotEmpty() &&
-                                                        magicField.trim() != settings.magicDnsHost,
-                                                ) {
-                                                    Text("Save")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Auth token", style = MaterialTheme.typography.labelMedium)
-                                        Text(
-                                            text = settings.serverToken,
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    IconButton(onClick = { onCopyToken(settings.serverToken) }) {
-                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = onCopyPairingLink,
-                                    modifier = Modifier.fillMaxWidth().testTag("settings_copy_pairing_link"),
-                                ) {
-                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Copy pairing link")
-                                }
-                                ToggleRow(
-                                    "Keep CPU awake while sharing",
-                                    if (hasWakeLockPerm) "Prevents aggressive OEM sleep (uses more battery)"
-                                    else "Add WAKE_LOCK permission in AndroidManifest.xml to enable",
-                                    settings.keepCpuAwake,
-                                    onSetKeepCpuAwake,
-                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(
-                                        text = MeshFilesNativeBridge.backendLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = { confirmRegenerate = true },
-                                        modifier = Modifier.testTag("settings_regenerate_token"),
-                                    ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Regenerate token")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Cache & Prefetch sliders
-            item {
-                SectionHeader("Prefetch & Cache")
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Prefetch window size", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("±${settings.prefetchWindow}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                        }
-                        Slider(
-                            value = settings.prefetchWindow.toFloat(),
-                            onValueChange = { onSetPrefetchWindow(it.roundToInt()) },
-                            valueRange = 1f..5f,
-                            steps = 3, // Discrete ticks: ±1, ±2, ±3, ±4, ±5
-                            modifier = Modifier.testTag("settings_prefetch_slider"),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text("Cache size limit", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                FormatUtils.formatGb(CACHE_LIMIT_STEPS_GB[cacheStepIndex]),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        // Smooth slider snapping to 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0 GB without noisy tick dots.
-                        Slider(
-                            value = cacheStepIndex.toFloat(),
-                            onValueChange = { idx ->
-                                val clamped = idx.roundToInt().coerceIn(0, CACHE_LIMIT_STEPS_GB.lastIndex)
-                                onSetCacheLimitGb(CACHE_LIMIT_STEPS_GB[clamped])
-                            },
-                            valueRange = 0f..CACHE_LIMIT_STEPS_GB.lastIndex.toFloat(),
-                            modifier = Modifier.testTag("settings_cache_slider"),
-                        )
-                    }
-                }
-            }
-
-            item {
-                val internalEnabled = sharedRoots.any { it.id == "internal" && it.enabled }
-                val internalPath = sharedRoots.firstOrNull { it.id == "internal" }?.path?.trimEnd('/')
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionHeader("Shared over Tailscale")
-                        Text(
-                            "Controls what paired devices can browse and what gets indexed for search.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = { showAddRoot = true }) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add")
-                    }
-                }
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        sharedRoots.forEach { root ->
-                            val coveredByInternal = internalEnabled && root.id != "internal" &&
-                                internalPath != null && root.path.trimEnd('/').startsWith("$internalPath/")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(root.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        if (coveredByInternal) "${root.path} · Included in Internal Storage" else root.path,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Switch(
-                                    checked = root.enabled,
-                                    onCheckedChange = { onToggleSharedRoot(root.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Background Startup Mode
-            item {
-                SectionHeader("Background Startup Mode")
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        StartupMode.entries.forEach { mode ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(
-                                    selected = settings.startupMode == mode,
-                                    onClick = { onSetStartupMode(mode) },
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(mode.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (mode == StartupMode.ASSISTED) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Share this device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            shizukuStatus.summary,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            if (serverStatus.running) "Running · ${FormatUtils.formatUptime(serverStatus.uptimeSecs)}"
+                                            else "Stopped",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
-                                    if (mode == StartupMode.ADVANCED) {
+                                    Switch(
+                                        checked = settings.serverEnabled,
+                                        onCheckedChange = { enabled ->
+                                            if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPerm) {
+                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                            onToggleServer(enabled)
+                                        },
+                                        modifier = Modifier.testTag("settings_server_switch"),
+                                    )
+                                }
+                                Text(
+                                    text = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
+                                        "Tailscale offline · port ${settings.serverPort}"
+                                    } else {
+                                        "http://$reachableHost:${settings.serverPort}"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                serverStatus.lastError?.let {
+                                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                if (settings.serverEnabled && (!ignoringBatteryOpt || bgRestricted || !hasNotifPerm)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
                                         Row(
+                                            modifier = Modifier.fillMaxWidth().padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
                                             Text(
-                                                "Script: magisk/service.d/99-meshfiles.sh",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                                color = MaterialTheme.colorScheme.primary,
+                                                if (!hasNotifPerm) "Allow notifications to keep sharing alive"
+                                                else "Battery restriction may stop sharing after screen-off",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.weight(1f),
                                             )
+                                            TextButton(
+                                                onClick = {
+                                                    if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                    } else {
+                                                        BackgroundKeepAlive.openBatteryOptimizationFix(context)
+                                                    }
+                                                },
+                                            ) { Text("Fix") }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { showPairingQr = true },
+                                        modifier = Modifier.weight(1f).testTag("settings_show_pairing_qr"),
+                                    ) {
+                                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Show QR")
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCopyPairingLink,
+                                        modifier = Modifier.weight(1f).testTag("settings_copy_pairing_link"),
+                                    ) {
+                                        Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Copy link")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SectionHeader("Identity & connection")
+                        var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
+                        var editingOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
+                        var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
+                        var magicError by remember { mutableStateOf<String?>(null) }
+                        val aliasChanged = aliasField.trim() != settings.localAlias
+
+                        ElevatedCard(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = aliasField,
+                                    onValueChange = { aliasField = it },
+                                    label = { Text("Device name") },
+                                    supportingText = {
+                                        Text(if (settings.customLocalAlias) "Custom name" else "Auto from Tailscale or phone model")
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
+                                )
+                                if (aliasChanged || settings.customLocalAlias) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (aliasChanged) {
+                                            Button(
+                                                onClick = { onSetDeviceIdentity(aliasField) },
+                                                enabled = aliasField.isNotBlank(),
+                                            ) { Text("Save") }
+                                        }
+                                        if (settings.customLocalAlias) {
+                                            TextButton(onClick = onResetDeviceAlias) { Text("Reset to auto") }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    when {
+                                        manualHost != null -> StatusPill("Manual MagicDNS", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                        localPairing.detecting -> StatusPill("Detecting…", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                                        detectedIp == null -> StatusPill("Tailscale offline", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                                        detectedHost != null -> StatusPill("MagicDNS detected", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                                        else -> StatusPill("Connected via IP", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                    }
+                                    if (isRefreshing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        IconButton(onClick = onRefreshLocalPairing, modifier = Modifier.size(34.dp)) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale")
+                                        }
+                                    }
+                                }
+                                detectedIp?.let { ConnectionValue("Tailscale IP", it) }
+                                if (manualHost != null) {
+                                    ConnectionValue("MagicDNS override", manualHost)
+                                } else {
+                                    detectedHost?.let { ConnectionValue("MagicDNS", it) }
+                                }
+                                ConnectionValue("Port", settings.serverPort.toString())
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            editingOverride = !editingOverride
+                                            magicField = settings.magicDnsHost
+                                            magicError = null
+                                        },
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (manualHost == null) "Set hostname" else "Edit hostname")
+                                    }
+                                    if (manualHost != null) {
+                                        TextButton(
+                                            onClick = {
+                                                magicError = onSetMagicDnsHost("")
+                                                if (magicError == null) { magicField = ""; editingOverride = false }
+                                            },
+                                        ) { Text("Reset to auto") }
+                                    }
+                                }
+                                if (editingOverride) {
+                                    OutlinedTextField(
+                                        value = magicField,
+                                        onValueChange = { magicField = it; magicError = null },
+                                        label = { Text("MagicDNS hostname") },
+                                        placeholder = { Text("my-phone.tail1234.ts.net") },
+                                        singleLine = true,
+                                        isError = magicError != null,
+                                        supportingText = { magicError?.let { Text(it) } },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        TextButton(onClick = { editingOverride = false; magicField = settings.magicDnsHost; magicError = null }) { Text("Cancel") }
+                                        TextButton(
+                                            onClick = {
+                                                magicError = onSetMagicDnsHost(magicField)
+                                                if (magicError == null) editingOverride = false
+                                            },
+                                            enabled = magicField.trim().isNotEmpty(),
+                                        ) { Text("Save") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SectionHeader("Security")
+                        ElevatedCard(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Auth token", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Hidden for security",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onCopyToken(settings.serverToken) }) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
+                                }
+                                OutlinedButton(
+                                    onClick = { confirmRegenerate = true },
+                                    modifier = Modifier.testTag("settings_regenerate_token"),
+                                ) {
+                                    Text("Regenerate")
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        val internalEnabled = sharedRoots.any { it.id == "internal" && it.enabled }
+                        val internalPath = sharedRoots.firstOrNull { it.id == "internal" }?.path?.trimEnd('/')
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                SectionHeader("Shared folders")
+                                Text(
+                                    "Folders paired devices can browse and search.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { showAddRoot = true }) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
+                        ElevatedCard(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) {
+                            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                                sharedRoots.forEach { root ->
+                                    val coveredByInternal = internalEnabled && root.id != "internal" &&
+                                        internalPath != null && root.path.trimEnd('/').startsWith("$internalPath/")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(root.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                if (coveredByInternal) "${root.path} · Included in Internal Storage" else root.path,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = root.enabled,
+                                            onCheckedChange = { onToggleSharedRoot(root.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        SectionHeader("Background & power")
+                        ElevatedCard(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                                ToggleRow(
+                                    "Keep CPU awake while sharing",
+                                    if (hasWakeLockPerm) "Prevents aggressive OEM sleep (uses more battery)"
+                                    else "Requires WAKE_LOCK permission in AndroidManifest.xml",
+                                    settings.keepCpuAwake,
+                                    onSetKeepCpuAwake,
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                                Text(
+                                    "Startup mode",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                )
+                                StartupMode.entries.forEach { mode ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        RadioButton(selected = settings.startupMode == mode, onClick = { onSetStartupMode(mode) })
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(mode.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (mode == StartupMode.ASSISTED) {
+                                                Text(shizukuStatus.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                            if (mode == StartupMode.ADVANCED) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Icon(Icons.Rounded.Terminal, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                                    Text(
+                                                        "magisk/service.d/99-meshfiles.sh",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -818,7 +710,36 @@ fun SettingsScreen(
                 }
             }
 
-
+            SettingsPage.ADVANCED -> LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    ElevatedCard(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                            ToggleRow(
+                                "Root browsing (/)",
+                                "Requires su · Safely guards /proc, /sys, and /dev during indexing",
+                                settings.rootBrowsingEnabled,
+                                onSetRootBrowsing,
+                            )
+                        }
+                    }
+                }
+                item {
+                    Text(
+                        "When enabled, `/` appears in Browse so you can inspect system paths such as /data/data (including Termux binaries) using root.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
+            }
         }
     }
 
@@ -843,12 +764,7 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        confirmRegenerate = false
-                        onRegenerateToken()
-                    },
-                ) { Text("Regenerate") }
+                Button(onClick = { confirmRegenerate = false; onRegenerateToken() }) { Text("Regenerate") }
             },
             dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text("Cancel") } },
         )
@@ -881,14 +797,37 @@ fun SettingsScreen(
             dismissButton = { TextButton(onClick = { showAddRoot = false }) { Text("Cancel") } },
             confirmButton = {
                 Button(
-                    onClick = {
-                        onAddSharedRoot(label, path)
-                        showAddRoot = false
-                    },
+                    onClick = { onAddSharedRoot(label, path); showAddRoot = false },
                     enabled = label.isNotBlank() && path.isNotBlank(),
                 ) { Text("Add") }
             },
         )
+    }
+}
+
+@Composable
+private fun SettingsMenuRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -928,9 +867,7 @@ private fun ToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {

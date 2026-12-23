@@ -176,6 +176,9 @@ class MeshHttpClient {
                     if (beforeMs != null) addQueryParameter("before", beforeMs.toString())
                     if (afterMs != null) addQueryParameter("after", afterMs.toString())
                     if (request.extensions.isNotEmpty()) addQueryParameter("ext", request.extensions.joinToString(","))
+                    if (request.maxDepth != null) addQueryParameter("max_depth", request.maxDepth.toString())
+                    if (!request.sort.isNullOrBlank()) addQueryParameter("sort", request.sort)
+                    if (request.limit != 200) addQueryParameter("limit", request.limit.toString())
                 }
                 ?.addQueryParameter("hidden", request.includeHidden.toString())
                 ?.build() ?: error("Invalid URL")

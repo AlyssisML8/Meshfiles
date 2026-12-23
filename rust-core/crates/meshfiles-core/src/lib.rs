@@ -1068,7 +1068,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
-                extensions: Vec::new(),
+                extensions: Vec::new(), max_depth: None, sort: None,
                 include_hidden: false,
                 limit: 50,
             })
@@ -1088,7 +1088,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
-                extensions: Vec::new(),
+                extensions: Vec::new(), max_depth: None, sort: None,
                 include_hidden: false,
                 limit: 50,
             })
@@ -1110,7 +1110,7 @@ mod tests {
                 modified_before_ms: None,
                 modified_after_ms: None,
                 modified_preset: None,
-                extensions: Vec::new(),
+                extensions: Vec::new(), max_depth: None, sort: None,
                 include_hidden: true,
                 limit: 50,
             })
@@ -1463,7 +1463,7 @@ mod tests {
 
         let mk = |mode, q: &str, limit| SearchQuery {
             q: q.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), include_hidden: false, limit,
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, include_hidden: false, limit,
         };
 
         // Literal, case-insensitive: matches all 51 report files, returns only 5, shortest name first.

@@ -211,7 +211,7 @@ fun OfflineScreen(
 
             item {
                 Text(
-                    "Pinned Offline Folders",
+                    "Offline Folders",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -233,7 +233,7 @@ fun OfflineScreen(
                         ) {
                             Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                "No pinned remote folders yet. Open a remote device and tap Preload folder to protect items from LRU eviction.",
+                                "No offline folders yet. Open a remote device and tap Save folder offline (or select a folder and tap Pin offline) to protect it from cache cleanup.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -278,7 +278,7 @@ fun OfflineScreen(
                 item {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Quick Shortcuts",
+                        "Folder Shortcuts",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -301,7 +301,7 @@ fun OfflineScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(sc.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Text(
-                                    "${sc.nodeAlias} · ${sc.path}",
+                                    "${sc.nodeAlias} · ${FormatUtils.formatDisplayPath(sc.path)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,

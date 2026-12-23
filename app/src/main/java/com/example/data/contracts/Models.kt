@@ -141,6 +141,13 @@ data class SearchHitItem(
     val spans: List<HighlightRange>,
 )
 
+enum class HomeCategory(val label: String, val entryFilter: SearchEntryFilter) {
+    IMAGES("Images", SearchEntryFilter.IMAGES),
+    VIDEOS("Videos", SearchEntryFilter.VIDEOS),
+    AUDIO("Audio", SearchEntryFilter.AUDIO),
+    APKS("APKs", SearchEntryFilter.APKS),
+}
+
 enum class SearchEntryFilter(val label: String) {
     ALL("All"),
     FOLDERS("Folders only"),
@@ -175,6 +182,11 @@ data class SearchRequest(
     /** UTC midnight millis returned by Material 3 DatePicker for BEFORE_DATE / AFTER_DATE. */
     val modifiedDateEpochMs: Long? = null,
     val extensions: List<String> = emptyList(),
+    /** Max subfolder layers relative to the searched folder (or root). Null = unlimited. */
+    val maxDepth: Int? = null,
+    /** Optional sort: relevance, modified_desc, modified_asc, size_desc, size_asc, name_asc, name_desc. */
+    val sort: String? = null,
+    val limit: Int = 200,
     val includeHidden: Boolean = false,
 ) {
     companion object {

@@ -515,7 +515,7 @@ fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 InfoRow("Device", if (item.isLocal) "${item.nodeAlias} (Local)" else item.nodeAlias)
-                InfoRow("Path", item.path)
+                InfoRow("Path", FormatUtils.formatDisplayPath(item.path))
                 InfoRow("Type", if (item.isDirectory) "Folder" else item.mimeType)
                 InfoRow(
                     "Size",
@@ -579,7 +579,10 @@ fun FolderPickerDialog(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up")
                     }
                     Text(
-                        text = if (currentPath.isEmpty()) node.alias else "${node.alias} / $currentPath",
+                        text = if (currentPath.isEmpty()) node.alias else {
+                            val disp = FormatUtils.formatDisplayPath(currentPath)
+                            if (disp.startsWith("/")) "${node.alias} $disp" else "${node.alias} / $disp"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

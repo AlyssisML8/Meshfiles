@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DatePicker
@@ -98,6 +99,7 @@ private enum class SearchPickerAction { COPY, MOVE }
 fun SearchScreen(
     state: SearchUiState,
     slotStates: Map<String, CacheTier>,
+    rootLabels: Map<String, String> = emptyMap(),
     nodeById: (String) -> MeshNode?,
     onClose: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -107,6 +109,7 @@ fun SearchScreen(
     onSelectEntryFilter: (SearchEntryFilter) -> Unit,
     onSelectModifiedFilter: (SearchModifiedFilter, Long?) -> Unit,
     onExtensionFilterChange: (String) -> Unit,
+    onSelectMaxDepth: (Int?) -> Unit,
     onResetFilters: () -> Unit,
     onToggleSelect: (FileItem) -> Unit,
     onToggleSelectAll: () -> Unit,
@@ -122,6 +125,7 @@ fun SearchScreen(
     onListFoldersForPicker: suspend (MeshNode, String) -> Result<List<FileItem>>,
     onCreateFolderForPicker: (MeshNode, String, String, (Result<FileItem>) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit,
+    onGoToPath: (FileItem) -> Unit,
     onOpenResult: (FileItem, List<FileItem>) -> Unit,
 ) {
     BackHandler {
@@ -192,6 +196,11 @@ fun SearchScreen(
                             DropdownMenuItem(text = { Text("Rename") }, onClick = { dismiss(); renameTarget = singleSelected })
                         }
                         if (singleSelected != null) {
+                            DropdownMenuItem(
+                                text = { Text("Go to path") },
+                                leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                                onClick = { dismiss(); onGoToPath(singleSelected) },
+                            )
                             DropdownMenuItem(text = { Text("Open with / Share") }, onClick = { dismiss(); onShareItem(singleSelected) })
                             DropdownMenuItem(text = { Text("Info") }, onClick = { dismiss(); infoTarget = singleSelected })
                         }
@@ -475,7 +484,7 @@ fun SearchScreen(
                                     }
                                 }
                                 Text(
-                                    text = "${item.nodeAlias} · ${item.path}",
+                                    text = "${item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -551,7 +560,7 @@ fun SearchScreen(
                     }
                 }
 
-                FilterSection(title = "Entry kind & filetype") {
+                FilterSection(title = "Type") {
                     val kindItems = listOf(
                         SearchEntryFilter.ALL to "All",
                         SearchEntryFilter.FOLDERS to "Folders",
@@ -656,6 +665,37 @@ fun SearchScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                FilterSection(title = "Depth") {
+                    var depthMenuOpen by remember { mutableStateOf(false) }
+                    val depthOptions = listOf(
+                        null to "Any (∞)",
+                        0 to "0 (Direct items only)",
+                        1 to "1 subfolder deep",
+                        2 to "2 subfolders deep",
+                        3 to "3 subfolders deep",
+                        5 to "5 subfolders deep",
+                    )
+                    val currentDepthLabel = depthOptions.firstOrNull { it.first == state.maxDepth }?.second
+                        ?: "${state.maxDepth} subfolders deep"
+                    FilterDropdownField(
+                        label = "Tree depth",
+                        valueText = currentDepthLabel,
+                        expanded = depthMenuOpen,
+                        onExpandedChange = { depthMenuOpen = it },
+                        testTag = "search_depth_dropdown",
+                    ) {
+                        depthOptions.forEach { (depthVal, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    depthMenuOpen = false
+                                    onSelectMaxDepth(depthVal)
+                                },
+                            )
                         }
                     }
                 }

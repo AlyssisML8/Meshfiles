@@ -117,6 +117,8 @@ impl MeshHttpClient {
         let before_str = query.modified_before_ms.map(|v| v.to_string()).unwrap_or_default();
         let after_str = query.modified_after_ms.map(|v| v.to_string()).unwrap_or_default();
         let ext_str = query.extensions.join(",");
+        let depth_str = query.max_depth.map(|v| v.to_string()).unwrap_or_default();
+        let sort_str = query.sort.as_deref().unwrap_or("");
         let url = format!("{}/search", base_url.trim_end_matches('/'));
         let mut params = vec![
             ("q", query.q.as_str()),
@@ -131,6 +133,8 @@ impl MeshHttpClient {
         if !before_str.is_empty() { params.push(("before", before_str.as_str())); }
         if !after_str.is_empty() { params.push(("after", after_str.as_str())); }
         if !ext_str.is_empty() { params.push(("ext", ext_str.as_str())); }
+        if !depth_str.is_empty() { params.push(("max_depth", depth_str.as_str())); }
+        if !sort_str.is_empty() { params.push(("sort", sort_str)); }
         let resp = self
             .http
             .get(url)

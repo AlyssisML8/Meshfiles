@@ -1,11 +1,12 @@
 package com.example.ui.screens
 
 import android.net.Uri
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,11 +31,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,9 +51,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +75,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -75,7 +86,6 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
-import kotlinx.coroutines.delay
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
@@ -84,6 +94,10 @@ import com.example.ui.GalleryUiState
 import com.example.ui.theme.StatusCached
 import com.example.ui.theme.StatusLoading
 import com.example.ui.theme.StatusPinned
+import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun GalleryViewerScreen(
@@ -106,11 +120,13 @@ fun GalleryViewerScreen(
     )
     var showHud by remember { mutableStateOf(true) }
     var hudResetKey by remember { mutableStateOf(0) }
-    var playerControllerVisible by remember { mutableStateOf(false) }
     var zoomLocked by remember { mutableStateOf(false) }
     var infoItem by remember { mutableStateOf<FileItem?>(null) }
 
-    // Showing the HUD (re)starts its auto-hide timer; a page change does too.
+    val activeItem = state.items.getOrNull(pagerState.currentPage)
+    val isVideoActive = activeItem?.category == MediaCategory.Videos
+    val isLocal = node?.isLocal == true || activeItem?.isLocal == true
+
     val onToggleHud: () -> Unit = {
         if (showHud) {
             showHud = false
@@ -123,23 +139,18 @@ fun GalleryViewerScreen(
     LaunchedEffect(pagerState.currentPage) {
         onPageChanged(pagerState.currentPage)
         zoomLocked = false
+        showHud = true
+        hudResetKey++
     }
 
-    // The gallery HUD never stays up forever: it hides after a few seconds of
-    // inactivity (images and videos) and returns on tap.
-    LaunchedEffect(showHud, hudResetKey, pagerState.currentPage) {
-        if (showHud) {
+    // Images auto-hide HUD after 3s; videos manage their own auto-hide
+    // so paused/seeking/errored videos keep controls visible.
+    LaunchedEffect(showHud, hudResetKey, pagerState.currentPage, isVideoActive) {
+        if (showHud && !isVideoActive) {
             delay(HUD_AUTO_HIDE_MS)
             showHud = false
         }
     }
-
-    val activeItem = state.items.getOrNull(pagerState.currentPage)
-    val isLocal = node?.isLocal == true || activeItem?.isLocal == true
-    // While a video's own controller (play/pause + seek bar) is on screen the
-    // gallery HUD must not cover it; it returns when the controller hides.
-    val effectiveHud = showHud &&
-        !(activeItem?.category == MediaCategory.Videos && playerControllerVisible)
 
     Box(
         modifier = Modifier
@@ -149,8 +160,6 @@ fun GalleryViewerScreen(
         if (state.items.isNotEmpty()) {
             HorizontalPager(
                 state = pagerState,
-                // While the active image is zoomed, horizontal drags pan it
-                // instead of changing page; swiping returns at exactly 1x.
                 userScrollEnabled = !zoomLocked,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
@@ -159,17 +168,21 @@ fun GalleryViewerScreen(
                 val headers = remember(item.key) { resolveHeaders(item) }
                 if (item.category == MediaCategory.Videos) {
                     VideoGalleryPage(
+                        item = item,
+                        pageIndex = page,
+                        totalItems = state.items.size,
+                        items = state.items,
+                        isLocal = isLocal,
+                        prefetchWindow = prefetchWindow,
+                        slotStates = slotStates,
                         url = url,
                         headers = headers,
                         isActive = pagerState.currentPage == page,
-                        onToggleHud = onToggleHud,
-                        onPlayerControllerVisibility = { visible ->
-                            playerControllerVisible = visible
-                            if (!visible) {
-                                showHud = true
-                                hudResetKey++
-                            }
-                        },
+                        onClose = onClose,
+                        onPreloadFolder = onPreloadFolder,
+                        onTogglePin = { onTogglePin(item) },
+                        onOpenExternally = { onOpenExternally(item) },
+                        onShowInfo = { infoItem = item },
                     )
                 } else {
                     ZoomableImagePage(
@@ -184,107 +197,103 @@ fun GalleryViewerScreen(
             }
         }
 
-        // Top HUD
-        AnimatedVisibility(
-            visible = effectiveHud && activeItem != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth(),
+        // Image-only Top & Bottom HUD (videos render ONE unified overlay inside VideoGalleryPage).
+        if (!isVideoActive) {
+            AnimatedVisibility(
+                visible = showHud && activeItem != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeItem?.name.orEmpty(),
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${pagerState.currentPage + 1} / ${state.items.size}",
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        StatusPill(
+                            label = if (isLocal) "Local" else "±$prefetchWindow",
+                            containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
+                            else StatusLoading.copy(alpha = 0.35f),
+                            contentColor = Color.White,
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = activeItem?.name.orEmpty(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${pagerState.currentPage + 1} / ${state.items.size}",
-                            color = Color.White.copy(alpha = 0.78f),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    StatusPill(
-                        label = if (isLocal) "Local" else "±$prefetchWindow",
-                        containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
-                        else StatusLoading.copy(alpha = 0.35f),
-                        contentColor = Color.White,
-                    )
                 }
             }
-        }
 
-        // Bottom HUD + centered NOW Prefetch Window strip (remote only)
-        AnimatedVisibility(
-            visible = effectiveHud && activeItem != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                modifier = Modifier.fillMaxWidth(),
+            AnimatedVisibility(
+                visible = showHud && activeItem != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (!isLocal) {
-                        PrefetchWindowStrip(
-                            items = state.items,
-                            activeIndex = pagerState.currentPage,
-                            radius = prefetchWindow,
-                            slotStates = slotStates,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            LegendDot("Loading", StatusLoading)
-                            LegendDot("Cached", StatusCached)
-                            LegendDot("Pinned", StatusPinned)
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (!isLocal) {
-                            GalleryAction(Icons.Rounded.CloudDownload, "Preload folder", onPreloadFolder)
-                            GalleryAction(Icons.Rounded.PushPin, "Pin offline") {
-                                activeItem?.let(onTogglePin)
+                            PrefetchWindowStrip(
+                                items = state.items,
+                                activeIndex = pagerState.currentPage,
+                                radius = prefetchWindow,
+                                slotStates = slotStates,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                LegendDot("Loading", StatusLoading)
+                                LegendDot("Cached", StatusCached)
+                                LegendDot("Pinned", StatusPinned)
                             }
                         }
-                        GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open externally") {
-                            activeItem?.let(onOpenExternally)
-                        }
-                        GalleryAction(Icons.Rounded.Info, "Info") {
-                            infoItem = activeItem
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        ) {
+                            if (!isLocal) {
+                                GalleryAction(Icons.Rounded.CloudDownload, "Save folder", onPreloadFolder)
+                                GalleryAction(Icons.Rounded.PushPin, "Pin offline") {
+                                    activeItem?.let(onTogglePin)
+                                }
+                            }
+                            GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open externally") {
+                                activeItem?.let(onOpenExternally)
+                            }
+                            GalleryAction(Icons.Rounded.Info, "Info") {
+                                infoItem = activeItem
+                            }
                         }
                     }
                 }
@@ -303,7 +312,6 @@ private fun PrefetchWindowStrip(
     slotStates: Map<String, CacheTier>,
 ) {
     val r = radius.coerceIn(1, 5)
-    // Fixed symmetric range (-r..+r) keeps NOW strictly centered at all indices.
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -322,7 +330,6 @@ private fun PrefetchWindowStrip(
                 tier == CacheTier.LOADING -> StatusLoading
                 else -> Color.White.copy(alpha = 0.35f)
             }
-
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (isNow) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f),
@@ -379,15 +386,13 @@ private fun GalleryAction(
 }
 
 private const val HUD_AUTO_HIDE_MS = 3_000L
+private const val VIDEO_HUD_AUTO_HIDE_MS = 3_500L
 private const val MIN_SCALE = 1f
 private const val MAX_SCALE = 4f
 private const val DOUBLE_TAP_SCALE = 2.5f
+private const val ZOOMED_THRESHOLD = 1.02f
+private const val ZOOM_ANIM_MS = 260
 
-/**
- * Fit-displayed (unzoomed) size of the image inside a `vw`x`vh` viewport.
- * Falls back to the viewport itself before the painter reports an intrinsic
- * size, which only ever loosens the pan clamp below.
- */
 private fun fittedSize(intrinsic: Size, vw: Float, vh: Float): Size {
     if (intrinsic == Size.Unspecified || intrinsic.width <= 0f || intrinsic.height <= 0f || vw <= 0f || vh <= 0f) {
         return Size(vw, vh)
@@ -406,18 +411,17 @@ private fun ZoomableImagePage(
     onZoomedChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    // Keyed on the image so pager slot reuse can never carry zoom across items.
+    val scope = rememberCoroutineScope()
     var scale by remember(url) { mutableFloatStateOf(1f) }
     var offset by remember(url) { mutableStateOf(Offset.Zero) }
     var viewportSize by remember(url) { mutableStateOf(IntSize.Zero) }
     var intrinsicSize by remember(url) { mutableStateOf(Size.Unspecified) }
+    var zoomAnimJob by remember(url) { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(scale, isActive) {
-        if (isActive) onZoomedChange(scale > 1f)
+        if (isActive) onZoomedChange(scale > ZOOMED_THRESHOLD)
     }
 
-    // Keep the scaled image reachable: per axis its centre may move at most
-    // half the overflow, so an edge always stays on screen (never lost).
     fun clampOffset(s: Float, off: Offset): Offset {
         val vw = viewportSize.width.toFloat()
         val vh = viewportSize.height.toFloat()
@@ -426,6 +430,27 @@ private fun ZoomableImagePage(
         val maxX = maxOf(0f, (fitted.width * s - vw) / 2f)
         val maxY = maxOf(0f, (fitted.height * s - vh) / 2f)
         return Offset(off.x.coerceIn(-maxX, maxX), off.y.coerceIn(-maxY, maxY))
+    }
+
+    fun animateZoomTo(targetScale: Float, targetOffset: Offset) {
+        zoomAnimJob?.cancel()
+        val startScale = scale
+        val startOffset = offset
+        zoomAnimJob = scope.launch {
+            animate(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = ZOOM_ANIM_MS, easing = FastOutSlowInEasing),
+            ) { t, _ ->
+                scale = startScale + (targetScale - startScale) * t
+                offset = Offset(
+                    startOffset.x + (targetOffset.x - startOffset.x) * t,
+                    startOffset.y + (targetOffset.y - startOffset.y) * t,
+                )
+            }
+            scale = targetScale
+            offset = targetOffset
+        }
     }
 
     val request = remember(url, headers) {
@@ -444,37 +469,43 @@ private fun ZoomableImagePage(
                 detectTapGestures(
                     onTap = { onToggleHud() },
                     onDoubleTap = { tap ->
-                        if (scale > 1f) {
-                            scale = 1f
-                            offset = Offset.Zero
+                        if (scale > ZOOMED_THRESHOLD) {
+                            animateZoomTo(MIN_SCALE, Offset.Zero)
                         } else {
-                            // Zoom toward the tapped point: keep that layer
-                            // point under the finger after scaling.
                             val center = Offset(size.width / 2f, size.height / 2f)
                             val delta = tap - center
-                            scale = DOUBLE_TAP_SCALE
-                            offset = clampOffset(
+                            val targetOffset = clampOffset(
                                 DOUBLE_TAP_SCALE,
-                                Offset(delta.x * (1f - DOUBLE_TAP_SCALE), delta.y * (1f - DOUBLE_TAP_SCALE)),
+                                Offset(
+                                    delta.x * (1f - DOUBLE_TAP_SCALE),
+                                    delta.y * (1f - DOUBLE_TAP_SCALE),
+                                ),
                             )
+                            animateZoomTo(DOUBLE_TAP_SCALE, targetOffset)
                         }
                     },
                 )
             }
-            // Custom pinch/pan arbitration (instead of `transformable`, which
-            // would swallow single-finger drags at 1x and block page swipes):
-            //  - 1 finger at 1x: never consume, the pager owns the swipe.
-            //  - 1 finger while zoomed: pan (consumed, pager is also locked).
-            //  - 2+ fingers: pinch zoom from any scale, including 1x.
+            // Pinch & touch-slop-aware pan arbitration:
+            //  - 1 finger at 1x: never consume, pager owns the swipe.
+            //  - 1 finger while zoomed: wait until movement > touchSlop before consuming,
+            //    so double-tap ALWAYS works cleanly even when zoomed in slightly!
+            //  - 2+ fingers: cancel zoom animation and pinch smoothly.
             .pointerInput(url) {
+                val slop = viewConfiguration.touchSlop
                 var prevCentroid: Offset? = null
                 var prevDistance = 0f
+                var panAccum = Offset.Zero
+                var panActive = false
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         when {
                             pressed.size >= 2 -> {
+                                zoomAnimJob?.cancel()
+                                panActive = false
+                                panAccum = Offset.Zero
                                 val centroid = pressed.fold(Offset.Zero) { acc, c -> acc + c.position } /
                                     pressed.size.toFloat()
                                 val distance = (pressed[0].position - pressed[1].position).getDistance()
@@ -482,7 +513,7 @@ private fun ZoomableImagePage(
                                 if (pc != null && prevDistance > 0f && distance > 0f) {
                                     val nextScale = (scale * (distance / prevDistance)).coerceIn(MIN_SCALE, MAX_SCALE)
                                     scale = nextScale
-                                    offset = if (nextScale > 1f) {
+                                    offset = if (nextScale > ZOOMED_THRESHOLD) {
                                         clampOffset(nextScale, offset + (centroid - pc))
                                     } else {
                                         Offset.Zero
@@ -492,21 +523,28 @@ private fun ZoomableImagePage(
                                 prevDistance = distance
                                 pressed.forEach { it.consume() }
                             }
-                            pressed.size == 1 && scale > 1f -> {
+                            pressed.size == 1 && scale > ZOOMED_THRESHOLD -> {
                                 val change = pressed.single()
-                                val pan = change.position - change.previousPosition
-                                if (pan != Offset.Zero) {
-                                    offset = clampOffset(scale, offset + pan)
+                                val delta = change.position - change.previousPosition
+                                if (delta != Offset.Zero) {
+                                    panAccum += delta
+                                    if (!panActive && panAccum.getDistance() > slop) {
+                                        zoomAnimJob?.cancel()
+                                        panActive = true
+                                    }
+                                    if (panActive) {
+                                        offset = clampOffset(scale, offset + delta)
+                                        if (!change.isConsumed) change.consume()
+                                    }
                                 }
-                                if (!change.isConsumed) change.consume()
                                 prevCentroid = null
                                 prevDistance = 0f
                             }
                             else -> {
-                                // 1 finger at 1x (pager swipe) or all released:
-                                // observe only, consume nothing.
                                 prevCentroid = null
                                 prevDistance = 0f
+                                panAccum = Offset.Zero
+                                panActive = false
                             }
                         }
                     }
@@ -535,27 +573,40 @@ private fun ZoomableImagePage(
     }
 }
 
-/** Finds the PlayerView controller subtree (media3's PlayerControlView). */
-private fun findPlayerController(root: View): View? {
-    if (root.javaClass.simpleName.contains("PlayerControlView")) return root
-    if (root is ViewGroup) {
-        for (i in 0 until root.childCount) {
-            findPlayerController(root.getChildAt(i))?.let { return it }
-        }
-    }
-    return null
-}
-
+/**
+ * Single unified video overlay: Media3's built-in PlayerControlView is disabled
+ * (`useController = false`) so there are NEVER two overlapping control bars.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 private fun VideoGalleryPage(
+    item: FileItem,
+    pageIndex: Int,
+    totalItems: Int,
+    items: List<FileItem>,
+    isLocal: Boolean,
+    prefetchWindow: Int,
+    slotStates: Map<String, CacheTier>,
     url: String,
     headers: Map<String, String>,
     isActive: Boolean,
-    onToggleHud: () -> Unit,
-    onPlayerControllerVisibility: (Boolean) -> Unit,
+    onClose: () -> Unit,
+    onPreloadFolder: () -> Unit,
+    onTogglePin: () -> Unit,
+    onOpenExternally: () -> Unit,
+    onShowInfo: () -> Unit,
 ) {
     val context = LocalContext.current
+    var controlsVisible by remember(url) { mutableStateOf(true) }
+    var interactionTick by remember(url) { mutableStateOf(0) }
+    var isPlaying by remember(url) { mutableStateOf(false) }
+    var isBuffering by remember(url) { mutableStateOf(true) }
+    var errorMessage by remember(url) { mutableStateOf<String?>(null) }
+    var durationMs by remember(url) { mutableLongStateOf(0L) }
+    var positionMs by remember(url) { mutableLongStateOf(0L) }
+    var isSeeking by remember(url) { mutableStateOf(false) }
+    var seekPreviewMs by remember(url) { mutableFloatStateOf(0f) }
+
     val player = remember(url) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
@@ -569,62 +620,293 @@ private fun VideoGalleryPage(
         }
     }
 
-    LaunchedEffect(isActive) {
-        player.playWhenReady = isActive
-    }
-
-    // Coordinate with PlayerView's own controller instead of fighting it:
-    // poll the controller subtree's visibility (pure Android View APIs, no
-    // media3-version-specific callback) and report only while this page is
-    // the active one. The gallery HUD hides itself while the controller —
-    // and its seek bar — is shown, and returns when the controller goes away.
-    val playerViewHolder = remember(url) { mutableStateOf<PlayerView?>(null) }
-    val isActiveState = rememberUpdatedState(isActive)
-    val visibilityCallback = rememberUpdatedState(onPlayerControllerVisibility)
-    val controllerPoll = remember(url) {
-        object : Runnable {
-            private var lastVisible: Boolean? = null
-
-            override fun run() {
-                val view = playerViewHolder.value ?: return
-                if (isActiveState.value) {
-                    val visible = findPlayerController(view)?.visibility == View.VISIBLE
-                    if (lastVisible != visible) {
-                        lastVisible = visible
-                        visibilityCallback.value(visible)
-                    }
-                }
-                view.postDelayed(this, 200)
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (!playing) controlsVisible = true
             }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                isBuffering = state == Player.STATE_BUFFERING
+                if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
+                    durationMs = player.duration.coerceAtLeast(0L)
+                }
+                if (state == Player.STATE_ENDED) {
+                    controlsVisible = true
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isBuffering = false
+                controlsVisible = true
+                errorMessage = error.localizedMessage ?: "Unable to play this video"
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            player.removeListener(listener)
+            player.release()
         }
     }
 
-    DisposableEffect(player) {
-        onDispose {
-            playerViewHolder.value?.removeCallbacks(controllerPoll)
-            player.release()
+    LaunchedEffect(isActive) {
+        player.playWhenReady = isActive
+        if (!isActive) player.pause()
+    }
+
+    LaunchedEffect(player, isActive, isSeeking) {
+        while (isActive) {
+            if (!isSeeking) {
+                positionMs = player.currentPosition.coerceAtLeast(0L)
+                val d = player.duration
+                if (d > 0L) durationMs = d
+            }
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(controlsVisible, interactionTick, isPlaying, isSeeking, errorMessage) {
+        if (controlsVisible && isPlaying && !isSeeking && errorMessage == null) {
+            delay(VIDEO_HUD_AUTO_HIDE_MS)
+            controlsVisible = false
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onToggleHud() })
-            },
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     this.player = player
-                    useController = true
-                    playerViewHolder.value = this
-                    postDelayed(controllerPoll, 200)
+                    useController = false
+                    isClickable = false
+                    isFocusable = false
                 }
             },
             update = { it.player = player },
             modifier = Modifier.fillMaxSize(),
         )
+
+        // Transparent tap layer directly on top of PlayerView so taps ALWAYS toggle controls.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(url) {
+                    detectTapGestures(
+                        onTap = {
+                            if (controlsVisible) {
+                                controlsVisible = false
+                            } else {
+                                controlsVisible = true
+                                interactionTick++
+                            }
+                        },
+                    )
+                },
+        )
+
+        if (isBuffering && errorMessage == null) {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(44.dp))
+        }
+
+        errorMessage?.let { msg ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(24.dp),
+            ) {
+                Text(msg, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                Button(onClick = onOpenExternally) {
+                    Text("Open externally")
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Surface(color = Color.Black.copy(alpha = 0.65f), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = item.name,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${pageIndex + 1} / $totalItems",
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    StatusPill(
+                        label = if (isLocal) "Local" else "±$prefetchWindow",
+                        containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
+                        else StatusLoading.copy(alpha = 0.35f),
+                        contentColor = Color.White,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = {
+                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                        interactionTick++
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                ) {
+                    Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White)
+                }
+                IconButton(
+                    onClick = {
+                        if (player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0L)
+                            player.play()
+                        } else if (player.isPlaying) {
+                            player.pause()
+                        } else {
+                            player.play()
+                        }
+                        interactionTick++
+                    },
+                    modifier = Modifier
+                        .size(64.dp)
+                        .background(Color.Black.copy(alpha = 0.65f), CircleShape),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(36.dp),
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val cap = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+                        player.seekTo((player.currentPosition + 10_000L).coerceAtMost(cap))
+                        interactionTick++
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape),
+                ) {
+                    Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            Surface(color = Color.Black.copy(alpha = 0.72f), modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (errorMessage == null) {
+                        val shownPos = if (isSeeking) seekPreviewMs.toLong() else positionMs
+                        val maxRange = durationMs.coerceAtLeast(1L).toFloat()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = FormatUtils.formatDuration(shownPos),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                            Slider(
+                                value = shownPos.toFloat().coerceIn(0f, maxRange),
+                                onValueChange = {
+                                    isSeeking = true
+                                    seekPreviewMs = it
+                                    interactionTick++
+                                },
+                                onValueChangeFinished = {
+                                    player.seekTo(seekPreviewMs.toLong())
+                                    positionMs = seekPreviewMs.toLong()
+                                    isSeeking = false
+                                    interactionTick++
+                                },
+                                valueRange = 0f..maxRange,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = FormatUtils.formatDuration(durationMs),
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+
+                    if (!isLocal) {
+                        PrefetchWindowStrip(
+                            items = items,
+                            activeIndex = pageIndex,
+                            radius = prefetchWindow,
+                            slotStates = slotStates,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        if (!isLocal) {
+                            GalleryAction(Icons.Rounded.CloudDownload, "Save folder", onPreloadFolder)
+                            GalleryAction(Icons.Rounded.PushPin, "Pin offline", onTogglePin)
+                        }
+                        GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open externally", onOpenExternally)
+                        GalleryAction(Icons.Rounded.Info, "Info", onShowInfo)
+                    }
+                }
+            }
+        }
     }
 }

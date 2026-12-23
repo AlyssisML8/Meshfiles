@@ -45,7 +45,7 @@ class RustLocalServer(
             roots.put(JSONObject().put("id", r.id).put("label", r.label).put("path", r.path))
         }
         if (s.rootBrowsingEnabled && enabledRoots.none { it.id == "root" || it.path == "/" }) {
-            roots.put(JSONObject().put("id", "root").put("label", "Root (/)").put("path", "/"))
+            roots.put(JSONObject().put("id", "root").put("label", "/").put("path", "/"))
         }
         return JSONObject()
             .put("bind_addr", "0.0.0.0")

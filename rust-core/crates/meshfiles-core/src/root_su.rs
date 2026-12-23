@@ -245,7 +245,10 @@ impl RootSu {
             || query.modified_after_ms.is_some()
             || query.modified_preset.is_some();
         let fast_empty = q.is_empty() && exts.is_empty() && !has_post_filters;
-        let max_depth = if abs_dir == Path::new("/") { 3 } else { 6 };
+        let max_depth = query
+            .max_depth
+            .map(|d| d.saturating_add(1).min(8))
+            .unwrap_or_else(|| if abs_dir == Path::new("/") { 3 } else { 6 });
         let line_cap = if fast_empty { 300 } else { 20_000 };
         let find_script = if fast_empty {
             format!(

@@ -5,8 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,28 +22,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Android
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,60 +54,61 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import com.example.data.contracts.AppSettings
-import com.example.data.contracts.CacheSummary
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.contracts.FileItem
+import com.example.data.contracts.HomeCategory
+import com.example.data.contracts.MediaCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.PinnedShortcut
+import com.example.data.rust.RemovableKind
+import com.example.data.rust.RemovableVolume
 import com.example.data.rust.StorageAccess
 import com.example.ui.util.FormatUtils
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    nodes: List<MeshNode>,
+    localNode: MeshNode?,
+    remotePeerCount: Int,
+    onlinePeerCount: Int,
+    removableVolumes: List<RemovableVolume>,
+    categoryCounts: Map<HomeCategory, Int>,
+    recentFiles: List<FileItem>,
     shortcuts: List<PinnedShortcut>,
-    cacheSummary: CacheSummary,
-    settings: AppSettings,
-    tailnetName: String? = null,
+    resolveThumbnailUrl: (FileItem) -> String,
+    resolveMediaUrl: (FileItem) -> String,
     onOpenSearchAll: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRefresh: () -> Unit,
-    onOpenNode: (MeshNode) -> Unit,
+    onOpenCategory: (HomeCategory) -> Unit,
+    onOpenInternalStorage: () -> Unit,
+    onOpenRemovableVolume: (RemovableVolume) -> Unit,
+    onOpenOtherStorage: () -> Unit,
     onOpenShortcut: (PinnedShortcut) -> Unit,
-    onOpenOffline: () -> Unit,
-    onTestPeer: suspend (String, Int, String) -> Result<MeshNode>,
-    onUpsertPeer: (MeshNode) -> Unit,
-    onRemovePeer: (String) -> Unit,
-    onStartPairing: (String) -> String?,
-    onStartManualPairing: (alias: String, address: String, port: String, token: String) -> String?,
-    onShowMessage: (String) -> Unit,
+    onOpenRecentFile: (FileItem) -> Unit,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var permissionRevision by remember { mutableIntStateOf(0) }
     val readPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {
-        permissionRevision++
-    }
+    ) { permissionRevision++ }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) permissionRevision++
@@ -110,39 +116,18 @@ fun HomeScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    var editingPeer by remember { mutableStateOf<MeshNode?>(null) }
-    var showAddDevice by remember { mutableStateOf(false) }
-    var showPasteLink by remember { mutableStateOf(false) }
-    var showManualEntry by remember { mutableStateOf(false) }
-    var showCameraScanner by remember { mutableStateOf(false) }
-
     val hasStorageAccess = remember(permissionRevision) { StorageAccess.isGranted(context) }
-
-    val onlineCount = nodes.count { it.isOnline }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text("MeshFiles", fontWeight = FontWeight.Bold)
-                    }
-                },
+                title = { Text("MeshFiles", fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(
                         onClick = onOpenSearchAll,
                         modifier = Modifier.testTag("home_search_button"),
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search all devices")
-                    }
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.testTag("home_refresh_button"),
-                    ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh mesh peers")
+                        Icon(Icons.Rounded.Search, contentDescription = "Search files")
                     }
                     IconButton(
                         onClick = onOpenSettings,
@@ -159,36 +144,8 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Rounded.Hub,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = "$onlineCount/${nodes.size} online" +
-                                if (!tailnetName.isNullOrBlank()) " · $tailnetName" else "",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-
             if (!hasStorageAccess) {
                 item {
                     Surface(
@@ -196,9 +153,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.errorContainer,
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -209,16 +164,13 @@ fun HomeScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                        "All-files access needed"
-                                    } else {
-                                        "Storage access needed"
-                                    },
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "All-files access needed"
+                                    else "Storage access needed",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
                                 Text(
-                                    "Grant storage access to browse and serve your local folders.",
+                                    "Grant storage access to browse and search your device.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
@@ -236,304 +188,327 @@ fun HomeScreen(
                                     }
                                 },
                                 modifier = Modifier.testTag("grant_storage_button"),
-                            ) {
-                                Text("Grant")
+                            ) { Text("Grant") }
+                        }
+                    }
+                }
+            }
+
+            // Categories (2x2 Google Files style)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Categories",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CategoryTile(
+                            title = "Images",
+                            count = categoryCounts[HomeCategory.IMAGES],
+                            icon = Icons.Rounded.Image,
+                            accent = Color(0xFF00897B),
+                            modifier = Modifier.weight(1f).testTag("home_cat_images"),
+                            onClick = { onOpenCategory(HomeCategory.IMAGES) },
+                        )
+                        CategoryTile(
+                            title = "Videos",
+                            count = categoryCounts[HomeCategory.VIDEOS],
+                            icon = Icons.Rounded.Movie,
+                            accent = Color(0xFFE53935),
+                            modifier = Modifier.weight(1f).testTag("home_cat_videos"),
+                            onClick = { onOpenCategory(HomeCategory.VIDEOS) },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CategoryTile(
+                            title = "Audio",
+                            count = categoryCounts[HomeCategory.AUDIO],
+                            icon = Icons.Rounded.MusicNote,
+                            accent = Color(0xFF8E24AA),
+                            modifier = Modifier.weight(1f).testTag("home_cat_audio"),
+                            onClick = { onOpenCategory(HomeCategory.AUDIO) },
+                        )
+                        CategoryTile(
+                            title = "APKs",
+                            count = categoryCounts[HomeCategory.APKS],
+                            icon = Icons.Rounded.Android,
+                            accent = Color(0xFF2E7D32),
+                            modifier = Modifier.weight(1f).testTag("home_cat_apks"),
+                            onClick = { onOpenCategory(HomeCategory.APKS) },
+                        )
+                    }
+                }
+            }
+
+            // Compact Recent files strip (only shown when recent files exist)
+            if (recentFiles.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Recent",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(recentFiles, key = { it.key }) { item ->
+                                val thumbUrl = when {
+                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio ||
+                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        resolveMediaUrl(item)
+                                    else -> ""
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .width(88.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { onOpenRecentFile(item) },
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FileThumbnail(
+                                        item = item,
+                                        url = thumbUrl,
+                                        headers = emptyMap(),
+                                        modifier = Modifier.size(88.dp),
+                                    )
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
+            // Storage devices
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Devices",
+                        "Storage",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
-                    FilledTonalButton(
-                        onClick = { showAddDevice = true },
-                        modifier = Modifier.testTag("add_peer_button"),
+                    val used = localNode?.storageUsedBytes ?: 0L
+                    val total = localNode?.storageTotalBytes ?: 0L
+                    val ratio = if (total > 0L) (used.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    ElevatedCard(
+                        onClick = onOpenInternalStorage,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth().testTag("home_internal_storage"),
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add device")
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(44.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Smartphone,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "Internal Storage",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        if (total > 0L) "${FormatUtils.formatBytes(used)} used of ${FormatUtils.formatBytes(total)}"
+                                        else "Tap to browse files",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (total > 0L) {
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                )
+                            }
+                        }
+                    }
+
+                    val sideCards = buildList<@Composable (Modifier) -> Unit> {
+                        removableVolumes.forEach { vol ->
+                            add { mod ->
+                                StorageMiniCard(
+                                    title = vol.label,
+                                    subtitle = if (vol.totalBytes > 0L) {
+                                        "${FormatUtils.formatBytes(vol.usedBytes)} / ${FormatUtils.formatBytes(vol.totalBytes)}"
+                                    } else {
+                                        if (vol.kind == RemovableKind.USB_STORAGE) "USB drive" else "SD card"
+                                    },
+                                    icon = if (vol.kind == RemovableKind.USB_STORAGE) Icons.Rounded.Usb else Icons.Rounded.SdStorage,
+                                    modifier = mod.testTag("home_vol_${vol.id}"),
+                                    onClick = { onOpenRemovableVolume(vol) },
+                                )
+                            }
+                        }
+                        add { mod ->
+                            StorageMiniCard(
+                                title = "Other storage",
+                                subtitle = when {
+                                    remotePeerCount == 0 -> "Paired devices"
+                                    onlinePeerCount > 0 -> "$onlinePeerCount/$remotePeerCount online"
+                                    else -> "$remotePeerCount paired · offline"
+                                },
+                                icon = Icons.Rounded.Hub,
+                                modifier = mod.testTag("home_other_storage"),
+                                onClick = onOpenOtherStorage,
+                            )
+                        }
+                    }
+                    sideCards.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            pair[0](Modifier.weight(1f))
+                            if (pair.size > 1) {
+                                pair[1](Modifier.weight(1f))
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
-            }
-
-            items(nodes, key = { it.id }) { node ->
-                DeviceCard(
-                    node = node,
-                    onClick = { onOpenNode(node) },
-                    onEdit = if (!node.isLocal) {
-                        { editingPeer = node }
-                    } else null,
-                )
             }
 
             if (shortcuts.isNotEmpty()) {
                 item {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "Pinned Shortcuts",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                item {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        shortcuts.forEach { sc ->
-                            AssistChip(
-                                onClick = { onOpenShortcut(sc) },
-                                label = { Text("${sc.label} · ${sc.nodeAlias}", maxLines = 1) },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                Spacer(Modifier.height(4.dp))
-                ElevatedCard(
-                    onClick = onOpenOffline,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_offline_card"),
-                ) {
-                    val totalUsed = cacheSummary.tempBytes + cacheSummary.pinnedBytes
-                    val ratio = if (cacheSummary.limitBytes > 0) {
-                        (totalUsed.toFloat() / cacheSummary.limitBytes.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Outlined.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Text("Offline & Cache", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            }
-                            StatusPill(
-                                label = "Window ±${settings.prefetchWindow}",
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { ratio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "${FormatUtils.formatBytes(totalUsed)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · " +
-                                "${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            "Shortcuts",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            shortcuts.forEach { sc ->
+                                AssistChip(
+                                    onClick = { onOpenShortcut(sc) },
+                                    label = { Text(sc.label, maxLines = 1) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
 
-    editingPeer?.let { peer ->
-        PeerEditorDialog(
-            initial = peer,
-            onDismiss = { editingPeer = null },
-            onTest = onTestPeer,
-            onSave = onUpsertPeer,
-            onDelete = onRemovePeer,
-        )
-    }
-
-    if (showAddDevice) {
-        AddDeviceDialog(
-            onScanQr = {
-                showAddDevice = false
-                GoogleCodeScanner.start(
-                    context = context,
-                    onResult = { raw ->
-                        onStartPairing(raw)?.let { onShowMessage("Not a MeshFiles pairing QR code ($it)") }
-                    },
-                    onUnavailable = { showCameraScanner = true },
+@Composable
+private fun CategoryTile(
+    title: String,
+    count: Int?,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = accent.copy(alpha = 0.14f),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(22.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(
+                    text = count?.let { FormatUtils.plural(it, "item") } ?: "Browse",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
-            },
-            onPasteLink = {
-                showAddDevice = false
-                showPasteLink = true
-            },
-            onManual = {
-                showAddDevice = false
-                showManualEntry = true
-            },
-            onDismiss = { showAddDevice = false },
-        )
-    }
-    if (showPasteLink) {
-        PastePairingLinkDialog(onSubmit = onStartPairing, onDismiss = { showPasteLink = false })
-    }
-    if (showManualEntry) {
-        ManualPairingDialog(onSubmit = onStartManualPairing, onDismiss = { showManualEntry = false })
-    }
-    if (showCameraScanner) {
-        QrScannerDialog(onScanned = onStartPairing, onDismiss = { showCameraScanner = false })
+            }
+        }
     }
 }
 
 @Composable
-private fun DeviceCard(
-    node: MeshNode,
+private fun StorageMiniCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
-    onEdit: (() -> Unit)?,
 ) {
-    val ratio = if (node.storageTotalBytes > 0L) {
-        (node.storageUsedBytes.toFloat() / node.storageTotalBytes.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
     ElevatedCard(
         onClick = onClick,
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("device_card_${node.id}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = modifier,
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(38.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(44.dp),
-                ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = if (node.alias.contains("pc", ignoreCase = true)) {
-                            Icons.Rounded.Computer
-                        } else {
-                            Icons.Rounded.Smartphone
-                        },
+                        icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = node.alias,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (node.isRooted) {
-                            StatusPill(
-                                label = "Root",
-                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            )
-                        }
-                    }
-                    Text(
-                        text = node.address,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                NodeStatusPill(node = node)
-                if (onEdit != null) {
-                    IconButton(onClick = onEdit) {
-                        Icon(
-                            Icons.Rounded.Edit,
-                            contentDescription = "Edit ${node.alias}",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-            if (node.storageTotalBytes > 0L) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            "${FormatUtils.formatBytes(node.storageUsedBytes)} used of ${FormatUtils.formatBytes(node.storageTotalBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (node.indexCount > 0) {
-                            Text(
-                                "${node.indexCount} indexed",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Tap to browse folders",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

@@ -53,7 +53,7 @@ interface MediaPrefetcher {
 
     suspend fun prefetchWindow(node: MeshNode, items: List<FileItem>, activeIndex: Int, radius: Int)
     suspend fun preloadFolder(node: MeshNode, folderPath: String, items: List<FileItem>)
-    suspend fun preloadItems(node: MeshNode, items: List<FileItem>, pin: Boolean)
+    suspend fun preloadItems(node: MeshNode, items: List<FileItem>, pin: Boolean): Int
     suspend fun togglePin(node: MeshNode, item: FileItem): CacheTier
     suspend fun unpinFolder(folder: PinnedFolder)
     suspend fun refreshPinnedFolder(node: MeshNode, folder: PinnedFolder)

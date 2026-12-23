@@ -40,4 +40,39 @@ object FormatUtils {
 
     fun formatGb(gb: Float): String =
         if (gb % 1f == 0f) "${gb.toInt()} GB" else "${oneDecimal.format(gb)} GB"
+
+    fun formatDuration(durationMs: Long): String {
+        val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+        val h = totalSeconds / 3600L
+        val m = (totalSeconds % 3600L) / 60L
+        val s = totalSeconds % 60L
+        return if (h > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+        } else {
+            String.format(Locale.US, "%d:%02d", m, s)
+        }
+    }
+
+    /**
+     * Converts internal virtual paths (`internal/DCIM`, `root/data/local`) into
+     * user-friendly display paths (`Internal Storage / DCIM`, `/data/local`).
+     */
+    fun formatDisplayPath(rawPath: String, rootLabels: Map<String, String> = emptyMap()): String {
+        val clean = rawPath.trim('/')
+        if (clean.isEmpty()) return ""
+        val segments = clean.split('/')
+        val first = segments[0]
+        if (first == "root") {
+            return if (segments.size == 1) "/" else "/" + segments.drop(1).joinToString("/")
+        }
+        val firstLabel = rootLabels[first] ?: when (first) {
+            "internal" -> "Internal Storage"
+            else -> first
+        }
+        return if (segments.size == 1) {
+            firstLabel
+        } else {
+            "$firstLabel / ${segments.drop(1).joinToString(" / ")}"
+        }
+    }
 }

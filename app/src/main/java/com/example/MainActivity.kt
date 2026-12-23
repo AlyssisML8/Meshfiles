@@ -33,14 +33,17 @@ import com.example.data.pairing.PairingLink
 import com.example.ui.AppTab
 import com.example.ui.MeshViewModel
 import com.example.ui.screens.BrowseScreen
+import com.example.ui.screens.CategoryScreen
 import com.example.ui.screens.ConfirmDeleteDialog
 import com.example.ui.screens.FileInfoDialog
 import com.example.ui.screens.FolderPickerDialog
 import com.example.ui.screens.GalleryViewerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OfflineScreen
+import com.example.ui.screens.OtherStorageScreen
 import com.example.ui.screens.PairingConfirmDialog
 import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsPage
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextInputDialog
 import com.example.ui.theme.MeshFilesTheme
@@ -103,7 +106,13 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val searchState by vm.search.collectAsStateWithLifecycle()
     val galleryState by vm.gallery.collectAsStateWithLifecycle()
     val settingsOpen by vm.settingsOpen.collectAsStateWithLifecycle()
+    val settingsInitialTailscale by vm.settingsInitialTailscale.collectAsStateWithLifecycle()
+    val otherStorageOpen by vm.otherStorageOpen.collectAsStateWithLifecycle()
     val offlineOpen by vm.offlineOpen.collectAsStateWithLifecycle()
+    val removableVolumes by vm.removableVolumes.collectAsStateWithLifecycle()
+    val categoryCounts by vm.categoryCounts.collectAsStateWithLifecycle()
+    val recentFiles by vm.recentFiles.collectAsStateWithLifecycle()
+    val categoryState by vm.category.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
     val pairingDraft by vm.pairing.collectAsStateWithLifecycle()
     val localPairing by vm.localPairing.collectAsStateWithLifecycle()
@@ -132,27 +141,38 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
                 when (activeTab) {
-                    AppTab.HOME -> HomeScreen(
-                        nodes = nodes,
-                        shortcuts = shortcuts,
-                        cacheSummary = cacheSummary,
-                        settings = settings,
-                        tailnetName = localPairing.pairing?.link?.host
-                            ?.takeIf { it.endsWith(".ts.net") }
-                            ?.substringAfter('.'),
-                        onOpenSearchAll = { vm.openSearch(SearchScope.ALL) },
-                        onOpenSettings = { vm.setSettingsOpen(true) },
-                        onRefresh = vm::refreshPeers,
-                        onOpenNode = { vm.openFolder(it.id, "") },
-                        onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
-                        onOpenOffline = { vm.setOfflineOpen(true) },
-                        onTestPeer = vm::testPeer,
-                        onUpsertPeer = vm::upsertPeer,
-                        onRemovePeer = vm::removePeer,
-                        onStartPairing = vm::startPairing,
-                        onStartManualPairing = vm::startManualPairing,
-                        onShowMessage = vm::showMessage,
-                    )
+                    AppTab.HOME -> {
+                        val localNode = nodes.firstOrNull { it.isLocal }
+                        val remotePeers = nodes.filter { !it.isLocal }
+                        HomeScreen(
+                            localNode = localNode,
+                            remotePeerCount = remotePeers.size,
+                            onlinePeerCount = remotePeers.count { it.isOnline },
+                            removableVolumes = removableVolumes,
+                            categoryCounts = categoryCounts,
+                            recentFiles = recentFiles,
+                            shortcuts = shortcuts,
+                            resolveThumbnailUrl = vm::resolveThumbnailUrl,
+                            resolveMediaUrl = vm::resolveMediaUrl,
+                            onOpenSearchAll = { vm.openSearch(SearchScope.ALL) },
+                            onOpenSettings = { vm.setSettingsOpen(true) },
+                            onOpenCategory = vm::openCategory,
+                            onOpenInternalStorage = { vm.openFolder("local", "internal") },
+                            onOpenRemovableVolume = { vol -> vm.openFolder("local", vol.id) },
+                            onOpenOtherStorage = { vm.setOtherStorageOpen(true) },
+                            onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
+                            onOpenRecentFile = { item ->
+                                val lower = item.name.lowercase()
+                                if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz")) {
+                                    vm.openArchive(item.nodeId, item.path, "")
+                                } else if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
+                                    vm.openMediaInGallery(item, recentFiles)
+                                } else {
+                                    vm.shareItemExternally(context, item)
+                                }
+                            },
+                        )
+                    }
                     AppTab.BROWSE -> BrowseScreen(
                         node = activeNode,
                         nodes = nodes,
@@ -206,15 +226,72 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onExtractArchive = { arcPath, innerList -> extractDialogTarget = arcPath to innerList },
                         onShareItem = { vm.shareItemExternally(context, it) },
                         onRemoveShortcut = vm::removeShortcut,
+                        isFolderShortcut = vm::isFolderShortcut,
+                        onToggleShortcut = vm::toggleFolderShortcut,
+                        onClearPendingScroll = vm::clearPendingScroll,
                     )
                 }
             }
+        }
+
+        if (otherStorageOpen) {
+            OtherStorageScreen(
+                peers = nodes.filter { !it.isLocal },
+                tailnetName = localPairing.pairing?.link?.host
+                    ?.takeIf { it.endsWith(".ts.net") }
+                    ?.substringAfter('.'),
+                onClose = { vm.setOtherStorageOpen(false) },
+                onRefresh = vm::refreshPeers,
+                onOpenPeer = {
+                    vm.setOtherStorageOpen(false)
+                    vm.openFolder(it.id, "")
+                },
+                onOpenTailscaleSettings = { vm.setSettingsOpen(true, openTailscaleDirectly = true) },
+                onTestPeer = vm::testPeer,
+                onUpsertPeer = vm::upsertPeer,
+                onRemovePeer = vm::removePeer,
+                onStartPairing = vm::startPairing,
+                onStartManualPairing = vm::startManualPairing,
+                onShowMessage = vm::showMessage,
+            )
+        }
+
+        if (categoryState.open) {
+            CategoryScreen(
+                state = categoryState,
+                rootLabels = remember(sharedRoots, removableVolumes) { vm.buildRootLabels() },
+                resolveThumbnailUrl = vm::resolveThumbnailUrl,
+                resolveMediaUrl = vm::resolveMediaUrl,
+                onClose = vm::closeCategory,
+                onSearchInCategory = { vm.openSearch(SearchScope.DEVICE, categoryState.category.entryFilter) },
+                onToggleGrid = vm::toggleCategoryGrid,
+                onSetSort = vm::setCategorySort,
+                onOpenItem = { item, all ->
+                    val lower = item.name.lowercase()
+                    if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz")) {
+                        vm.closeCategory()
+                        vm.openArchive(item.nodeId, item.path, "")
+                    } else if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
+                        vm.openMediaInGallery(item, all)
+                    } else {
+                        vm.shareItemExternally(context, item)
+                    }
+                },
+                onToggleSelect = vm::toggleCategorySelection,
+                onSelectAll = vm::selectAllCategory,
+                onClearSelection = vm::clearCategorySelection,
+                onDeleteSelected = vm::deleteCategorySelected,
+                onGoToPath = vm::goToItemPath,
+                onShareItem = { vm.shareItemExternally(context, it) },
+                onInfoItem = { infoTarget = it },
+            )
         }
 
         if (searchState.open) {
             SearchScreen(
                 state = searchState,
                 slotStates = slotStates,
+                rootLabels = remember(sharedRoots, removableVolumes) { vm.buildRootLabels() },
                 nodeById = vm::nodeById,
                 onClose = vm::closeSearch,
                 onQueryChange = vm::updateSearchQuery,
@@ -224,6 +301,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSelectEntryFilter = vm::setSearchEntryFilter,
                 onSelectModifiedFilter = vm::setSearchModifiedFilter,
                 onExtensionFilterChange = vm::setSearchExtensionFilter,
+                onSelectMaxDepth = vm::setSearchMaxDepth,
                 onResetFilters = vm::resetSearchFilters,
                 onToggleSelect = vm::toggleSearchSelection,
                 onToggleSelectAll = vm::toggleSearchSelectAll,
@@ -279,6 +357,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 serverStatus = serverStatus,
                 sharedRoots = sharedRoots,
                 localPairing = localPairing,
+                initialPage = if (settingsInitialTailscale) SettingsPage.TAILSCALE else SettingsPage.ROOT,
                 onClose = { vm.setSettingsOpen(false) },
                 onOpenOffline = { vm.setOfflineOpen(true) },
                 onToggleServer = vm::toggleLocalServer,
@@ -319,6 +398,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onOpenShortcut = {
                     vm.setOfflineOpen(false)
                     vm.setSettingsOpen(false)
+                    vm.setOtherStorageOpen(false)
                     vm.openFolder(it.nodeId, it.path)
                 },
                 onRemoveShortcut = vm::removeShortcut,

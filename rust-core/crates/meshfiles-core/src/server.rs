@@ -67,6 +67,8 @@ struct SearchParams {
     #[serde(alias = "modified_preset")]
     modified: Option<String>,
     ext: Option<String>,
+    max_depth: Option<usize>,
+    sort: Option<String>,
     hidden: Option<bool>,
     limit: Option<usize>,
 }
@@ -536,6 +538,8 @@ async fn search_handler(
         modified_after_ms: p.after,
         modified_preset,
         extensions,
+        max_depth: p.max_depth,
+        sort: p.sort,
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),
     };
