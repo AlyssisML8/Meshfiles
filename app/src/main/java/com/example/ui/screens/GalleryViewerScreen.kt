@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.ui.res.stringResource
 import com.example.R
+import android.app.ActivityManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -65,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -87,7 +89,10 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.example.data.contracts.CacheTier
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.MediaCategory
@@ -188,6 +193,8 @@ fun GalleryViewerScreen(
                     )
                 } else {
                     ZoomableImagePage(
+                        cacheKeyBase = "${item.key}:${item.modifiedEpochMs}",
+                        isLocal = item.isLocal,
                         url = url,
                         headers = headers,
                         contentDescription = item.name,
@@ -405,6 +412,8 @@ private fun fittedSize(intrinsic: Size, vw: Float, vh: Float): Size {
 
 @Composable
 private fun ZoomableImagePage(
+    cacheKeyBase: String,
+    isLocal: Boolean,
     url: String,
     headers: Map<String, String>,
     contentDescription: String,
@@ -455,11 +464,23 @@ private fun ZoomableImagePage(
         }
     }
 
-    val request = remember(url, headers) {
+    val maxDecodePx = remember(context) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        if (am?.isLowRamDevice == true) 2560 else 4096
+    }
+    val request = remember(url, headers, cacheKeyBase, isLocal, maxDecodePx) {
         ImageRequest.Builder(context)
             .data(url)
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-            .crossfade(true)
+            .size(maxDecodePx, maxDecodePx)
+            .scale(Scale.FIT)
+            .precision(Precision.INEXACT)
+            .allowRgb565(false)
+            .placeholderMemoryCacheKey(cacheKeyBase)
+            .memoryCacheKey("$cacheKeyBase:full")
+            .diskCacheKey("$cacheKeyBase:full")
+            .diskCachePolicy(if (isLocal) CachePolicy.DISABLED else CachePolicy.ENABLED)
+            .crossfade(120)
             .build()
     }
 
@@ -558,6 +579,7 @@ private fun ZoomableImagePage(
             model = request,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.High,
             onState = { state ->
                 if (state is AsyncImagePainter.State.Success) {
                     intrinsicSize = state.painter.intrinsicSize

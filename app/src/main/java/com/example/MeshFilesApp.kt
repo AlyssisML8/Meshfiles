@@ -18,7 +18,7 @@ class MeshFilesApp : Application() {
             ImageLoader.Builder(this)
                 .memoryCache {
                     MemoryCache.Builder(this)
-                        .maxSizePercent(0.08)
+                        .maxSizePercent(0.22)
                         .build()
                 }
                 .diskCache {
