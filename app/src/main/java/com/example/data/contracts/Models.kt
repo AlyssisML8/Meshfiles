@@ -269,7 +269,6 @@ data class AppSettings(
     val showHiddenFiles: Boolean = false,
     val dynamicColor: Boolean = true,
     val useMockDemo: Boolean = false,
-    val tailnetDomain: String = "",
     /** Optional MagicDNS name for this device, put in the pairing link. Blank means "pair by IP only". */
     val magicDnsHost: String = "",
 )

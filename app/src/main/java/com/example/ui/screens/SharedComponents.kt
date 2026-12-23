@@ -20,18 +20,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -196,26 +209,138 @@ fun HighlightedText(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SelectionTopAppBar(
+    selectedItems: List<FileItem>,
+    selectedCount: Int = selectedItems.size,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    selectAllTestTag: String,
+) {
+    val selectedFolders = selectedItems.count { it.isDirectory }
+    val selectedFileBytes = selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+    val subtitle = when {
+        selectedFolders > 0 && selectedItems.size > selectedFolders ->
+            "${FormatUtils.formatBytes(selectedFileBytes)} · ${FormatUtils.plural(selectedFolders, "folder")}"
+        selectedFolders > 0 ->
+            FormatUtils.plural(selectedFolders, "folder")
+        else -> FormatUtils.formatBytes(selectedFileBytes)
+    }
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = onClearSelection) {
+                Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+            }
+        },
+        title = {
+            Column {
+                Text(FormatUtils.plural(selectedCount, "selected"))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        },
+        actions = {
+            IconButton(
+                onClick = onSelectAll,
+                modifier = Modifier.testTag(selectAllTestTag),
+            ) {
+                Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+            }
+        },
+    )
+}
+
+@Composable
+fun SelectionBottomActionBar(
+    isLocal: Boolean,
+    singleSelected: FileItem?,
+    showRename: Boolean = isLocal && singleSelected != null,
+    showInfo: Boolean = isLocal && singleSelected != null,
+    onSave: () -> Unit,
+    onPreload: () -> Unit,
+    onPin: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onRename: (FileItem) -> Unit,
+    onShare: (FileItem) -> Unit,
+    onInfo: (FileItem) -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        tonalElevation = 3.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!isLocal) {
+                ActionBarButton(Icons.Rounded.Download, "Save", onSave)
+                ActionBarButton(Icons.Rounded.CloudDownload, "Preload", onPreload)
+                ActionBarButton(Icons.Rounded.PushPin, "Pin", onPin)
+            }
+            ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
+            ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
+            if (showRename && singleSelected != null) {
+                ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
+            }
+            if (singleSelected != null) {
+                ActionBarButton(Icons.Rounded.Share, "Share") { onShare(singleSelected) }
+                if (showInfo) {
+                    ActionBarButton(Icons.Rounded.Info, "Info") { onInfo(singleSelected) }
+                }
+            }
+            ActionBarButton(Icons.Rounded.Delete, "Delete", onDelete)
+        }
+    }
+}
+
+@Composable
+private fun ActionBarButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(horizontal = 2.dp),
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+            Icon(icon, contentDescription = label)
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+    }
+}
+
 @Composable
 fun PeerEditorDialog(
-    initial: MeshNode?,
+    initial: MeshNode,
     onDismiss: () -> Unit,
     onTest: suspend (String, Int, String) -> Result<MeshNode>,
     onSave: (MeshNode) -> Unit,
     onDelete: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    var alias by remember { mutableStateOf(initial?.alias ?: "") }
-    var address by remember { mutableStateOf(initial?.address ?: "") }
-    var portStr by remember { mutableStateOf((initial?.port ?: 8440).toString()) }
-    var token by remember { mutableStateOf(initial?.authToken ?: "") }
-    var isRooted by remember { mutableStateOf(initial?.isRooted ?: false) }
+    var alias by remember { mutableStateOf(initial.alias) }
+    var address by remember { mutableStateOf(initial.address) }
+    var portStr by remember { mutableStateOf(initial.port.toString()) }
+    var token by remember { mutableStateOf(initial.authToken) }
+    var isRooted by remember { mutableStateOf(initial.isRooted) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add Tailscale peer" else "Edit peer") },
+        title = { Text("Edit peer") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -280,7 +405,7 @@ fun PeerEditorDialog(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("Test pairing")
+                    Text("Test connection")
                 }
                 testResult?.let { msg ->
                     Text(
@@ -293,7 +418,7 @@ fun PeerEditorDialog(
         },
         dismissButton = {
             Row {
-                if (initial != null && onDelete != null && !initial.isLocal) {
+                if (onDelete != null && !initial.isLocal) {
                     TextButton(onClick = { onDelete(initial.id); onDismiss() }) {
                         Text("Remove", color = MaterialTheme.colorScheme.error)
                     }
@@ -307,16 +432,13 @@ fun PeerEditorDialog(
                     val port = portStr.toIntOrNull() ?: 8440
                     val cleanAlias = alias.trim().ifBlank { address.substringBefore('.') }
                     onSave(
-                        MeshNode(
-                            id = initial?.id ?: "peer_${System.currentTimeMillis()}",
+                        initial.copy(
                             alias = cleanAlias,
                             address = address.trim(),
                             port = port,
                             authToken = token.trim(),
-                            isLocal = false,
                             isRooted = isRooted,
-                            isOnline = testResult?.startsWith("Connected") == true ||
-                                (initial?.isOnline == true),
+                            isOnline = testResult?.startsWith("Connected") == true || initial.isOnline,
                         )
                     )
                     onDismiss()

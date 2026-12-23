@@ -202,6 +202,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         shortcuts = shortcuts,
                         cacheSummary = cacheSummary,
                         settings = settings,
+                        tailnetName = localPairing.pairing?.link?.host
+                            ?.takeIf { it.endsWith(".ts.net") }
+                            ?.substringAfter('.'),
                         onOpenSearchAll = { vm.openSearch(SearchScope.ALL) },
                         onOpenSettings = { vm.setSettingsOpen(true) },
                         onRefresh = vm::refreshPeers,
@@ -242,7 +245,6 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onSelectAll = vm::selectAll,
                         onClearSelection = vm::clearSelection,
                         onCreateFolder = vm::createFolder,
-                        onRenameItem = vm::renameItem,
                         onDeleteSelected = vm::deleteSelected,
                         onSaveSelected = vm::saveSelectedToDownloads,
                         onPreloadFolder = vm::preloadCurrentFolder,

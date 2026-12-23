@@ -26,6 +26,7 @@ class TwoTierDiskCache(
     private val pinnedDir = File(baseDir, "pinned").apply { mkdirs() }
     private val manifestFile = File(baseDir, "manifest.json")
     private val mutex = Mutex()
+    private val recordsLock = Any()
     private val records = mutableMapOf<String, Record>()
 
     init {
@@ -53,8 +54,9 @@ class TwoTierDiskCache(
 
     private fun saveManifest() {
         runCatching {
+            val snapshot = synchronized(recordsLock) { records.values.map { it.copy() } }
             val root = JSONObject()
-            records.values.forEach { r ->
+            snapshot.forEach { r ->
                 root.put(
                     r.key,
                     JSONObject().apply {
@@ -77,20 +79,26 @@ class TwoTierDiskCache(
     }
 
     fun tierFor(key: String): CacheTier {
-        val rec = records[key] ?: return CacheTier.NONE
-        val f = File(if (rec.pinned) pinnedDir else tempDir, rec.fileName)
+        val (pinned, fileName) = synchronized(recordsLock) {
+            val rec = records[key] ?: return CacheTier.NONE
+            rec.pinned to rec.fileName
+        }
+        val f = File(if (pinned) pinnedDir else tempDir, fileName)
         return if (f.exists()) {
-            if (rec.pinned) CacheTier.PINNED else CacheTier.TEMP_CACHED
+            if (pinned) CacheTier.PINNED else CacheTier.TEMP_CACHED
         } else {
             CacheTier.NONE
         }
     }
 
     fun getFile(key: String): File? {
-        val rec = records[key] ?: return null
-        val f = File(if (rec.pinned) pinnedDir else tempDir, rec.fileName)
+        val (pinned, fileName, rec) = synchronized(recordsLock) {
+            val r = records[key] ?: return null
+            Triple(r.pinned, r.fileName, r)
+        }
+        val f = File(if (pinned) pinnedDir else tempDir, fileName)
         if (!f.exists()) return null
-        rec.lastAccessMs = System.currentTimeMillis()
+        synchronized(recordsLock) { rec.lastAccessMs = System.currentTimeMillis() }
         return f
     }
 
@@ -105,52 +113,67 @@ class TwoTierDiskCache(
         val other = File(if (pinned) tempDir else pinnedDir, fileName)
         if (other.exists()) other.delete()
 
-        records[key] = Record(
-            key = key,
-            fileName = fileName,
-            sizeBytes = bytes.size.toLong(),
-            lastAccessMs = System.currentTimeMillis(),
-            pinned = pinned,
-        )
-        if (!pinned) evictTempLocked()
+        val evictedFiles = synchronized(recordsLock) {
+            records[key] = Record(
+                key = key,
+                fileName = fileName,
+                sizeBytes = bytes.size.toLong(),
+                lastAccessMs = System.currentTimeMillis(),
+                pinned = pinned,
+            )
+            if (!pinned) collectEvictedTempLocked() else emptyList()
+        }
+        evictedFiles.forEach { File(tempDir, it).delete() }
         saveManifest()
         dst
     }
 
     suspend fun setPinned(key: String, pinned: Boolean): Boolean = mutex.withLock {
-        val rec = records[key] ?: return@withLock false
-        if (rec.pinned == pinned) return@withLock true
-        val src = File(if (rec.pinned) pinnedDir else tempDir, rec.fileName)
-        val dst = File(if (pinned) pinnedDir else tempDir, rec.fileName)
+        val (oldPinned, fileName) = synchronized(recordsLock) {
+            val rec = records[key] ?: return@withLock false
+            if (rec.pinned == pinned) return@withLock true
+            rec.pinned to rec.fileName
+        }
+        val src = File(if (oldPinned) pinnedDir else tempDir, fileName)
+        val dst = File(if (pinned) pinnedDir else tempDir, fileName)
         if (src.exists()) src.renameTo(dst)
-        rec.pinned = pinned
-        rec.lastAccessMs = System.currentTimeMillis()
-        if (!pinned) evictTempLocked()
+        val evictedFiles = synchronized(recordsLock) {
+            val rec = records[key] ?: return@withLock false
+            rec.pinned = pinned
+            rec.lastAccessMs = System.currentTimeMillis()
+            if (!pinned) collectEvictedTempLocked() else emptyList()
+        }
+        evictedFiles.forEach { File(tempDir, it).delete() }
         saveManifest()
         true
     }
 
     suspend fun setLimit(bytes: Long) = mutex.withLock {
         limitBytes = bytes
-        evictTempLocked()
+        val evictedFiles = synchronized(recordsLock) { collectEvictedTempLocked() }
+        evictedFiles.forEach { File(tempDir, it).delete() }
         saveManifest()
     }
 
     suspend fun clearTemp() = mutex.withLock {
-        val tempKeys = records.values.filter { !it.pinned }.map { it.key }
-        tempKeys.forEach { k ->
-            val rec = records.remove(k) ?: return@forEach
-            File(tempDir, rec.fileName).delete()
+        val fileNames = synchronized(recordsLock) {
+            val tempKeys = records.values.filter { !it.pinned }.map { it.key }
+            tempKeys.mapNotNull { k -> records.remove(k)?.fileName }
         }
+        fileNames.forEach { File(tempDir, it).delete() }
         saveManifest()
     }
 
     suspend fun clearAll() = mutex.withLock {
-        records.values.forEach { rec ->
-            File(tempDir, rec.fileName).delete()
-            File(pinnedDir, rec.fileName).delete()
+        val snapshot = synchronized(recordsLock) {
+            val list = records.values.map { it.fileName }
+            records.clear()
+            list
         }
-        records.clear()
+        snapshot.forEach { fileName ->
+            File(tempDir, fileName).delete()
+            File(pinnedDir, fileName).delete()
+        }
         saveManifest()
     }
 
@@ -159,27 +182,31 @@ class TwoTierDiskCache(
         var pinB = 0L
         var tempC = 0
         var pinC = 0
-        records.values.forEach { rec ->
-            if (rec.pinned) {
-                pinB += rec.sizeBytes
-                pinC++
-            } else {
-                tempB += rec.sizeBytes
-                tempC++
+        synchronized(recordsLock) {
+            records.values.forEach { rec ->
+                if (rec.pinned) {
+                    pinB += rec.sizeBytes
+                    pinC++
+                } else {
+                    tempB += rec.sizeBytes
+                    tempC++
+                }
             }
         }
         return CacheSummary(tempB, pinB, limitBytes, tempC, pinC)
     }
 
-    private fun evictTempLocked() {
+    private fun collectEvictedTempLocked(): List<String> {
         var totalTemp = records.values.filter { !it.pinned }.sumOf { it.sizeBytes }
-        if (totalTemp <= limitBytes) return
+        if (totalTemp <= limitBytes) return emptyList()
         val candidates = records.values.filter { !it.pinned }.sortedBy { it.lastAccessMs }
+        val removed = mutableListOf<String>()
         for (rec in candidates) {
             if (totalTemp <= limitBytes) break
             records.remove(rec.key)
-            File(tempDir, rec.fileName).delete()
+            removed.add(rec.fileName)
             totalTemp = (totalTemp - rec.sizeBytes).coerceAtLeast(0L)
         }
+        return removed
     }
 }

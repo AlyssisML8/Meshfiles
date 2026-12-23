@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.net.Uri
-import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import com.example.data.rust.VideoThumbnails
@@ -44,23 +42,14 @@ import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DriveFileMove
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SelectAll
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -134,7 +123,6 @@ fun BrowseScreen(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onCreateFolder: (String) -> Unit,
-    onRenameItem: (FileItem, String) -> Unit,
     onDeleteSelected: () -> Unit,
     onSaveSelected: () -> Unit,
     onPreloadFolder: () -> Unit,
@@ -146,13 +134,14 @@ fun BrowseScreen(
     val isLocal = node?.isLocal == true
     var sortSheetOpen by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
-    var renameTarget by remember { mutableStateOf<FileItem?>(null) }
-    var infoTarget by remember { mutableStateOf<FileItem?>(null) }
-    // Fresh state per folder: entering a folder (forward or back) starts at
-    // the top instead of inheriting the previous list's scroll offset.
-    // A plain refresh keeps the same path, so its scroll position survives.
-    val listState = remember(state.activeNodeId, state.currentPath) { LazyListState() }
-    val gridState = remember(state.activeNodeId, state.currentPath) { LazyGridState() }
+    // Fresh state per folder and sort order: navigating or changing ordering starts at the top,
+    // while a pull-to-refresh in the same folder preserves the current scroll position.
+    val listState = remember(state.activeNodeId, state.currentPath, state.sortField, state.sortAscending) {
+        LazyListState()
+    }
+    val gridState = remember(state.activeNodeId, state.currentPath, state.sortField, state.sortAscending) {
+        LazyGridState()
+    }
 
     BackHandler(enabled = state.isSelecting || state.currentPath.isNotEmpty()) {
         onNavigateBack()
@@ -161,45 +150,15 @@ fun BrowseScreen(
     Scaffold(
         topBar = {
             if (state.isSelecting) {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(FormatUtils.plural(state.selectedKeys.size, "selected"))
-                            val selectedItems = remember(state.selectedKeys, state.entries) {
-                                state.entries.filter { it.key in state.selectedKeys }
-                            }
-                            val selectedFolders = selectedItems.count { it.isDirectory }
-                            val selectedFileBytes =
-                                selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
-                            val subtitle = when {
-                                selectedFolders > 0 && selectedItems.size > selectedFolders ->
-                                    "${FormatUtils.formatBytes(selectedFileBytes)} · " +
-                                        FormatUtils.plural(selectedFolders, "folder")
-                                selectedFolders > 0 ->
-                                    FormatUtils.plural(selectedFolders, "folder")
-                                else -> FormatUtils.formatBytes(selectedFileBytes)
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = onSelectAll,
-                            modifier = Modifier.testTag("browse_select_all"),
-                        ) {
-                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
-                        }
-                    },
+                val selectedItems = remember(state.selectedKeys, state.entries) {
+                    state.entries.filter { it.key in state.selectedKeys }
+                }
+                SelectionTopAppBar(
+                    selectedItems = selectedItems,
+                    selectedCount = state.selectedKeys.size,
+                    onClearSelection = onClearSelection,
+                    onSelectAll = onSelectAll,
+                    selectAllTestTag = "browse_select_all",
                 )
             } else {
                 TopAppBar(
@@ -211,17 +170,11 @@ fun BrowseScreen(
                         }
                     },
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = node?.alias ?: "Browse",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
+                        Text(
+                            text = node?.alias ?: "Browse",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
                     actions = {
                         IconButton(
@@ -483,6 +436,7 @@ fun BrowseScreen(
                                 cacheTier = tier,
                                 selected = selected,
                                 compact = compactDensity,
+                                sortField = state.sortField,
                                 // Videos carry their media URL (file or peer /file):
                                 // the frame is extracted+cached client-side, the
                                 // peer /thumb endpoint cannot decode video.
@@ -590,88 +544,6 @@ fun BrowseScreen(
             },
         )
     }
-
-    renameTarget?.let { target ->
-        TextInputDialog(
-            title = "Rename",
-            initial = target.name,
-            label = "New name",
-            confirmText = "Rename",
-            onDismiss = { renameTarget = null },
-            onConfirm = {
-                onRenameItem(target, it)
-                renameTarget = null
-            },
-        )
-    }
-
-    infoTarget?.let { FileInfoDialog(it, onDismiss = { infoTarget = null }) }
-}
-
-@Composable
-fun SelectionBottomActionBar(
-    isLocal: Boolean,
-    singleSelected: FileItem?,
-    showRename: Boolean = isLocal && singleSelected != null,
-    showInfo: Boolean = isLocal && singleSelected != null,
-    onSave: () -> Unit,
-    onPreload: () -> Unit,
-    onPin: () -> Unit,
-    onCopy: () -> Unit,
-    onMove: () -> Unit,
-    onRename: (FileItem) -> Unit,
-    onShare: (FileItem) -> Unit,
-    onInfo: (FileItem) -> Unit,
-    onDelete: () -> Unit,
-) {
-    Surface(
-        tonalElevation = 3.dp,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!isLocal) {
-                ActionBarButton(Icons.Rounded.Download, "Save", onSave)
-                ActionBarButton(Icons.Rounded.CloudDownload, "Preload", onPreload)
-                ActionBarButton(Icons.Rounded.PushPin, "Pin", onPin)
-            }
-            ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
-            ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
-            if (showRename && singleSelected != null) {
-                ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
-            }
-            if (singleSelected != null) {
-                ActionBarButton(Icons.Rounded.Share, "Share") { onShare(singleSelected) }
-                if (showInfo) {
-                    ActionBarButton(Icons.Rounded.Info, "Info") { onInfo(singleSelected) }
-                }
-            }
-            ActionBarButton(Icons.Rounded.Delete, "Delete", onDelete)
-        }
-    }
-}
-
-@Composable
-private fun ActionBarButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(horizontal = 2.dp),
-    ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-            Icon(icon, contentDescription = label)
-        }
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-    }
 }
 
 @Composable
@@ -735,6 +607,7 @@ private fun FileListRow(
     cacheTier: CacheTier,
     selected: Boolean,
     compact: Boolean,
+    sortField: SortField,
     thumbnailUrl: String,
     thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
@@ -793,17 +666,23 @@ private fun FileListRow(
                         )
                     }
                 }
-                val subtitle = if (item.isDirectory) {
-                    "Folder"
+                val subtitle: String? = if (item.isDirectory) {
+                    when (sortField) {
+                        SortField.NAME -> null
+                        SortField.SIZE -> FormatUtils.formatBytes(item.sizeBytes)
+                        SortField.MODIFIED -> FormatUtils.formatDate(item.modifiedEpochMs)
+                    }
                 } else {
                     "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDate(item.modifiedEpochMs)}"
                 }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
             }
             if (!isLocal && !item.isDirectory) {
                 when (cacheTier) {

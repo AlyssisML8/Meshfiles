@@ -51,6 +51,10 @@ class ReverseDnsResolver(
         synchronized(cache) { cache[ip] = Entry(host, clock()) }
         return host
     }
+
+    fun close() {
+        executor.shutdownNow()
+    }
 }
 
 /** Reverse lookup of an IPv4 literal through the system resolver. Returns the IP itself if there is no PTR. */

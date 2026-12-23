@@ -39,8 +39,6 @@ class PreferencesStore(private val context: Context) {
             } else if (!hasCustomAliasField) {
                 customAlias = true
             }
-            var tailnet = o.optString("tailnetDomain", "")
-            if (tailnet == TailscaleAddress.LEGACY_TAILNET) tailnet = ""
             AppSettings(
                 localAlias = alias,
                 customLocalAlias = customAlias,
@@ -54,7 +52,6 @@ class PreferencesStore(private val context: Context) {
                 showHiddenFiles = o.optBoolean("showHiddenFiles", false),
                 dynamicColor = o.optBoolean("dynamicColor", true),
                 useMockDemo = o.optBoolean("useMockDemo", false),
-                tailnetDomain = tailnet,
                 magicDnsHost = (MagicDnsName.parseUserInput(o.optString("magicDnsHost", "")) as? MagicDnsName.UserHost.Valid)
                     ?.host.orEmpty(),
             )
@@ -82,7 +79,6 @@ class PreferencesStore(private val context: Context) {
             put("showHiddenFiles", s.showHiddenFiles)
             put("dynamicColor", s.dynamicColor)
             put("useMockDemo", s.useMockDemo)
-            put("tailnetDomain", s.tailnetDomain)
             put("magicDnsHost", s.magicDnsHost)
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()

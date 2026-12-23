@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -141,42 +140,12 @@ fun SearchScreen(
     Scaffold(
         topBar = {
             if (state.isSelecting) {
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
-                        }
-                    },
-                    title = {
-                        Column {
-                            Text(FormatUtils.plural(state.selectedKeys.size, "selected"))
-                            val selectedFolders = selectedItems.count { it.isDirectory }
-                            val selectedFileBytes =
-                                selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
-                            val subtitle = when {
-                                selectedFolders > 0 && selectedItems.size > selectedFolders ->
-                                    "${FormatUtils.formatBytes(selectedFileBytes)} · " +
-                                        FormatUtils.plural(selectedFolders, "folder")
-                                selectedFolders > 0 ->
-                                    FormatUtils.plural(selectedFolders, "folder")
-                                else -> FormatUtils.formatBytes(selectedFileBytes)
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = onToggleSelectAll,
-                            modifier = Modifier.testTag("search_select_all"),
-                        ) {
-                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
-                        }
-                    },
+                SelectionTopAppBar(
+                    selectedItems = selectedItems,
+                    selectedCount = state.selectedKeys.size,
+                    onClearSelection = onClearSelection,
+                    onSelectAll = onToggleSelectAll,
+                    selectAllTestTag = "search_select_all",
                 )
             } else {
                 TopAppBar(

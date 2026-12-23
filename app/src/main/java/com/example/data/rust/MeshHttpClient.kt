@@ -14,6 +14,7 @@ import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
 import com.example.data.contracts.SearchScope
+import com.example.data.pairing.PairedNodeFactory
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,6 +40,12 @@ class MeshHttpClient {
         .retryOnConnectionFailure(true)
         .build()
 
+    fun invalidateCache(nodeId: String) {
+        synchronized(directoryCache) {
+            directoryCache.keys.removeAll { it.startsWith("$nodeId:") }
+        }
+    }
+
     fun ping(baseUrl: String): Long? {
         val t0 = System.nanoTime()
         return runCatching {
@@ -63,7 +70,7 @@ class MeshHttpClient {
             val o = JSONObject(resp.body?.string().orEmpty())
             val alias = o.optString("alias", address)
             MeshNode(
-                id = "peer_${address.replace('.', '_')}_$port",
+                id = PairedNodeFactory.nodeId(address, port),
                 alias = alias,
                 address = address,
                 port = port,

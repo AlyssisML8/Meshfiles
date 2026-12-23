@@ -81,6 +81,7 @@ fun HomeScreen(
     shortcuts: List<PinnedShortcut>,
     cacheSummary: CacheSummary,
     settings: AppSettings,
+    tailnetName: String? = null,
     onOpenSearchAll: () -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
@@ -178,7 +179,7 @@ fun HomeScreen(
                         )
                         Text(
                             text = "$onlineCount/${nodes.size} online" +
-                                if (settings.tailnetDomain.isNotBlank()) " · ${settings.tailnetDomain}" else "",
+                                if (!tailnetName.isNullOrBlank()) " · $tailnetName" else "",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
@@ -359,9 +360,9 @@ fun HomeScreen(
         }
     }
 
-    if (editingPeer != null) {
+    editingPeer?.let { peer ->
         PeerEditorDialog(
-            initial = editingPeer,
+            initial = peer,
             onDismiss = { editingPeer = null },
             onTest = onTestPeer,
             onSave = onUpsertPeer,

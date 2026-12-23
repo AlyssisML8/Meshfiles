@@ -15,7 +15,6 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.MeshFilesApp
 import com.example.R
-import com.example.data.rust.LocalServerHandle
 import com.example.data.rust.MeshFilesNativeBridge
 import com.example.data.rust.RustLocalServer
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +29,7 @@ import kotlinx.coroutines.launch
 
 class MeshServerService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var localServer: LocalServerHandle? = null
+    private var localServer: RustLocalServer? = null
     private var usingRust: Boolean = false
     private var tickerJob: Job? = null
     private var reloadJob: Job? = null
@@ -58,9 +57,9 @@ class MeshServerService : Service() {
         if (localServer == null) {
             startTimeMs = System.currentTimeMillis()
             runCatching {
-                val (srv, rust) = startBestServer(app, settings.serverPort)
+                val srv = startBestServer(app, settings.serverPort)
                 localServer = srv
-                usingRust = rust
+                usingRust = true
                 app.container.serverController.updateStatusFromService(
                     running = true,
                     uptimeSecs = 0L,
@@ -68,7 +67,7 @@ class MeshServerService : Service() {
                 )
                 // No rebuildLocalIndex() here: Rust start_local_server() already
                 // configured the shared indexer and kicked off its rebuild.
-                if (srv is RustLocalServer) watchRustConfig(app, srv)
+                watchRustConfig(app, srv)
                 tickerJob?.cancel()
                 tickerJob = serviceScope.launch {
                     while (true) {
@@ -100,14 +99,14 @@ class MeshServerService : Service() {
      * native library or a bind failure throws, and the caller reports it in the
      * server status instead of silently serving from Kotlin.
      */
-    private fun startBestServer(app: MeshFilesApp, port: Int): Pair<LocalServerHandle, Boolean> {
+    private fun startBestServer(app: MeshFilesApp, port: Int): RustLocalServer {
         check(MeshFilesNativeBridge.isNativeLoaded) {
             "Rust core required but libmeshfiles_core.so is not loaded; " +
                 "build it with scripts/build-rust-android.sh and package it in jniLibs/"
         }
         val rust = app.container.rustLocalServer
         rust.start(port)
-        return rust to true
+        return rust
     }
 
     /**

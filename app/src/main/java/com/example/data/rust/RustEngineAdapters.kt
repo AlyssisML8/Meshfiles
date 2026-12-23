@@ -20,8 +20,8 @@ import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SearchModifiedFilter
 import com.example.data.contracts.SearchRequest
 import com.example.data.contracts.SearchResultState
+import com.example.data.contracts.AppSettings
 import com.example.data.contracts.SearchScope
-import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.ServerController
 import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.StorageEngine
@@ -126,33 +126,14 @@ class RealStorageEngine(
     private val rustLocalServer: RustLocalServer,
     private val httpClient: MeshHttpClient,
     private val diskCache: TwoTierDiskCache,
-    private val rootsProvider: () -> List<SharedRootConfig>,
 ) : StorageEngine {
 
     private companion object {
         const val TAG = "MeshFilesStorage"
     }
 
-    /**
-     * Parses one Rust `FileEntry` (the same shape remote peers return over HTTP)
-     * and marks it local. The absolute path is pure `<root>/<rel>` joining
-     * against the configured roots (Android glue; Rust already confined and
-     * listed the entry) so media/share URLs need no extra resolving.
-     */
     private fun parseLocalEntry(node: MeshNode, o: JSONObject): FileItem =
-        httpClient.parseEntry(node, o).copy(
-            isLocal = true,
-            absoluteLocalPath = absoluteLocalPathFor(o.getString("path")),
-        )
-
-    /** Rebuilds the on-disk path of a local entry from its virtual `<rootId>/<rel>` path. */
-    private fun absoluteLocalPathFor(virtualPath: String): String? {
-        val slash = virtualPath.indexOf('/')
-        val rootId = if (slash == -1) virtualPath else virtualPath.substring(0, slash)
-        val rel = if (slash == -1) "" else virtualPath.substring(slash + 1)
-        val root = rootsProvider().firstOrNull { it.id == rootId } ?: return null
-        return if (rel.isEmpty()) File(root.path).absolutePath else File(root.path, rel).absolutePath
-    }
+        httpClient.parseEntry(node, o).copy(isLocal = true)
 
     override suspend fun listDirectory(
         node: MeshNode,
@@ -349,7 +330,6 @@ class RealSearchEngine(
     private val httpClient: MeshHttpClient,
     private val nodesProvider: () -> List<MeshNode>,
     private val diskCache: TwoTierDiskCache,
-    private val rootsProvider: () -> List<SharedRootConfig>,
 ) : SearchEngine {
     /**
      * (Re)builds the standalone Rust index in the background. Failures are logged
@@ -437,11 +417,7 @@ class RealSearchEngine(
             for (i in 0 until arr.length()) {
                 val h = arr.getJSONObject(i)
                 val entryObj = h.getJSONObject("entry")
-                val path = entryObj.getString("path")
-                val item = httpClient.parseEntry(node, entryObj).copy(
-                    isLocal = true,
-                    absoluteLocalPath = absoluteLocalPathFor(path),
-                )
+                val item = httpClient.parseEntry(node, entryObj).copy(isLocal = true)
                 val spansArr = h.optJSONArray("highlight_spans") ?: JSONArray()
                 val spans = buildList {
                     for (j in 0 until spansArr.length()) {
@@ -460,14 +436,7 @@ class RealSearchEngine(
             "(libmeshfiles_core.so / Rust engine required; Kotlin local search was removed)"
     }
 
-    /** Rebuilds the on-disk path of a local hit from its virtual `<rootId>/<rel>` path. */
-    private fun absoluteLocalPathFor(virtualPath: String): String? {
-        val slash = virtualPath.indexOf('/')
-        val rootId = if (slash == -1) virtualPath else virtualPath.substring(0, slash)
-        val rel = if (slash == -1) "" else virtualPath.substring(slash + 1)
-        val root = rootsProvider().firstOrNull { it.id == rootId } ?: return null
-        return if (rel.isEmpty()) File(root.path).absolutePath else File(root.path, rel).absolutePath
-    }
+
 
     override suspend fun search(
         request: SearchRequest,
@@ -736,12 +705,14 @@ class RealMediaPrefetcher(
 
 class RealServerController(
     private val context: Context,
-    private val prefs: PreferencesStore,
+    private val settingsFlow: StateFlow<AppSettings>,
+    private val updateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    private val isServerRunning: () -> Boolean,
 ) : ServerController {
-    private val initial = prefs.loadSettings()
+    private val initial = settingsFlow.value
     private val _status = MutableStateFlow(
         ServerStatus(
-            running = false,
+            running = isServerRunning(),
             port = initial.serverPort,
             advertisedHost = TailscaleAddress.advertisedHost(initial),
             authToken = initial.serverToken,
@@ -751,30 +722,29 @@ class RealServerController(
     override val status: StateFlow<ServerStatus> = _status.asStateFlow()
 
     override fun start() {
-        val s = prefs.loadSettings().copy(serverEnabled = true)
-        prefs.saveSettings(s)
+        updateSettings { it.copy(serverEnabled = true) }
+        val s = settingsFlow.value
         MeshServerService.start(context)
         _status.update {
             it.copy(
-                running = true,
+                running = isServerRunning(),
                 port = s.serverPort,
                 authToken = s.serverToken,
                 advertisedHost = TailscaleAddress.advertisedHost(s),
+                lastError = null,
             )
         }
     }
 
     override fun stop() {
-        val s = prefs.loadSettings().copy(serverEnabled = false)
-        prefs.saveSettings(s)
+        updateSettings { it.copy(serverEnabled = false) }
         MeshServerService.stop(context)
         _status.update { it.copy(running = false, uptimeSecs = 0L) }
     }
 
     override fun regenerateToken(): String {
         val newToken = PreferencesStore.generateToken()
-        val s = prefs.loadSettings().copy(serverToken = newToken)
-        prefs.saveSettings(s)
+        updateSettings { it.copy(serverToken = newToken) }
         _status.update { it.copy(authToken = newToken) }
         return newToken
     }

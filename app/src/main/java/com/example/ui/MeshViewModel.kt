@@ -232,8 +232,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             }
             if (shouldStartServer) {
                 container.serverController.start()
+            } else {
+                container.searchEngine.rebuildLocalIndex()
             }
-            container.searchEngine.rebuildLocalIndex()
             container.nodeDiscovery.refreshAll()
             loadDirectory("local", "")
         }
@@ -521,6 +522,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         synchronized(directoryCache) {
             directoryCache.keys.removeAll { it.startsWith("${nodeId}::") }
         }
+        container.httpClient.invalidateCache(nodeId)
     }
 
     fun createFolder(name: String) {
@@ -713,22 +715,6 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             container.prefetcher.clearAll()
             showMessage("All cached and pinned items cleared")
         }
-    }
-
-    fun addShortcutForCurrentFolder() {
-        val node = activeNode() ?: return
-        val path = _browse.value.currentPath
-        val label = path.substringAfterLast('/').ifBlank { node.alias }
-        container.addShortcut(
-            PinnedShortcut(
-                id = "sc_${node.id}_${path.hashCode()}",
-                nodeId = node.id,
-                nodeAlias = node.alias,
-                label = label,
-                path = path,
-            )
-        )
-        showMessage("Added shortcut $label")
     }
 
     fun removeShortcut(id: String) = container.removeShortcut(id)
@@ -1110,8 +1096,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun regenerateServerToken() {
-        val token = container.serverController.regenerateToken()
-        container.updateSettings { it.copy(serverToken = token) }
+        container.serverController.regenerateToken()
         showMessage("New auth token is active. Paired devices must pair again.")
     }
 
@@ -1342,12 +1327,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val cmp = when (field) {
             SortField.NAME -> compareBy<FileItem> { it.name.lowercase() }
             SortField.MODIFIED -> compareBy { it.modifiedEpochMs }
-            SortField.SIZE -> compareBy<FileItem> {
-                if (it.isDirectory && it.sizeBytes == 0L) (it.childCount?.toLong() ?: 0L) else it.sizeBytes
-            }
+            SortField.SIZE -> compareBy<FileItem> { it.sizeBytes }
         }
         val ordered = if (asc) items.sortedWith(cmp) else items.sortedWith(cmp.reversed())
         return ordered.sortedByDescending { it.isDirectory }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        reverseDns.close()
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

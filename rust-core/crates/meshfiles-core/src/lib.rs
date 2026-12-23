@@ -439,7 +439,7 @@ impl MeshFilesEngine {
         let idx_bg = indexer.clone();
         self.runtime.spawn(async move {
             let _ = idx_bg.load_snapshot().await;
-            let _ = idx_bg.rebuild().await;
+            idx_bg.rebuild_in_background();
         });
         Ok(indexer)
     }

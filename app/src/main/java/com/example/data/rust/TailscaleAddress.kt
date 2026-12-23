@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.provider.Settings
 import com.example.data.contracts.AppSettings
+import com.example.data.pairing.MagicDnsName
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -13,9 +14,8 @@ import java.net.NetworkInterface
  */
 object TailscaleAddress {
 
-    // Placeholders that older builds saved to disk. Treated as "not set" when loading.
+    // Placeholder that older builds saved to disk. Treated as "not set" when loading.
     const val LEGACY_ALIAS = "moto-g24-power"
-    const val LEGACY_TAILNET = "tailnet.ts.net"
 
     /** This phone's Tailscale IPv4 (inside 100.64.0.0/10), or null if Tailscale isn't connected. */
     fun detectIPv4(): String? = runCatching {
@@ -68,17 +68,14 @@ object TailscaleAddress {
         cleanDeviceName(rawSystemDeviceName(context)).ifBlank { "My Phone" }
 
     /**
-     * The host other devices should use to reach this one:
-     *  1. alias.<tailnet domain> (MagicDNS) if the user set their tailnet domain, otherwise
-     *  2. the detected Tailscale IP, otherwise
-     *  3. just the alias.
+     * The most reliable host to advertise for this device:
+     *  1. user-configured MagicDNS hostname (if valid), otherwise
+     *  2. the detected Tailscale IPv4 address (100.64.0.0/10, works without MagicDNS), otherwise
+     *  3. the local alias as an offline placeholder.
      */
     fun advertisedHost(s: AppSettings): String {
-        val domain = s.tailnetDomain.trim().trim('.')
-        if (domain.isNotEmpty()) {
-            val host = slug(s.localAlias).ifBlank { "my-phone" }
-            return "$host.$domain"
-        }
+        val override = (MagicDnsName.parseUserInput(s.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
+        if (override != null) return override
         return detectIPv4() ?: s.localAlias
     }
 }

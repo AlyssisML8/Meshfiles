@@ -32,8 +32,8 @@ scripts/build-rust-android.sh --all-abis
 This writes `app/src/main/jniLibs/<abi>/libmeshfiles_core.so` and regenerates
 `app/src/main/java/uniffi/meshfiles_core/meshfiles_core.kt`.
 
-Then rebuild the app. In **Settings**, "Core engine" should read **Rust Core (UniFFI)**.
-If the `.so` is missing or fails to start, the app silently falls back to the Kotlin server.
+Then rebuild the app. In **Settings** (under **Local Server → More options**), "Core engine" should read **Rust Core (UniFFI)**.
+The Rust `.so` is required for local serving, indexing, search, and file operations.
 
 ## If you change the Rust API
 Any change to `#[uniffi::export]` items requires re-running the build script so the Kotlin

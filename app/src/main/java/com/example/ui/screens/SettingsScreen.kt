@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +20,8 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
@@ -29,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,7 +54,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -108,7 +112,7 @@ fun SettingsScreen(
     LaunchedEffect(Unit) { onRefreshLocalPairing() }
 
     // Re-detected each time Settings opens, so it reflects whether Tailscale is up right now.
-    val reachableHost = remember(settings.localAlias, settings.tailnetDomain, localPairing.detectedTailscaleIp) {
+    val reachableHost = remember(settings.localAlias, settings.magicDnsHost, localPairing.detectedTailscaleIp) {
         TailscaleAddress.advertisedHost(settings)
     }
 
@@ -164,20 +168,24 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
                         )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Button(
-                                onClick = { onSetDeviceIdentity(aliasField) },
-                                enabled = changed && aliasField.isNotBlank(),
-                                modifier = Modifier.testTag("settings_identity_save"),
+                        if (changed || settings.customLocalAlias) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Save")
-                            }
-                            if (settings.customLocalAlias) {
-                                TextButton(onClick = onResetDeviceAlias) {
-                                    Text("Reset to auto")
+                                if (changed) {
+                                    Button(
+                                        onClick = { onSetDeviceIdentity(aliasField) },
+                                        enabled = aliasField.isNotBlank(),
+                                        modifier = Modifier.testTag("settings_identity_save"),
+                                    ) {
+                                        Text("Save")
+                                    }
+                                }
+                                if (settings.customLocalAlias) {
+                                    TextButton(onClick = onResetDeviceAlias) {
+                                        Text("Reset to auto")
+                                    }
                                 }
                             }
                         }
@@ -185,9 +193,16 @@ fun SettingsScreen(
                 }
             }
 
-            // Local Server Card
+            // Local Server Card (minimal by default, expandable advanced options)
             item {
                 SectionHeader("Local Server")
+                var serverOptionsExpanded by remember { mutableStateOf(false) }
+                val manualHost = (MagicDnsName.parseUserInput(settings.magicDnsHost) as? MagicDnsName.UserHost.Valid)
+                    ?.host
+                val detectedIp = localPairing.detectedTailscaleIp
+                val detectedHost = localPairing.detectedMagicDnsHost
+                val isRefreshing = localPairing.detecting || localPairing.resolvingHost
+
                 ElevatedCard(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.elevatedCardColors(
@@ -219,225 +234,24 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("settings_server_switch"),
                             )
                         }
+                        val endpointText = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
+                            "Tailscale offline · port ${settings.serverPort}"
+                        } else {
+                            "http://$reachableHost:${settings.serverPort}"
+                        }
                         Text(
-                            text = "http://$reachableHost:${settings.serverPort}",
+                            text = endpointText,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.primary,
+                            color = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = "Core engine: ${MeshFilesNativeBridge.backendLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                         serverStatus.lastError?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                        var editingMagicOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
-                        var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
-                        var magicError by remember { mutableStateOf<String?>(null) }
-                        val manualHost = (MagicDnsName.parseUserInput(settings.magicDnsHost) as? MagicDnsName.UserHost.Valid)
-                            ?.host
-                        val detectedIp = localPairing.detectedTailscaleIp
-                        val detectedHost = localPairing.detectedMagicDnsHost
-                        val isRefreshing = localPairing.detecting || localPairing.resolvingHost
-
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_tailscale_status"),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    when {
-                                        manualHost != null -> {
-                                            StatusPill(
-                                                "Manual override",
-                                                MaterialTheme.colorScheme.secondaryContainer,
-                                                MaterialTheme.colorScheme.onSecondaryContainer,
-                                            )
-                                            if (detectedIp == null && !localPairing.detecting) {
-                                                StatusPill(
-                                                    "Tailscale offline",
-                                                    MaterialTheme.colorScheme.surfaceVariant,
-                                                    MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                        localPairing.detecting -> StatusPill(
-                                            "Detecting",
-                                            MaterialTheme.colorScheme.surfaceVariant,
-                                            MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        detectedIp == null -> StatusPill(
-                                            "Tailscale offline",
-                                            MaterialTheme.colorScheme.surfaceVariant,
-                                            MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        detectedHost != null -> StatusPill(
-                                            "Auto-detected",
-                                            MaterialTheme.colorScheme.tertiaryContainer,
-                                            MaterialTheme.colorScheme.onTertiaryContainer,
-                                        )
-                                        else -> StatusPill(
-                                            "Using IP",
-                                            MaterialTheme.colorScheme.secondaryContainer,
-                                            MaterialTheme.colorScheme.onSecondaryContainer,
-                                        )
-                                    }
-                                    Spacer(Modifier.weight(1f))
-                                    if (isRefreshing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(18.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    } else {
-                                        IconButton(
-                                            onClick = onRefreshLocalPairing,
-                                            modifier = Modifier.size(36.dp).testTag("settings_refresh_tailscale"),
-                                        ) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale detection")
-                                        }
-                                    }
-                                }
-                                when {
-                                    manualHost != null -> Text(
-                                        "Pairing uses this custom hostname${if (detectedIp != null) " with your Tailscale IP as fallback." else "."}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    localPairing.detecting -> Text(
-                                        "Checking for a Tailscale interface…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    detectedIp == null -> Text(
-                                        "No Tailscale interface IP found. Connect Tailscale to share this device.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    detectedHost != null -> Text(
-                                        "MagicDNS hostname and Tailscale IP detected.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    localPairing.resolvingHost -> Text(
-                                        "Checking MagicDNS reverse lookup…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    else -> Text(
-                                        "MagicDNS unavailable — pairing uses your Tailscale IP automatically",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                if (manualHost != null) {
-                                    ConnectionValue("MagicDNS override", manualHost)
-                                } else {
-                                    detectedHost?.let { ConnectionValue("MagicDNS", it) }
-                                }
-                                detectedIp?.let { ConnectionValue("Tailscale IP", it) }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            editingMagicOverride = !editingMagicOverride
-                                            magicField = settings.magicDnsHost
-                                            magicError = null
-                                        },
-                                        modifier = Modifier.testTag("settings_magicdns_override_toggle"),
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(if (manualHost == null) "Override" else "Edit override")
-                                    }
-                                    if (manualHost != null) {
-                                        TextButton(
-                                            onClick = {
-                                                magicError = onSetMagicDnsHost("")
-                                                if (magicError == null) {
-                                                    magicField = ""
-                                                    editingMagicOverride = false
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("settings_magicdns_reset"),
-                                        ) {
-                                            Text("Reset to auto")
-                                        }
-                                    }
-                                }
-                                if (editingMagicOverride) {
-                                    OutlinedTextField(
-                                        value = magicField,
-                                        onValueChange = {
-                                            magicField = it
-                                            magicError = null
-                                        },
-                                        label = { Text("MagicDNS hostname") },
-                                        placeholder = { Text("my-phone.tail1234.ts.net") },
-                                        singleLine = true,
-                                        isError = magicError != null,
-                                        supportingText = {
-                                            magicError?.let { Text(it) }
-                                        },
-                                        modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
-                                    ) {
-                                        TextButton(
-                                            onClick = {
-                                                magicField = settings.magicDnsHost
-                                                magicError = null
-                                                editingMagicOverride = false
-                                            },
-                                        ) {
-                                            Text("Cancel")
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                magicError = onSetMagicDnsHost(magicField)
-                                                if (magicError == null) editingMagicOverride = false
-                                            },
-                                            enabled = magicField.trim().isNotEmpty() &&
-                                                magicField.trim() != settings.magicDnsHost,
-                                        ) {
-                                            Text("Save")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Auth token", style = MaterialTheme.typography.labelMedium)
-                                Text(
-                                    text = settings.serverToken,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { onCopyToken(settings.serverToken) }) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
-                            }
                         }
                         FilledTonalButton(
                             onClick = { showPairingQr = true },
@@ -447,21 +261,231 @@ fun SettingsScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("Show pairing QR")
                         }
-                        OutlinedButton(
-                            onClick = onCopyPairingLink,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_copy_pairing_link"),
+
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { serverOptionsExpanded = !serverOptionsExpanded }
+                                .padding(vertical = 4.dp)
+                                .testTag("settings_server_more_options"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Copy pairing link")
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("More options", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "Tailscale, MagicDNS, auth token & engine",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (serverOptionsExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (serverOptionsExpanded) "Hide options" else "Show options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        TextButton(
-                            onClick = { confirmRegenerate = true },
-                            modifier = Modifier.testTag("settings_regenerate_token"),
-                        ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Regenerate token")
+
+                        AnimatedVisibility(visible = serverOptionsExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                var editingMagicOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
+                                var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
+                                var magicError by remember { mutableStateOf<String?>(null) }
+
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_tailscale_status"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            when {
+                                                manualHost != null -> {
+                                                    StatusPill(
+                                                        "Manual override",
+                                                        MaterialTheme.colorScheme.secondaryContainer,
+                                                        MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    )
+                                                    if (detectedIp == null && !localPairing.detecting) {
+                                                        StatusPill(
+                                                            "Tailscale offline",
+                                                            MaterialTheme.colorScheme.surfaceVariant,
+                                                            MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        )
+                                                    }
+                                                }
+                                                localPairing.detecting -> StatusPill(
+                                                    "Detecting",
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                detectedIp == null -> StatusPill(
+                                                    "Tailscale offline",
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                detectedHost != null -> StatusPill(
+                                                    "Auto-detected",
+                                                    MaterialTheme.colorScheme.tertiaryContainer,
+                                                    MaterialTheme.colorScheme.onTertiaryContainer,
+                                                )
+                                                else -> StatusPill(
+                                                    "Using IP",
+                                                    MaterialTheme.colorScheme.secondaryContainer,
+                                                    MaterialTheme.colorScheme.onSecondaryContainer,
+                                                )
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            if (isRefreshing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                )
+                                            } else {
+                                                IconButton(
+                                                    onClick = onRefreshLocalPairing,
+                                                    modifier = Modifier.size(36.dp).testTag("settings_refresh_tailscale"),
+                                                ) {
+                                                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale detection")
+                                                }
+                                            }
+                                        }
+                                        if (manualHost != null) {
+                                            ConnectionValue("MagicDNS override", manualHost)
+                                        } else {
+                                            detectedHost?.let { ConnectionValue("MagicDNS", it) }
+                                        }
+                                        detectedIp?.let { ConnectionValue("Tailscale IP", it) }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    editingMagicOverride = !editingMagicOverride
+                                                    magicField = settings.magicDnsHost
+                                                    magicError = null
+                                                },
+                                                modifier = Modifier.testTag("settings_magicdns_override_toggle"),
+                                            ) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(if (manualHost == null) "Override" else "Edit override")
+                                            }
+                                            if (manualHost != null) {
+                                                TextButton(
+                                                    onClick = {
+                                                        magicError = onSetMagicDnsHost("")
+                                                        if (magicError == null) {
+                                                            magicField = ""
+                                                            editingMagicOverride = false
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("settings_magicdns_reset"),
+                                                ) {
+                                                    Text("Reset to auto")
+                                                }
+                                            }
+                                        }
+                                        if (editingMagicOverride) {
+                                            OutlinedTextField(
+                                                value = magicField,
+                                                onValueChange = {
+                                                    magicField = it
+                                                    magicError = null
+                                                },
+                                                label = { Text("MagicDNS hostname") },
+                                                placeholder = { Text("my-phone.tail1234.ts.net") },
+                                                singleLine = true,
+                                                isError = magicError != null,
+                                                supportingText = {
+                                                    magicError?.let { Text(it) }
+                                                },
+                                                modifier = Modifier.fillMaxWidth().testTag("settings_magicdns_input"),
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End,
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        magicField = settings.magicDnsHost
+                                                        magicError = null
+                                                        editingMagicOverride = false
+                                                    },
+                                                ) {
+                                                    Text("Cancel")
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        magicError = onSetMagicDnsHost(magicField)
+                                                        if (magicError == null) editingMagicOverride = false
+                                                    },
+                                                    enabled = magicField.trim().isNotEmpty() &&
+                                                        magicField.trim() != settings.magicDnsHost,
+                                                ) {
+                                                    Text("Save")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Auth token", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            text = settings.serverToken,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    IconButton(onClick = { onCopyToken(settings.serverToken) }) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onCopyPairingLink,
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_copy_pairing_link"),
+                                ) {
+                                    Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Copy pairing link")
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = MeshFilesNativeBridge.backendLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = { confirmRegenerate = true },
+                                        modifier = Modifier.testTag("settings_regenerate_token"),
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Regenerate token")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -719,22 +743,6 @@ private fun SectionHeader(title: String) {
         fontWeight = FontWeight.SemiBold,
         modifier = Modifier.padding(bottom = 6.dp),
     )
-}
-
-@Composable
-private fun StatusPill(label: String, containerColor: Color, contentColor: Color) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = containerColor,
-        contentColor = contentColor,
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-    }
 }
 
 @Composable

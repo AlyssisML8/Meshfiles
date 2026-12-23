@@ -75,21 +75,24 @@ class AppContainer(context: Context) {
         rustLocalServer = rustLocalServer,
         httpClient = httpClient,
         diskCache = diskCache,
-        rootsProvider = { _sharedRoots.value },
     )
     val searchEngine: SearchEngine = RealSearchEngine(
         rustLocalServer = rustLocalServer,
         httpClient = httpClient,
         nodesProvider = { nodeDiscovery.nodes.value },
         diskCache = diskCache,
-        rootsProvider = { _sharedRoots.value },
     )
     val prefetcher: MediaPrefetcher = RealMediaPrefetcher(
         prefs = prefs,
         diskCache = diskCache,
         httpClient = httpClient,
     )
-    val serverController: ServerController = RealServerController(appContext, prefs)
+    val serverController: ServerController = RealServerController(
+        context = appContext,
+        settingsFlow = settings,
+        updateSettings = ::updateSettings,
+        isServerRunning = { rustLocalServer.isRunning() },
+    )
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
