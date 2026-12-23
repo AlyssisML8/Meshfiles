@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -15,9 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -74,6 +81,7 @@ fun CategoryScreen(
     onGoToPath: (FileItem) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onInfoItem: (FileItem) -> Unit,
+    onLoadMore: () -> Unit = {},
 ) {
     BackHandler {
         if (state.isSelecting) onClearSelection() else onClose()
@@ -84,6 +92,21 @@ fun CategoryScreen(
         state.items.filter { it.key in state.selectedKeys }
     }
     val singleSelected = selectedItems.singleOrNull()
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(listState, state.items.size, state.hasMore, state.gridView) {
+        if (!state.gridView && state.hasMore) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+                .collect { last -> if (last >= state.items.size - 16) onLoadMore() }
+        }
+    }
+    LaunchedEffect(gridState, state.items.size, state.hasMore, state.gridView) {
+        if (state.gridView && state.hasMore) {
+            snapshotFlow { gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+                .collect { last -> if (last >= state.items.size - 24) onLoadMore() }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -98,16 +121,16 @@ fun CategoryScreen(
                     menuItems = { dismiss ->
                         if (singleSelected != null) {
                             DropdownMenuItem(
-                                text = { Text("Go to path") },
+                                text = { Text(stringResource(R.string.mf_go_to_path)) },
                                 leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
                                 onClick = { dismiss(); onGoToPath(singleSelected) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Open with / Share") },
+                                text = { Text(stringResource(R.string.mf_open_share)) },
                                 onClick = { dismiss(); onShareItem(singleSelected) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Info") },
+                                text = { Text(stringResource(R.string.mf_info)) },
                                 onClick = { dismiss(); onInfoItem(singleSelected) },
                             )
                         }
@@ -122,10 +145,15 @@ fun CategoryScreen(
                     },
                     title = {
                         Column {
-                            Text(state.category.label, fontWeight = FontWeight.Bold)
+                            Text(stringResource(when (state.category) { com.example.data.contracts.HomeCategory.IMAGES -> R.string.mf_images; com.example.data.contracts.HomeCategory.VIDEOS -> R.string.mf_videos; com.example.data.contracts.HomeCategory.AUDIO -> R.string.mf_audio; com.example.data.contracts.HomeCategory.APKS -> R.string.mf_apks }), fontWeight = FontWeight.Bold)
                             if (!state.isLoading) {
+                                val countLabel = if (state.totalCount > state.items.size) {
+                                    "${state.items.size} / ${state.totalCount} items"
+                                } else {
+                                    FormatUtils.plural(state.items.size, "item")
+                                }
                                 Text(
-                                    FormatUtils.plural(state.items.size, "item"),
+                                    countLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -142,11 +170,11 @@ fun CategoryScreen(
                             }
                             DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                                 listOf(
-                                    Triple("Newest first", SortField.MODIFIED, false),
-                                    Triple("Oldest first", SortField.MODIFIED, true),
-                                    Triple("Largest first", SortField.SIZE, false),
-                                    Triple("Smallest first", SortField.SIZE, true),
-                                    Triple("Name (A → Z)", SortField.NAME, true),
+                                    Triple(stringResource(R.string.mf_sort_newest), SortField.MODIFIED, false),
+                                    Triple(stringResource(R.string.mf_sort_oldest), SortField.MODIFIED, true),
+                                    Triple(stringResource(R.string.mf_sort_largest), SortField.SIZE, false),
+                                    Triple(stringResource(R.string.mf_sort_smallest), SortField.SIZE, true),
+                                    Triple(stringResource(R.string.mf_sort_name_az), SortField.NAME, true),
                                 ).forEach { (label, field, asc) ->
                                     DropdownMenuItem(
                                         text = { Text(label) },
@@ -180,11 +208,14 @@ fun CategoryScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                state.gridView -> LazyVerticalGrid(
+                state.gridView -> Box(modifier = Modifier.fillMaxSize()) {
+                LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(108.dp),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     items(state.items, key = { it.key }) { item ->
                         val selected = item.key in state.selectedKeys
@@ -219,8 +250,18 @@ fun CategoryScreen(
                             }
                         }
                     }
+                    if (state.isLoadingMore) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
                 }
-                else -> LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                VerticalFastScrollbar(gridState = gridState, modifier = Modifier.align(Alignment.CenterEnd))
+                }
+                else -> Box(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp), modifier = Modifier.fillMaxSize()) {
                     items(state.items, key = { it.key }) { item ->
                         val selected = item.key in state.selectedKeys
                         val url = when (item.category) {
@@ -252,8 +293,13 @@ fun CategoryScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val meta = if (state.sortField == SortField.MODIFIED) {
+                                        "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
+                                    } else {
+                                        "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDisplayPath(item.path.substringBeforeLast('/', ""), rootLabels)}"
+                                    }
                                     Text(
-                                        "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDisplayPath(item.path.substringBeforeLast('/', ""), rootLabels)}",
+                                        meta,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -263,6 +309,15 @@ fun CategoryScreen(
                             }
                         }
                     }
+                    if (state.isLoadingMore) {
+                        item {
+                            Box(modifier = Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                }
+                VerticalFastScrollbar(listState = listState, modifier = Modifier.align(Alignment.CenterEnd))
                 }
             }
         }

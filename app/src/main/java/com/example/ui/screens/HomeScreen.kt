@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.contracts.CategoryStat
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HomeCategory
 import com.example.data.contracts.MediaCategory
@@ -89,7 +92,7 @@ fun HomeScreen(
     remotePeerCount: Int,
     onlinePeerCount: Int,
     removableVolumes: List<RemovableVolume>,
-    categoryCounts: Map<HomeCategory, Int>,
+    categoryStats: Map<HomeCategory, CategoryStat>,
     recentFiles: List<FileItem>,
     shortcuts: List<PinnedShortcut>,
     resolveThumbnailUrl: (FileItem) -> String,
@@ -127,13 +130,13 @@ fun HomeScreen(
                         onClick = onOpenSearchAll,
                         modifier = Modifier.testTag("home_search_button"),
                     ) {
-                        Icon(Icons.Rounded.Search, contentDescription = "Search files")
+                        Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.mf_search_files))
                     }
                     IconButton(
                         onClick = onOpenSettings,
                         modifier = Modifier.testTag("home_settings_button"),
                     ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = "Settings")
+                        Icon(Icons.Outlined.Settings, contentDescription = stringResource(R.string.mf_settings))
                     }
                 },
             )
@@ -164,13 +167,13 @@ fun HomeScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) "All-files access needed"
-                                    else "Storage access needed",
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) stringResource(R.string.mf_all_files_needed)
+                                    else stringResource(R.string.mf_storage_access_needed),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
                                 Text(
-                                    "Grant storage access to browse and search your device.",
+                                    stringResource(R.string.mf_storage_access_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
@@ -188,7 +191,7 @@ fun HomeScreen(
                                     }
                                 },
                                 modifier = Modifier.testTag("grant_storage_button"),
-                            ) { Text("Grant") }
+                            ) { Text(stringResource(R.string.mf_grant)) }
                         }
                     }
                 }
@@ -198,7 +201,7 @@ fun HomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Categories",
+                        stringResource(R.string.mf_categories),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -207,16 +210,16 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CategoryTile(
-                            title = "Images",
-                            count = categoryCounts[HomeCategory.IMAGES],
+                            title = stringResource(R.string.mf_images),
+                            stat = categoryStats[HomeCategory.IMAGES],
                             icon = Icons.Rounded.Image,
                             accent = Color(0xFF00897B),
                             modifier = Modifier.weight(1f).testTag("home_cat_images"),
                             onClick = { onOpenCategory(HomeCategory.IMAGES) },
                         )
                         CategoryTile(
-                            title = "Videos",
-                            count = categoryCounts[HomeCategory.VIDEOS],
+                            title = stringResource(R.string.mf_videos),
+                            stat = categoryStats[HomeCategory.VIDEOS],
                             icon = Icons.Rounded.Movie,
                             accent = Color(0xFFE53935),
                             modifier = Modifier.weight(1f).testTag("home_cat_videos"),
@@ -228,16 +231,16 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         CategoryTile(
-                            title = "Audio",
-                            count = categoryCounts[HomeCategory.AUDIO],
+                            title = stringResource(R.string.mf_audio),
+                            stat = categoryStats[HomeCategory.AUDIO],
                             icon = Icons.Rounded.MusicNote,
                             accent = Color(0xFF8E24AA),
                             modifier = Modifier.weight(1f).testTag("home_cat_audio"),
                             onClick = { onOpenCategory(HomeCategory.AUDIO) },
                         )
                         CategoryTile(
-                            title = "APKs",
-                            count = categoryCounts[HomeCategory.APKS],
+                            title = stringResource(R.string.mf_apks),
+                            stat = categoryStats[HomeCategory.APKS],
                             icon = Icons.Rounded.Android,
                             accent = Color(0xFF2E7D32),
                             modifier = Modifier.weight(1f).testTag("home_cat_apks"),
@@ -252,7 +255,7 @@ fun HomeScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Recent",
+                            stringResource(R.string.mf_recent),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -268,8 +271,7 @@ fun HomeScreen(
                                 }
                                 Column(
                                     modifier = Modifier
-                                        .width(88.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .width(92.dp)
                                         .clickable { onOpenRecentFile(item) },
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -277,13 +279,16 @@ fun HomeScreen(
                                         item = item,
                                         url = thumbUrl,
                                         headers = emptyMap(),
-                                        modifier = Modifier.size(88.dp),
+                                        modifier = Modifier
+                                            .size(92.dp)
+                                            .clip(RoundedCornerShape(14.dp)),
                                     )
                                     Text(
                                         text = item.name,
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 2.dp),
                                     )
                                 }
                             }
@@ -296,7 +301,7 @@ fun HomeScreen(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Storage",
+                        stringResource(R.string.mf_storage),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -332,13 +337,13 @@ fun HomeScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        "Internal Storage",
+                                        stringResource(R.string.mf_internal_storage),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
                                         if (total > 0L) "${FormatUtils.formatBytes(used)} used of ${FormatUtils.formatBytes(total)}"
-                                        else "Tap to browse files",
+                                        else stringResource(R.string.mf_tap_to_browse),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -366,7 +371,7 @@ fun HomeScreen(
                                     subtitle = if (vol.totalBytes > 0L) {
                                         "${FormatUtils.formatBytes(vol.usedBytes)} / ${FormatUtils.formatBytes(vol.totalBytes)}"
                                     } else {
-                                        if (vol.kind == RemovableKind.USB_STORAGE) "USB drive" else "SD card"
+                                        if (vol.kind == RemovableKind.USB_STORAGE) stringResource(R.string.mf_usb_drive) else stringResource(R.string.mf_sd_card)
                                     },
                                     icon = if (vol.kind == RemovableKind.USB_STORAGE) Icons.Rounded.Usb else Icons.Rounded.SdStorage,
                                     modifier = mod.testTag("home_vol_${vol.id}"),
@@ -376,9 +381,9 @@ fun HomeScreen(
                         }
                         add { mod ->
                             StorageMiniCard(
-                                title = "Other storage",
+                                title = stringResource(R.string.mf_other_storage),
                                 subtitle = when {
-                                    remotePeerCount == 0 -> "Paired devices"
+                                    remotePeerCount == 0 -> stringResource(R.string.mf_paired_devices)
                                     onlinePeerCount > 0 -> "$onlinePeerCount/$remotePeerCount online"
                                     else -> "$remotePeerCount paired · offline"
                                 },
@@ -405,25 +410,59 @@ fun HomeScreen(
             }
 
             if (shortcuts.isNotEmpty()) {
+                val localShortcuts = shortcuts.filter { it.nodeId == "local" }
+                val remoteShortcuts = shortcuts.filter { it.nodeId != "local" }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "Shortcuts",
+                            stringResource(R.string.mf_shortcuts),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            shortcuts.forEach { sc ->
-                                AssistChip(
-                                    onClick = { onOpenShortcut(sc) },
-                                    label = { Text(sc.label, maxLines = 1) },
-                                    leadingIcon = {
-                                        Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    },
+                        if (localShortcuts.isNotEmpty()) {
+                            if (remoteShortcuts.isNotEmpty()) {
+                                Text(
+                                    stringResource(R.string.mf_on_this_device),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                localShortcuts.forEach { sc ->
+                                    AssistChip(
+                                        onClick = { onOpenShortcut(sc) },
+                                        label = { Text(sc.label, maxLines = 1) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Smartphone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        if (remoteShortcuts.isNotEmpty()) {
+                            if (localShortcuts.isNotEmpty()) {
+                                Text(
+                                    stringResource(R.string.mf_remote_devices),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                remoteShortcuts.forEach { sc ->
+                                    AssistChip(
+                                        onClick = { onOpenShortcut(sc) },
+                                        label = { Text("${sc.label} · ${sc.nodeAlias}", maxLines = 1) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -436,12 +475,17 @@ fun HomeScreen(
 @Composable
 private fun CategoryTile(
     title: String,
-    count: Int?,
+    stat: CategoryStat?,
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val subtitle = when {
+        stat == null -> stringResource(R.string.mf_browse)
+        stat.sizeBytes > 0L -> "${FormatUtils.formatBytes(stat.sizeBytes)} · ${stat.count}"
+        else -> FormatUtils.plural(stat.count, "item")
+    }
     ElevatedCard(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
@@ -465,10 +509,11 @@ private fun CategoryTile(
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(
-                    text = count?.let { FormatUtils.plural(it, "item") } ?: "Browse",
+                    text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

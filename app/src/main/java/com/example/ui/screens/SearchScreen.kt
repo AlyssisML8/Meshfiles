@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -164,12 +166,12 @@ fun SearchScreen(
                     onDelete = { confirmDeleteOpen = true },
                     menuItems = { dismiss ->
                         if (hasRemote) {
-                            DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { dismiss(); onSaveSelected() })
-                            DropdownMenuItem(text = { Text("Preload temp") }, onClick = { dismiss(); onPreloadSelected(false) })
-                            DropdownMenuItem(text = { Text("Pin offline") }, onClick = { dismiss(); onPreloadSelected(true) })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_save_downloads)) }, onClick = { dismiss(); onSaveSelected() })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_preload_temp)) }, onClick = { dismiss(); onPreloadSelected(false) })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_pin_offline)) }, onClick = { dismiss(); onPreloadSelected(true) })
                         }
                         DropdownMenuItem(
-                            text = { Text("Copy to…") },
+                            text = { Text(stringResource(R.string.mf_copy_to)) },
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) pickerMode = SearchPickerAction.COPY
@@ -177,7 +179,7 @@ fun SearchScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Move to…") },
+                            text = { Text(stringResource(R.string.mf_move_to)) },
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) pickerMode = SearchPickerAction.MOVE
@@ -185,7 +187,7 @@ fun SearchScreen(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Compress (.zip)…") },
+                            text = { Text(stringResource(R.string.mf_compress_zip)) },
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) compressDialogOpen = true
@@ -193,16 +195,16 @@ fun SearchScreen(
                             },
                         )
                         if (singleSelected != null && singleSelected.isLocal) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { dismiss(); renameTarget = singleSelected })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_rename)) }, onClick = { dismiss(); renameTarget = singleSelected })
                         }
                         if (singleSelected != null) {
                             DropdownMenuItem(
-                                text = { Text("Go to path") },
+                                text = { Text(stringResource(R.string.mf_go_to_path)) },
                                 leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
                                 onClick = { dismiss(); onGoToPath(singleSelected) },
                             )
-                            DropdownMenuItem(text = { Text("Open with / Share") }, onClick = { dismiss(); onShareItem(singleSelected) })
-                            DropdownMenuItem(text = { Text("Info") }, onClick = { dismiss(); infoTarget = singleSelected })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_open_share)) }, onClick = { dismiss(); onShareItem(singleSelected) })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_info)) }, onClick = { dismiss(); infoTarget = singleSelected })
                         }
                     },
                 )
@@ -399,9 +401,10 @@ fun SearchScreen(
                 state.extensionFilter,
             ) { LazyListState() }
 
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = resultsListState,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 items(state.result.hits, key = { it.item.key }) { hit ->
@@ -483,8 +486,11 @@ fun SearchScreen(
                                         HighlightedText(text = extension, spans = extensionSpans)
                                     }
                                 }
+                                val dateSuffix = if (state.modifiedFilter != SearchModifiedFilter.ANY) {
+                                    " · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
+                                } else ""
                                 Text(
-                                    text = "${item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels)}",
+                                    text = "${item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels)}$dateSuffix",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -512,6 +518,11 @@ fun SearchScreen(
                     }
                 }
             }
+            VerticalFastScrollbar(
+                listState = resultsListState,
+                modifier = Modifier.align(Alignment.CenterEnd),
+            )
+            }
         }
     }
 
@@ -531,7 +542,7 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Filters",
+                        stringResource(R.string.mf_filters),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -540,11 +551,11 @@ fun SearchScreen(
                         enabled = state.activeFilterCount > 0,
                         modifier = Modifier.testTag("search_reset_filters"),
                     ) {
-                        Text("Reset filters")
+                        Text(stringResource(R.string.mf_reset_filters))
                     }
                 }
 
-                FilterSection(title = "Scope") {
+                FilterSection(title = stringResource(R.string.mf_scope)) {
                     val scopes = SearchScope.entries
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         scopes.forEachIndexed { idx, scope ->
@@ -560,7 +571,7 @@ fun SearchScreen(
                     }
                 }
 
-                FilterSection(title = "Type") {
+                FilterSection(title = stringResource(R.string.mf_type)) {
                     val kindItems = listOf(
                         SearchEntryFilter.ALL to "All",
                         SearchEntryFilter.FOLDERS to "Folders",
@@ -600,7 +611,7 @@ fun SearchScreen(
                             ?: "Any file category"
                         var catMenuOpen by remember { mutableStateOf(false) }
                         FilterDropdownField(
-                            label = "Category",
+                            label = stringResource(R.string.mf_category),
                             valueText = activeCatLabel,
                             expanded = catMenuOpen,
                             onExpandedChange = { catMenuOpen = it },
@@ -636,7 +647,7 @@ fun SearchScreen(
                             OutlinedTextField(
                                 value = state.extensionFilter,
                                 onValueChange = onExtensionFilterChange,
-                                label = { Text("Filetype / extension") },
+                                label = { Text(stringResource(R.string.mf_filetype_ext)) },
                                 placeholder = { Text("mp3, pdf, rs...") },
                                 prefix = { Text(".") },
                                 singleLine = true,
@@ -669,7 +680,7 @@ fun SearchScreen(
                     }
                 }
 
-                FilterSection(title = "Depth") {
+                FilterSection(title = stringResource(R.string.mf_depth)) {
                     var depthMenuOpen by remember { mutableStateOf(false) }
                     val depthOptions = listOf(
                         null to "Any (∞)",
@@ -682,7 +693,7 @@ fun SearchScreen(
                     val currentDepthLabel = depthOptions.firstOrNull { it.first == state.maxDepth }?.second
                         ?: "${state.maxDepth} subfolders deep"
                     FilterDropdownField(
-                        label = "Tree depth",
+                        label = stringResource(R.string.mf_tree_depth),
                         valueText = currentDepthLabel,
                         expanded = depthMenuOpen,
                         onExpandedChange = { depthMenuOpen = it },
@@ -700,7 +711,7 @@ fun SearchScreen(
                     }
                 }
 
-                FilterSection(title = "Modified date") {
+                FilterSection(title = stringResource(R.string.mf_modified_date)) {
                     var modMenuOpen by remember { mutableStateOf(false) }
                     val currentModLabel = if (
                         (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE ||
@@ -713,7 +724,7 @@ fun SearchScreen(
                         state.modifiedFilter.label
                     }
                     FilterDropdownField(
-                        label = "Time range",
+                        label = stringResource(R.string.mf_time_range),
                         valueText = currentModLabel,
                         expanded = modMenuOpen,
                         onExpandedChange = { modMenuOpen = it },

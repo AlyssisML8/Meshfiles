@@ -1,7 +1,23 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -514,15 +530,15 @@ fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoRow("Device", if (item.isLocal) "${item.nodeAlias} (Local)" else item.nodeAlias)
-                InfoRow("Path", FormatUtils.formatDisplayPath(item.path))
-                InfoRow("Type", if (item.isDirectory) "Folder" else item.mimeType)
+                InfoRow(stringResource(R.string.mf_info_device), if (item.isLocal) "${item.nodeAlias} (Local)" else item.nodeAlias)
+                InfoRow(stringResource(R.string.mf_info_path), FormatUtils.formatDisplayPath(item.path))
+                InfoRow(stringResource(R.string.mf_info_type), if (item.isDirectory) "Folder" else item.mimeType)
                 InfoRow(
-                    "Size",
+                    stringResource(R.string.mf_info_size),
                     if (item.isDirectory) item.childCount?.let { FormatUtils.plural(it, "item") } ?: "Folder"
                     else FormatUtils.formatBytes(item.sizeBytes),
                 )
-                InfoRow("Modified", FormatUtils.formatDate(item.modifiedEpochMs))
+                InfoRow(stringResource(R.string.mf_info_modified), FormatUtils.formatDate(item.modifiedEpochMs))
             }
         },
         confirmButton = {
@@ -739,5 +755,126 @@ private fun InfoRow(label: String, value: String) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+    }
+}
+
+@Composable
+fun VerticalFastScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    val total = listState.layoutInfo.totalItemsCount
+    val visible = listState.layoutInfo.visibleItemsInfo.size
+    val first = listState.firstVisibleItemIndex
+    val isScrolling = listState.isScrollInProgress
+    val scope = rememberCoroutineScope()
+    VerticalFastScrollbarCore(
+        totalItems = total,
+        visibleItems = visible,
+        firstVisibleIndex = first,
+        isScrolling = isScrolling,
+        onScrubTo = { idx -> scope.launch { listState.scrollToItem(idx) } },
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun VerticalFastScrollbar(
+    gridState: LazyGridState,
+    modifier: Modifier = Modifier,
+) {
+    val total = gridState.layoutInfo.totalItemsCount
+    val visible = gridState.layoutInfo.visibleItemsInfo.size
+    val first = gridState.firstVisibleItemIndex
+    val isScrolling = gridState.isScrollInProgress
+    val scope = rememberCoroutineScope()
+    VerticalFastScrollbarCore(
+        totalItems = total,
+        visibleItems = visible,
+        firstVisibleIndex = first,
+        isScrolling = isScrolling,
+        onScrubTo = { idx -> scope.launch { gridState.scrollToItem(idx) } },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun VerticalFastScrollbarCore(
+    totalItems: Int,
+    visibleItems: Int,
+    firstVisibleIndex: Int,
+    isScrolling: Boolean,
+    onScrubTo: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (totalItems <= visibleItems || visibleItems <= 0) return
+    var isDragging by remember { mutableStateOf(false) }
+    var visibleFlag by remember { mutableStateOf(false) }
+    LaunchedEffect(isScrolling, isDragging, firstVisibleIndex) {
+        if (isScrolling || isDragging) {
+            visibleFlag = true
+        } else {
+            delay(1_200L)
+            visibleFlag = false
+        }
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (visibleFlag) 1f else 0f,
+        animationSpec = tween(durationMillis = if (visibleFlag) 120 else 320),
+        label = "scrollbar_alpha",
+    )
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(24.dp)
+            .padding(vertical = 8.dp)
+            .alpha(alpha),
+    ) {
+        val trackHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val minThumbPx = with(density) { 36.dp.toPx() }
+        val fraction = (visibleItems.toFloat() / totalItems.toFloat()).coerceIn(0.05f, 1f)
+        val thumbHeightPx = (trackHeightPx * fraction).coerceIn(minThumbPx, trackHeightPx)
+        val scrollablePx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+        val maxFirstIndex = (totalItems - visibleItems).coerceAtLeast(1)
+        val progress = (firstVisibleIndex.toFloat() / maxFirstIndex.toFloat()).coerceIn(0f, 1f)
+        val thumbOffsetY = (scrollablePx * progress).roundToInt()
+
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(24.dp)
+                .pointerInput(totalItems, visibleItems, scrollablePx) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            val targetFrac = ((offset.y - thumbHeightPx / 2f) / scrollablePx).coerceIn(0f, 1f)
+                            onScrubTo((targetFrac * maxFirstIndex).roundToInt().coerceIn(0, totalItems - 1))
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            val targetFrac = ((change.position.y - thumbHeightPx / 2f) / scrollablePx).coerceIn(0f, 1f)
+                            onScrubTo((targetFrac * maxFirstIndex).roundToInt().coerceIn(0, totalItems - 1))
+                        },
+                    )
+                },
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 3.dp)
+                    .offset { IntOffset(0, thumbOffsetY) }
+                    .width(if (isDragging) 8.dp else 5.dp)
+                    .height(with(density) { thumbHeightPx.toDp() })
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isDragging) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                    ),
+            )
+        }
     }
 }

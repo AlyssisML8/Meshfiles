@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -109,6 +111,7 @@ fun SettingsScreen(
     serverStatus: ServerStatus,
     sharedRoots: List<SharedRootConfig>,
     localPairing: LocalPairingUi,
+    rootChecking: Boolean = false,
     initialPage: SettingsPage = SettingsPage.ROOT,
     onClose: () -> Unit,
     onOpenOffline: () -> Unit,
@@ -182,7 +185,7 @@ fun SettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text(page.title, fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(when (page) { SettingsPage.ROOT -> R.string.mf_settings; SettingsPage.APPEARANCE -> R.string.mf_settings_appearance; SettingsPage.STORAGE_CACHE -> R.string.mf_settings_storage; SettingsPage.TAILSCALE -> R.string.mf_settings_tailscale; SettingsPage.ADVANCED -> R.string.mf_settings_advanced }), fontWeight = FontWeight.Bold) },
             )
         },
     ) { innerPadding ->
@@ -194,28 +197,28 @@ fun SettingsScreen(
                 item {
                     SettingsMenuRow(
                         icon = Icons.Rounded.Palette,
-                        title = "Appearance & browsing",
-                        subtitle = "Density, hidden files, dynamic color, search default",
+                        title = stringResource(R.string.mf_settings_appearance),
+                        subtitle = stringResource(R.string.mf_settings_appearance_desc),
                         tag = "settings_nav_appearance",
                         onClick = { page = SettingsPage.APPEARANCE },
                     )
                     SettingsMenuRow(
                         icon = Icons.Rounded.CloudDone,
-                        title = "Storage & cache",
+                        title = stringResource(R.string.mf_settings_storage),
                         subtitle = "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · window ±${settings.prefetchWindow}",
                         tag = "settings_nav_storage",
                         onClick = { page = SettingsPage.STORAGE_CACHE },
                     )
                     SettingsMenuRow(
                         icon = Icons.Rounded.Hub,
-                        title = "Tailscale & sharing",
+                        title = stringResource(R.string.mf_settings_tailscale),
                         subtitle = if (serverStatus.running) "Sharing on · port ${settings.serverPort}" else "Sharing off · QR pairing & remote folders",
                         tag = "settings_nav_tailscale",
                         onClick = { page = SettingsPage.TAILSCALE },
                     )
                     SettingsMenuRow(
                         icon = Icons.Rounded.AdminPanelSettings,
-                        title = "Advanced & root",
+                        title = stringResource(R.string.mf_settings_advanced),
                         subtitle = if (settings.rootBrowsingEnabled) "Root browsing (/) enabled" else "Root browsing disabled",
                         tag = "settings_nav_advanced",
                         onClick = { page = SettingsPage.ADVANCED },
@@ -235,15 +238,15 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                            ToggleRow("Compact density", "Fit more files per screen", settings.compactDensity, onSetCompactDensity)
-                            ToggleRow("Show hidden files", "Applies to listings, search, and archives", settings.showHiddenFiles, onSetShowHidden)
-                            ToggleRow("Dynamic color (Material You)", "Adapt colors to wallpaper on Android 12+", settings.dynamicColor, onSetDynamicColor)
+                            ToggleRow(stringResource(R.string.mf_compact_density), stringResource(R.string.mf_compact_density_desc), settings.compactDensity, onSetCompactDensity)
+                            ToggleRow(stringResource(R.string.mf_show_hidden), stringResource(R.string.mf_show_hidden_desc), settings.showHiddenFiles, onSetShowHidden)
+                            ToggleRow(stringResource(R.string.mf_dynamic_color), stringResource(R.string.mf_dynamic_color_desc), settings.dynamicColor, onSetDynamicColor)
                             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                             Column(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("Default search mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(stringResource(R.string.mf_default_search_mode), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 val modes = listOf(SearchMode.LITERAL, SearchMode.REGEX, SearchMode.FUZZY)
                                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                                     modes.forEachIndexed { idx, mode ->
@@ -281,7 +284,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Manage offline & cached files", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(stringResource(R.string.mf_manage_offline), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -293,7 +296,7 @@ fun SettingsScreen(
                     }
                 }
                 item {
-                    SectionHeader("Cache limits")
+                    SectionHeader(stringResource(R.string.mf_cache_limits))
                     ElevatedCard(
                         shape = RoundedCornerShape(22.dp),
                         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -304,7 +307,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Gallery prefetch window", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(stringResource(R.string.mf_prefetch_window), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Text("±${settings.prefetchWindow}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(
@@ -315,7 +318,7 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("settings_prefetch_slider"),
                             )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Temporary cache limit", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(stringResource(R.string.mf_temp_cache_limit), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Text(FormatUtils.formatGb(CACHE_LIMIT_STEPS_GB[cacheStepIndex]), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
                             Slider(
@@ -359,10 +362,10 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("Share this device", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(stringResource(R.string.mf_share_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                         Text(
                                             if (serverStatus.running) "Running · ${FormatUtils.formatUptime(serverStatus.uptimeSecs)}"
-                                            else "Stopped",
+                                            else stringResource(R.string.mf_stopped),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -435,7 +438,7 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Show QR")
+                                        Text(stringResource(R.string.mf_show_qr))
                                     }
                                     OutlinedButton(
                                         onClick = onCopyPairingLink,
@@ -443,7 +446,7 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Copy link")
+                                        Text(stringResource(R.string.mf_copy_link))
                                     }
                                 }
                             }
@@ -451,7 +454,7 @@ fun SettingsScreen(
                     }
 
                     item {
-                        SectionHeader("Identity & connection")
+                        SectionHeader(stringResource(R.string.mf_identity_connection))
                         var aliasField by remember(settings.localAlias) { mutableStateOf(settings.localAlias) }
                         var editingOverride by remember(settings.magicDnsHost) { mutableStateOf(false) }
                         var magicField by remember(settings.magicDnsHost) { mutableStateOf(settings.magicDnsHost) }
@@ -470,7 +473,7 @@ fun SettingsScreen(
                                 OutlinedTextField(
                                     value = aliasField,
                                     onValueChange = { aliasField = it },
-                                    label = { Text("Device name") },
+                                    label = { Text(stringResource(R.string.mf_device_name)) },
                                     supportingText = {
                                         Text(if (settings.customLocalAlias) "Custom name" else "Auto from Tailscale or phone model")
                                     },
@@ -486,7 +489,7 @@ fun SettingsScreen(
                                             ) { Text("Save") }
                                         }
                                         if (settings.customLocalAlias) {
-                                            TextButton(onClick = onResetDeviceAlias) { Text("Reset to auto") }
+                                            TextButton(onClick = onResetDeviceAlias) { Text(stringResource(R.string.mf_reset_auto)) }
                                         }
                                     }
                                 }
@@ -540,7 +543,7 @@ fun SettingsScreen(
                                                 magicError = onSetMagicDnsHost("")
                                                 if (magicError == null) { magicField = ""; editingOverride = false }
                                             },
-                                        ) { Text("Reset to auto") }
+                                        ) { Text(stringResource(R.string.mf_reset_auto)) }
                                     }
                                 }
                                 if (editingOverride) {
@@ -555,7 +558,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        TextButton(onClick = { editingOverride = false; magicField = settings.magicDnsHost; magicError = null }) { Text("Cancel") }
+                                        TextButton(onClick = { editingOverride = false; magicField = settings.magicDnsHost; magicError = null }) { Text(stringResource(R.string.mf_cancel)) }
                                         TextButton(
                                             onClick = {
                                                 magicError = onSetMagicDnsHost(magicField)
@@ -570,7 +573,7 @@ fun SettingsScreen(
                     }
 
                     item {
-                        SectionHeader("Security")
+                        SectionHeader(stringResource(R.string.mf_security))
                         ElevatedCard(
                             shape = RoundedCornerShape(22.dp),
                             colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -582,9 +585,9 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Auth token", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(stringResource(R.string.mf_auth_token), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Text(
-                                        "Hidden for security",
+                                        stringResource(R.string.mf_hidden_security),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -596,7 +599,7 @@ fun SettingsScreen(
                                     onClick = { confirmRegenerate = true },
                                     modifier = Modifier.testTag("settings_regenerate_token"),
                                 ) {
-                                    Text("Regenerate")
+                                    Text(stringResource(R.string.mf_regenerate))
                                 }
                             }
                         }
@@ -611,9 +614,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                SectionHeader("Shared folders")
+                                SectionHeader(stringResource(R.string.mf_shared_folders))
                                 Text(
-                                    "Folders paired devices can browse and search.",
+                                    stringResource(R.string.mf_shared_folders_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -658,7 +661,7 @@ fun SettingsScreen(
                     }
 
                     item {
-                        SectionHeader("Background & power")
+                        SectionHeader(stringResource(R.string.mf_background_power))
                         ElevatedCard(
                             shape = RoundedCornerShape(22.dp),
                             colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -666,7 +669,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.padding(vertical = 6.dp)) {
                                 ToggleRow(
-                                    "Keep CPU awake while sharing",
+                                    stringResource(R.string.mf_keep_cpu_awake),
                                     if (hasWakeLockPerm) "Prevents aggressive OEM sleep (uses more battery)"
                                     else "Requires WAKE_LOCK permission in AndroidManifest.xml",
                                     settings.keepCpuAwake,
@@ -674,7 +677,7 @@ fun SettingsScreen(
                                 )
                                 HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                                 Text(
-                                    "Startup mode",
+                                    stringResource(R.string.mf_startup_mode),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -722,18 +725,31 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                            ToggleRow(
-                                "Root browsing (/)",
-                                "Requires su · Safely guards /proc, /sys, and /dev during indexing",
-                                settings.rootBrowsingEnabled,
-                                onSetRootBrowsing,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.mf_root_browsing), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        if (rootChecking) stringResource(R.string.mf_root_checking)
+                                        else stringResource(R.string.mf_root_desc),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (rootChecking) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Switch(checked = settings.rootBrowsingEnabled, onCheckedChange = onSetRootBrowsing)
+                                }
+                            }
                         }
                     }
                 }
                 item {
                     Text(
-                        "When enabled, `/` appears in Browse so you can inspect system paths such as /data/data (including Termux binaries) using root.",
+                        stringResource(R.string.mf_root_note),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -764,9 +780,9 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = { confirmRegenerate = false; onRegenerateToken() }) { Text("Regenerate") }
+                Button(onClick = { confirmRegenerate = false; onRegenerateToken() }) { Text(stringResource(R.string.mf_regenerate)) }
             },
-            dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text(stringResource(R.string.mf_cancel)) } },
         )
     }
 
@@ -794,12 +810,12 @@ fun SettingsScreen(
                     )
                 }
             },
-            dismissButton = { TextButton(onClick = { showAddRoot = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { showAddRoot = false }) { Text(stringResource(R.string.mf_cancel)) } },
             confirmButton = {
                 Button(
                     onClick = { onAddSharedRoot(label, path); showAddRoot = false },
                     enabled = label.isNotBlank() && path.isNotBlank(),
-                ) { Text("Add") }
+                ) { Text(stringResource(R.string.mf_add)) }
             },
         )
     }

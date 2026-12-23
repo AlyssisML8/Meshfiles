@@ -110,7 +110,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val otherStorageOpen by vm.otherStorageOpen.collectAsStateWithLifecycle()
     val offlineOpen by vm.offlineOpen.collectAsStateWithLifecycle()
     val removableVolumes by vm.removableVolumes.collectAsStateWithLifecycle()
-    val categoryCounts by vm.categoryCounts.collectAsStateWithLifecycle()
+    val categoryStats by vm.categoryStats.collectAsStateWithLifecycle()
+    val rootChecking by vm.rootChecking.collectAsStateWithLifecycle()
     val recentFiles by vm.recentFiles.collectAsStateWithLifecycle()
     val categoryState by vm.category.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
@@ -149,7 +150,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             remotePeerCount = remotePeers.size,
                             onlinePeerCount = remotePeers.count { it.isOnline },
                             removableVolumes = removableVolumes,
-                            categoryCounts = categoryCounts,
+                            categoryStats = categoryStats,
                             recentFiles = recentFiles,
                             shortcuts = shortcuts,
                             resolveThumbnailUrl = vm::resolveThumbnailUrl,
@@ -284,6 +285,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onGoToPath = vm::goToItemPath,
                 onShareItem = { vm.shareItemExternally(context, it) },
                 onInfoItem = { infoTarget = it },
+                onLoadMore = vm::loadMoreCategory,
             )
         }
 
@@ -358,6 +360,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 serverStatus = serverStatus,
                 sharedRoots = sharedRoots,
                 localPairing = localPairing,
+                rootChecking = rootChecking,
                 initialPage = if (settingsInitialTailscale) SettingsPage.TAILSCALE else SettingsPage.ROOT,
                 onClose = { vm.setSettingsOpen(false) },
                 onOpenOffline = { vm.setOfflineOpen(true) },

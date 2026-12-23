@@ -13,7 +13,7 @@ use regex::RegexBuilder;
 use sha2::{Digest, Sha256};
 
 use crate::error::{MeshError, Result};
-use crate::indexer::search_entries;
+use crate::indexer::search_entries_with_size;
 use crate::security::{is_virtual_kernel_path, load_virtual_mount_points};
 use crate::types::{FileEntry, FileKind, MediaCategory, SearchMode, SearchQuery, SearchResponse};
 
@@ -189,6 +189,7 @@ impl RootSu {
                 query: q,
                 duration_ms: 0,
                 total_matches: 0,
+                total_size_bytes: 0,
                 index_version: 0,
                 truncated: false,
                 hits: Vec::new(),
@@ -353,11 +354,13 @@ impl RootSu {
         }
 
         let lower: Vec<String> = entries.iter().map(|e| e.name.to_lowercase()).collect();
-        let (res_q, total_matches, hits) = search_entries(&entries, &lower, None, query)?;
+        let (res_q, total_matches, total_size_bytes, hits) =
+            search_entries_with_size(&entries, &lower, None, query)?;
         Ok(SearchResponse {
             query: res_q,
             duration_ms: started.elapsed().as_millis() as u64,
             total_matches,
+            total_size_bytes,
             index_version: 0,
             truncated,
             hits,

@@ -170,6 +170,8 @@ pub struct SearchResponse {
     pub query: String,
     pub duration_ms: u64,
     pub total_matches: usize,
+    #[serde(default)]
+    pub total_size_bytes: u64,
     pub index_version: u64,
     /// True when the index behind this response was capped at the entry limit
     /// and some files were therefore not indexed.

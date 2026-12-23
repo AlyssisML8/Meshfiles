@@ -1,7 +1,9 @@
 package com.example.ui.util
 
+import java.text.DateFormat
 import java.text.DecimalFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -25,6 +27,20 @@ object FormatUtils {
     fun formatDate(epochMs: Long): String {
         if (epochMs <= 0L) return "—"
         return dateFmt.format(Date(epochMs))
+    }
+
+    /** Shows locale short time (e.g. 14:32 / 2:32 PM) for today, date otherwise. */
+    fun formatDateOrTime(epochMs: Long): String {
+        if (epochMs <= 0L) return "—"
+        val now = Calendar.getInstance()
+        val then = Calendar.getInstance().apply { timeInMillis = epochMs }
+        val sameDay = now.get(Calendar.YEAR) == then.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+        return if (sameDay) {
+            DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(epochMs))
+        } else {
+            dateFmt.format(Date(epochMs))
+        }
     }
 
     fun formatUptime(seconds: Long): String {

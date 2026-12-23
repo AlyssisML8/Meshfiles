@@ -223,10 +223,16 @@ data class SearchRequest(
     }
 }
 
+data class CategoryStat(
+    val count: Int = 0,
+    val sizeBytes: Long = 0L,
+)
+
 data class SearchResultState(
     val query: String = "",
     val hits: List<SearchHitItem> = emptyList(),
     val totalMatches: Int = 0,
+    val totalSizeBytes: Long = 0L,
     val durationMs: Long = 0L,
     val error: String? = null,
     val isSearching: Boolean = false,

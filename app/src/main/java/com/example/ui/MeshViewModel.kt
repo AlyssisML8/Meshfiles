@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.contracts.AppSettings
 import com.example.data.contracts.CacheSummary
 import com.example.data.contracts.CacheTier
+import com.example.data.contracts.CategoryStat
 import com.example.data.contracts.FileItem
 import com.example.data.contracts.HomeCategory
 import com.example.data.contracts.MediaCategory
@@ -121,7 +122,10 @@ data class CategoryUiState(
     val open: Boolean = false,
     val category: HomeCategory = HomeCategory.IMAGES,
     val items: List<FileItem> = emptyList(),
+    val totalCount: Int = 0,
+    val currentLimit: Int = 200,
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val error: String? = null,
     val gridView: Boolean = false,
     val sortField: SortField = SortField.MODIFIED,
@@ -129,6 +133,7 @@ data class CategoryUiState(
     val selectedKeys: Set<String> = emptySet(),
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
+    val hasMore: Boolean get() = items.size < totalCount && currentLimit < 10_000
 }
 
 data class GalleryUiState(
@@ -182,8 +187,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private val _removableVolumes = MutableStateFlow<List<RemovableVolume>>(emptyList())
     val removableVolumes: StateFlow<List<RemovableVolume>> = _removableVolumes.asStateFlow()
 
-    private val _categoryCounts = MutableStateFlow<Map<HomeCategory, Int>>(emptyMap())
-    val categoryCounts: StateFlow<Map<HomeCategory, Int>> = _categoryCounts.asStateFlow()
+    private val _categoryStats = MutableStateFlow<Map<HomeCategory, CategoryStat>>(emptyMap())
+    val categoryStats: StateFlow<Map<HomeCategory, CategoryStat>> = _categoryStats.asStateFlow()
+
+    private val _rootChecking = MutableStateFlow(false)
+    val rootChecking: StateFlow<Boolean> = _rootChecking.asStateFlow()
 
     private val _recentFiles = MutableStateFlow<List<FileItem>>(emptyList())
     val recentFiles: StateFlow<List<FileItem>> = _recentFiles.asStateFlow()
@@ -338,7 +346,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val local = nodeById("local") ?: return@launch
             val includeHidden = settings.value.showHiddenFiles
-            val counts = mutableMapOf<HomeCategory, Int>()
+            val stats = mutableMapOf<HomeCategory, CategoryStat>()
             for (cat in HomeCategory.entries) {
                 val res = container.searchEngine.search(
                     SearchRequest(
@@ -353,9 +361,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     local,
                     "",
                 )
-                if (res.error == null) counts[cat] = res.totalMatches
+                if (res.error == null) {
+                    stats[cat] = CategoryStat(count = res.totalMatches, sizeBytes = res.totalSizeBytes)
+                }
             }
-            _categoryCounts.value = counts
+            _categoryStats.value = stats
 
             val recentRes = container.searchEngine.search(
                 SearchRequest(
@@ -387,9 +397,21 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             open = true,
             category = category,
             gridView = category == HomeCategory.IMAGES || category == HomeCategory.VIDEOS,
+            currentLimit = 200,
             isLoading = true,
         )
         reloadCategory()
+    }
+
+    fun loadMoreCategory() {
+        val current = _category.value
+        if (!current.open || current.isLoading || current.isLoadingMore || !current.hasMore) return
+        val nextLimit = when {
+            current.currentLimit < 1_000 -> 1_000
+            current.currentLimit < 3_000 -> 3_000
+            else -> 10_000
+        }
+        reloadCategory(limitOverride = nextLimit, appendMode = true)
     }
 
     fun closeCategory() {
@@ -443,16 +465,20 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun reloadCategory() {
+    fun reloadCategory(limitOverride: Int? = null, appendMode: Boolean = false) {
         val current = _category.value
         val local = nodeById("local") ?: return
+        val reqLimit = (limitOverride ?: current.currentLimit).coerceIn(200, 10_000)
         val sortParam = when (current.sortField) {
             SortField.MODIFIED -> if (current.sortAscending) "modified_asc" else "modified_desc"
             SortField.SIZE -> if (current.sortAscending) "size_asc" else "size_desc"
             SortField.NAME -> if (current.sortAscending) "name_asc" else "name_desc"
         }
         viewModelScope.launch {
-            _category.update { it.copy(isLoading = true, error = null) }
+            _category.update {
+                if (appendMode) it.copy(isLoadingMore = true, error = null)
+                else it.copy(isLoading = true, error = null)
+            }
             val res = container.searchEngine.search(
                 SearchRequest(
                     query = "",
@@ -461,7 +487,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     nodeId = local.id,
                     entryFilter = current.category.entryFilter,
                     sort = sortParam,
-                    limit = 2000,
+                    limit = reqLimit,
                     includeHidden = settings.value.showHiddenFiles,
                 ),
                 local,
@@ -469,7 +495,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             )
             val ordered = applySort(res.hits.map { it.item }, current.sortField, current.sortAscending)
             _category.update { c ->
-                if (!c.open) c else c.copy(items = ordered, isLoading = false, error = res.error)
+                if (!c.open || c.category != current.category) c
+                else c.copy(
+                    items = ordered,
+                    totalCount = res.totalMatches.coerceAtLeast(ordered.size),
+                    currentLimit = reqLimit,
+                    isLoading = false,
+                    isLoadingMore = false,
+                    error = res.error,
+                )
             }
         }
     }
@@ -1151,9 +1185,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             container.removeShortcut(existing.id)
             showMessage("Removed from shortcuts")
         } else {
-            val label = FormatUtils.formatDisplayPath(clean, buildRootLabels())
-                .substringAfterLast(" / ")
-                .ifBlank { clean }
+            val labels = buildRootLabels()
+            val label = when {
+                clean == "root" -> "/"
+                clean.contains('/') -> clean.substringAfterLast('/').ifBlank { "/" }
+                else -> labels[clean] ?: if (clean == "internal") "Internal Storage" else clean
+            }
             val id = "sc_${nodeId}_${clean.hashCode()}"
             container.addShortcut(
                 PinnedShortcut(
@@ -1815,22 +1852,57 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setRootBrowsing(enabled: Boolean) {
-        container.updateSettings { it.copy(rootBrowsingEnabled = enabled) }
+        if (!enabled) {
+            container.updateSettings { it.copy(rootBrowsingEnabled = false) }
+            viewModelScope.launch {
+                invalidateCacheFor("local")
+                container.searchEngine.rebuildLocalIndex()
+                container.nodeDiscovery.refreshAll()
+                val cur = _browse.value
+                if (cur.activeNodeId == "local" && (cur.currentPath == "root" || cur.currentPath.startsWith("root/"))) {
+                    openFolder("local", "")
+                } else if (cur.activeNodeId == "local") {
+                    reloadCurrentFolder()
+                }
+            }
+            showMessage("Root browsing disabled")
+            return
+        }
+        if (_rootChecking.value) return
         viewModelScope.launch {
+            _rootChecking.value = true
+            val hasRoot = withContext(Dispatchers.IO) { checkRootAvailable() }
+            _rootChecking.value = false
+            if (!hasRoot) {
+                container.updateSettings { it.copy(rootBrowsingEnabled = false) }
+                showMessage("Root access is unavailable or was denied on this device")
+                return@launch
+            }
+            container.updateSettings { it.copy(rootBrowsingEnabled = true) }
             invalidateCacheFor("local")
             container.searchEngine.rebuildLocalIndex()
             container.nodeDiscovery.refreshAll()
-            val cur = _browse.value
-            if (!enabled && cur.activeNodeId == "local" && (cur.currentPath == "root" || cur.currentPath.startsWith("root/"))) {
-                openFolder("local", "")
-            } else if (cur.activeNodeId == "local") {
-                reloadCurrentFolder()
-            }
+            if (_browse.value.activeNodeId == "local") reloadCurrentFolder()
+            showMessage("Root browsing (/) enabled")
         }
-        showMessage(
-            if (enabled) "Root browsing (/) enabled — virtual /proc, /sys, /dev are guarded"
-            else "Root browsing disabled",
-        )
+    }
+
+    private fun checkRootAvailable(): Boolean {
+        for (cmd in listOf(arrayOf("su", "-c", "id"), arrayOf("su", "--mount-master", "-c", "id"))) {
+            val ok = runCatching {
+                val proc = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+                val finished = proc.waitFor(5L, java.util.concurrent.TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    false
+                } else {
+                    val out = proc.inputStream.bufferedReader().readText()
+                    proc.exitValue() == 0 && out.contains("uid=0")
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
     }
 
     fun setKeepCpuAwake(enabled: Boolean) {

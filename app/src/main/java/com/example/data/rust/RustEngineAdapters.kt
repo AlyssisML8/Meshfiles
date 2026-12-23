@@ -455,11 +455,18 @@ class RealSearchEngine(
      * stopped). Any native/Rust failure is returned as the error string so the
      * UI shows it instead of silently searching a Kotlin index.
      */
+    private data class DeviceSearchOutcome(
+        val hits: List<com.example.data.contracts.SearchHitItem>,
+        val totalMatches: Int,
+        val totalSizeBytes: Long,
+        val error: String?,
+    )
+
     private fun searchLocalRust(
         node: MeshNode,
         request: SearchRequest,
         activeFolder: String,
-    ): Pair<List<com.example.data.contracts.SearchHitItem>, String?> = try {
+    ): DeviceSearchOutcome = try {
         rustLocalServer.configureIndexer()
         val mode = when (request.mode) {
             SearchMode.FUZZY -> "fuzzy"
@@ -535,12 +542,22 @@ class RealSearchEngine(
                 add(com.example.data.contracts.SearchHitItem(item, h.optInt("score", 0), spans))
             }
         }
-        hits to null
+        val reportedTotal = root.optInt("total_matches", hits.size)
+        val reportedBytes = if (root.has("total_size_bytes")) {
+            root.optLong("total_size_bytes", 0L)
+        } else {
+            hits.filter { !it.item.isDirectory }.sumOf { it.item.sizeBytes }
+        }
+        DeviceSearchOutcome(hits, reportedTotal, reportedBytes, null)
     } catch (e: Throwable) {
         Log.e(TAG, "Rust local search failed", e)
-        emptyList<com.example.data.contracts.SearchHitItem>() to
-            "Rust local search failed: ${e.message ?: e.javaClass.simpleName} " +
-            "(libmeshfiles_core.so / Rust engine required; Kotlin local search was removed)"
+        DeviceSearchOutcome(
+            hits = emptyList(),
+            totalMatches = 0,
+            totalSizeBytes = 0L,
+            error = "Rust local search failed: ${e.message ?: e.javaClass.simpleName} " +
+                "(libmeshfiles_core.so / Rust engine required; Kotlin local search was removed)",
+        )
     }
 
 
@@ -558,6 +575,8 @@ class RealSearchEngine(
         }
 
         val combined = mutableListOf<com.example.data.contracts.SearchHitItem>()
+        var totalMatches = 0
+        var totalBytes = 0L
         var firstError: String? = null
 
         coroutineScope {
@@ -570,23 +589,38 @@ class RealSearchEngine(
                             folderPrefix = if (request.scope == SearchScope.FOLDER) activeFolder else null,
                         )
                         val res = httpClient.search(node, remoteReq)
-                        res.hits.map { h ->
-                            h.copy(item = h.item.copy(cacheTier = diskCache.tierFor(h.item.key)))
-                        } to res.error
+                        DeviceSearchOutcome(
+                            hits = res.hits.map { h ->
+                                h.copy(item = h.item.copy(cacheTier = diskCache.tierFor(h.item.key)))
+                            },
+                            totalMatches = res.totalMatches,
+                            totalSizeBytes = res.totalSizeBytes,
+                            error = res.error,
+                        )
                     }
                 }
             }
             searches.forEach { deferred ->
-                val (hits, err) = deferred.await()
-                if (err != null && firstError == null) firstError = err
-                combined.addAll(hits)
+                val out = deferred.await()
+                if (out.error != null && firstError == null) firstError = out.error
+                combined.addAll(out.hits)
+                totalMatches += out.totalMatches
+                totalBytes += out.totalSizeBytes
             }
+        }
+
+        val cappedLimit = request.limit.coerceIn(1, 10_000)
+        val orderedHits = if (request.sort.isNullOrBlank() || request.sort == "relevance") {
+            combined.sortedByDescending { it.score }.take(cappedLimit)
+        } else {
+            combined.take(cappedLimit)
         }
 
         SearchResultState(
             query = request.query,
-            hits = combined.sortedByDescending { it.score }.take(250),
-            totalMatches = combined.size,
+            hits = orderedHits,
+            totalMatches = totalMatches.coerceAtLeast(combined.size),
+            totalSizeBytes = totalBytes,
             durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L),
             error = if (combined.isEmpty()) firstError else null,
         )

@@ -219,6 +219,7 @@ class MeshHttpClient {
                     query = request.query,
                     hits = hits,
                     totalMatches = root.optInt("total_matches", hits.size),
+                    totalSizeBytes = root.optLong("total_size_bytes", hits.sumOf { it.item.sizeBytes }),
                     durationMs = root.optLong("duration_ms", 0L),
                 )
             }

@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,9 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,7 +83,7 @@ fun OfflineScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text("Offline & Cache", fontWeight = FontWeight.Bold) },
+                title = { Text(stringResource(R.string.mf_offline_cache), fontWeight = FontWeight.Bold) },
                 actions = {
                     StatusPill(
                         label = "Window ±$prefetchWindow",
@@ -115,7 +119,7 @@ fun OfflineScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Storage usage", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.mf_storage_usage), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
                                 "${FormatUtils.formatBytes(used)} / ${FormatUtils.formatBytes(cacheSummary.limitBytes)}",
                                 style = MaterialTheme.typography.labelLarge,
@@ -154,13 +158,13 @@ fun OfflineScreen(
                             ) {
                                 Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.size(6.dp))
-                                Text("Clear temp")
+                                Text(stringResource(R.string.mf_clear_temp))
                             }
                             OutlinedButton(
                                 onClick = onClearAll,
                                 modifier = Modifier.weight(1f).testTag("offline_clear_all"),
                             ) {
-                                Text("Clear all")
+                                Text(stringResource(R.string.mf_clear_all))
                             }
                         }
                     }
@@ -211,7 +215,7 @@ fun OfflineScreen(
 
             item {
                 Text(
-                    "Offline Folders",
+                    stringResource(R.string.mf_offline_folders),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -233,7 +237,7 @@ fun OfflineScreen(
                         ) {
                             Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                "No offline folders yet. Open a remote device and tap Save folder offline (or select a folder and tap Pin offline) to protect it from cache cleanup.",
+                                stringResource(R.string.mf_offline_folders_empty),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -275,45 +279,72 @@ fun OfflineScreen(
             }
 
             if (shortcuts.isNotEmpty()) {
+                val localSc = shortcuts.filter { it.nodeId == "local" }
+                val remoteSc = shortcuts.filter { it.nodeId != "local" }
                 item {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Folder Shortcuts",
+                        stringResource(R.string.mf_folder_shortcuts),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                items(shortcuts, key = { it.id }) { sc ->
-                    ElevatedCard(
-                        onClick = { onOpenShortcut(sc) },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.elevatedCardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(sc.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "${sc.nodeAlias} · ${FormatUtils.formatDisplayPath(sc.path)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            IconButton(onClick = { onRemoveShortcut(sc.id) }) {
-                                Icon(Icons.Rounded.BookmarkRemove, contentDescription = "Remove shortcut", modifier = Modifier.size(18.dp))
-                            }
-                        }
+                if (localSc.isNotEmpty()) {
+                    item {
+                        Text(stringResource(R.string.mf_on_this_device), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(localSc, key = { it.id }) { sc ->
+                        OfflineShortcutCard(sc, isRemote = false, onOpen = { onOpenShortcut(sc) }, onRemove = { onRemoveShortcut(sc.id) })
                     }
                 }
+                if (remoteSc.isNotEmpty()) {
+                    item {
+                        Text(stringResource(R.string.mf_remote_devices), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    items(remoteSc, key = { it.id }) { sc ->
+                        OfflineShortcutCard(sc, isRemote = true, onOpen = { onOpenShortcut(sc) }, onRemove = { onRemoveShortcut(sc.id) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineShortcutCard(
+    sc: PinnedShortcut,
+    isRemote: Boolean,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    ElevatedCard(
+        onClick = onOpen,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (isRemote) Icons.Rounded.Hub else Icons.Rounded.Smartphone,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(sc.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(
+                    (if (isRemote) "${sc.nodeAlias} · " else "") + FormatUtils.formatDisplayPath(sc.path),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            IconButton(onClick = onRemove) {
+                Icon(Icons.Rounded.BookmarkRemove, contentDescription = "Remove shortcut", modifier = Modifier.size(18.dp))
             }
         }
     }

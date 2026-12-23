@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -89,7 +91,7 @@ fun OtherStorageScreen(
                 },
                 title = {
                     Column {
-                        Text("Other storage", fontWeight = FontWeight.Bold)
+                        Text(stringResource(R.string.mf_other_storage), fontWeight = FontWeight.Bold)
                         if (!tailnetName.isNullOrBlank()) {
                             Text(
                                 tailnetName,
@@ -137,9 +139,9 @@ fun OtherStorageScreen(
                                 )
                             }
                         }
-                        Text("No paired devices yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.mf_no_paired_devices), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Pair another phone or PC over Tailscale to browse and search its files remotely.",
+                            stringResource(R.string.mf_no_paired_devices_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -147,7 +149,7 @@ fun OtherStorageScreen(
                         Button(onClick = { showAddDevice = true }) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Pair a device")
+                            Text(stringResource(R.string.mf_pair_device))
                         }
                     }
                 }
@@ -241,9 +243,9 @@ fun OtherStorageScreen(
                 ) {
                     Icon(Icons.Rounded.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Tailscale & sharing settings", style = MaterialTheme.typography.bodyLarge)
+                        Text(stringResource(R.string.mf_tailscale_settings), style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Share this device, show pairing QR, manage folders",
+                            stringResource(R.string.mf_tailscale_settings_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

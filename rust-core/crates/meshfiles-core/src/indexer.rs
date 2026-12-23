@@ -602,14 +602,17 @@ impl FileIndexer {
         let index = self.index.read().await.clone();
         let index_version = self.version();
         let query = query.clone();
-        let (q, total_matches, hits) =
-            tokio::task::spawn_blocking(move || search_index(&index, &query))
-                .await
-                .map_err(|e| MeshError::Server(e.to_string()))??;
+        let (q, total_matches, total_size_bytes, hits) =
+            tokio::task::spawn_blocking(move || {
+                search_entries_with_size(&index.entries, &index.lower, Some(&index.child_counts), &query)
+            })
+            .await
+            .map_err(|e| MeshError::Server(e.to_string()))??;
         Ok(SearchResponse {
             query: q,
             duration_ms: started.elapsed().as_millis() as u64,
             total_matches,
+            total_size_bytes,
             index_version,
             truncated: self.is_truncated(),
             hits,
@@ -617,16 +620,28 @@ impl FileIndexer {
     }
 }
 
+#[cfg(test)]
 fn search_index(index: &Index, query: &SearchQuery) -> Result<(String, usize, Vec<SearchHit>)> {
     search_entries(&index.entries, &index.lower, Some(&index.child_counts), query)
 }
 
+#[cfg(test)]
 pub(crate) fn search_entries(
     entries: &[FileEntry],
     lower: &[String],
     child_counts: Option<&HashMap<String, (u64, u64)>>,
     query: &SearchQuery,
 ) -> Result<(String, usize, Vec<SearchHit>)> {
+    let (q, total_matches, _bytes, hits) = search_entries_with_size(entries, lower, child_counts, query)?;
+    Ok((q, total_matches, hits))
+}
+
+pub(crate) fn search_entries_with_size(
+    entries: &[FileEntry],
+    lower: &[String],
+    child_counts: Option<&HashMap<String, (u64, u64)>>,
+    query: &SearchQuery,
+) -> Result<(String, usize, u64, Vec<SearchHit>)> {
     let q = query.q.trim().to_string();
 
     // Pre-validate regex so errors return cleanly before any scanning.
@@ -782,8 +797,12 @@ pub(crate) fn search_entries(
         }
     };
 
-    // Phase 2: partial-select the top `limit`, then fully order only those.
+    // Phase 2: total count & byte size across all matches, then top `limit`.
     let total_matches = scored.len();
+    let total_size_bytes: u64 = scored
+        .iter()
+        .map(|(i, _)| if entries[*i].kind == FileKind::File { entries[*i].size_bytes } else { 0 })
+        .sum();
     let limit = if query.limit == 0 { DEFAULT_LIMIT } else { query.limit.min(MAX_LIMIT) };
     let sort_mode = query.sort.as_deref().unwrap_or("relevance");
     let cmp = |a: &(usize, i64), b: &(usize, i64)| match sort_mode {
@@ -863,7 +882,7 @@ pub(crate) fn search_entries(
         })
         .collect();
 
-    Ok((q, total_matches, hits))
+    Ok((q, total_matches, total_size_bytes, hits))
 }
 
 fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) -> (Vec<FileEntry>, bool) {

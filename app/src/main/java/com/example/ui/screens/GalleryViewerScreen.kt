@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -235,7 +237,7 @@ fun GalleryViewerScreen(
                             )
                         }
                         StatusPill(
-                            label = if (isLocal) "Local" else "±$prefetchWindow",
+                            label = if (isLocal) stringResource(R.string.mf_local) else "±$prefetchWindow",
                             containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
                             else StatusLoading.copy(alpha = 0.35f),
                             contentColor = Color.White,
@@ -283,15 +285,15 @@ fun GalleryViewerScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
                             if (!isLocal) {
-                                GalleryAction(Icons.Rounded.CloudDownload, "Save folder", onPreloadFolder)
-                                GalleryAction(Icons.Rounded.PushPin, "Pin offline") {
+                                GalleryAction(Icons.Rounded.CloudDownload, stringResource(R.string.mf_save_folder), onPreloadFolder)
+                                GalleryAction(Icons.Rounded.PushPin, stringResource(R.string.mf_pin_offline)) {
                                     activeItem?.let(onTogglePin)
                                 }
                             }
-                            GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open externally") {
+                            GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.mf_open_externally)) {
                                 activeItem?.let(onOpenExternally)
                             }
-                            GalleryAction(Icons.Rounded.Info, "Info") {
+                            GalleryAction(Icons.Rounded.Info, stringResource(R.string.mf_info)) {
                                 infoItem = activeItem
                             }
                         }
@@ -722,7 +724,7 @@ private fun VideoGalleryPage(
             ) {
                 Text(msg, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                 Button(onClick = onOpenExternally) {
-                    Text("Open externally")
+                    Text(stringResource(R.string.mf_open_externally))
                 }
             }
         }
@@ -760,7 +762,7 @@ private fun VideoGalleryPage(
                         )
                     }
                     StatusPill(
-                        label = if (isLocal) "Local" else "±$prefetchWindow",
+                        label = if (isLocal) stringResource(R.string.mf_local) else "±$prefetchWindow",
                         containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
                         else StatusLoading.copy(alpha = 0.35f),
                         contentColor = Color.White,
@@ -899,11 +901,11 @@ private fun VideoGalleryPage(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         if (!isLocal) {
-                            GalleryAction(Icons.Rounded.CloudDownload, "Save folder", onPreloadFolder)
-                            GalleryAction(Icons.Rounded.PushPin, "Pin offline", onTogglePin)
+                            GalleryAction(Icons.Rounded.CloudDownload, stringResource(R.string.mf_save_folder), onPreloadFolder)
+                            GalleryAction(Icons.Rounded.PushPin, stringResource(R.string.mf_pin_offline), onTogglePin)
                         }
-                        GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, "Open externally", onOpenExternally)
-                        GalleryAction(Icons.Rounded.Info, "Info", onShowInfo)
+                        GalleryAction(Icons.AutoMirrored.Rounded.OpenInNew, stringResource(R.string.mf_open_externally), onOpenExternally)
+                        GalleryAction(Icons.Rounded.Info, stringResource(R.string.mf_info), onShowInfo)
                     }
                 }
             }
