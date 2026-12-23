@@ -116,6 +116,7 @@ fun SearchScreen(
     onCopySelected: (String) -> Unit,
     onMoveSelected: (String) -> Unit,
     onDeleteSelected: () -> Unit,
+    onCompressSelected: (String) -> Unit,
     onRenameItem: (FileItem, String) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onListFoldersForPicker: suspend (MeshNode, String) -> Result<List<FileItem>>,
@@ -137,6 +138,7 @@ fun SearchScreen(
     var confirmDeleteOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
+    var compressDialogOpen by remember { mutableStateOf(false) }
     val searchModes = remember { listOf(SearchMode.REGEX, SearchMode.LITERAL, SearchMode.FUZZY) }
 
     val selectedItems = remember(state.selectedKeys, state.result.hits) {
@@ -146,12 +148,54 @@ fun SearchScreen(
     Scaffold(
         topBar = {
             if (state.isSelecting) {
+                val hasRemote = selectedItems.any { !it.isLocal }
+                val singleSelected = selectedItems.singleOrNull()
+                val singleNode = selectedItems.map { it.nodeId }.distinct().singleOrNull()?.let(nodeById)
                 SelectionTopAppBar(
                     selectedItems = selectedItems,
                     selectedCount = state.selectedKeys.size,
                     onClearSelection = onClearSelection,
                     onSelectAll = onToggleSelectAll,
                     selectAllTestTag = "search_select_all",
+                    onDelete = { confirmDeleteOpen = true },
+                    menuItems = { dismiss ->
+                        if (hasRemote) {
+                            DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { dismiss(); onSaveSelected() })
+                            DropdownMenuItem(text = { Text("Preload temp") }, onClick = { dismiss(); onPreloadSelected(false) })
+                            DropdownMenuItem(text = { Text("Pin offline") }, onClick = { dismiss(); onPreloadSelected(true) })
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Copy to…") },
+                            onClick = {
+                                dismiss()
+                                if (singleNode != null) pickerMode = SearchPickerAction.COPY
+                                else onShowMessage("Select items from a single device to copy")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to…") },
+                            onClick = {
+                                dismiss()
+                                if (singleNode != null) pickerMode = SearchPickerAction.MOVE
+                                else onShowMessage("Select items from a single device to move")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Compress (.zip)…") },
+                            onClick = {
+                                dismiss()
+                                if (singleNode != null) compressDialogOpen = true
+                                else onShowMessage("Select items from a single device to compress")
+                            },
+                        )
+                        if (singleSelected != null && singleSelected.isLocal) {
+                            DropdownMenuItem(text = { Text("Rename") }, onClick = { dismiss(); renameTarget = singleSelected })
+                        }
+                        if (singleSelected != null) {
+                            DropdownMenuItem(text = { Text("Open with / Share") }, onClick = { dismiss(); onShareItem(singleSelected) })
+                            DropdownMenuItem(text = { Text("Info") }, onClick = { dismiss(); infoTarget = singleSelected })
+                        }
+                    },
                 )
             } else {
                 TopAppBar(
@@ -161,10 +205,11 @@ fun SearchScreen(
                         }
                     },
                     title = {
+                        val hintTarget = state.locationLabel.substringAfterLast(" / ").ifBlank { "files" }
                         TextField(
                             value = state.query,
                             onValueChange = onQueryChange,
-                            placeholder = { Text("Search files across mesh…") },
+                            placeholder = { Text("Search in $hintTarget…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
@@ -188,40 +233,43 @@ fun SearchScreen(
                 )
             }
         },
-        bottomBar = {
-            if (state.isSelecting) {
-                val hasRemote = selectedItems.any { !it.isLocal }
-                val singleSelected = selectedItems.singleOrNull()
-                val singleNode = selectedItems.map { it.nodeId }.distinct().singleOrNull()?.let(nodeById)
-                SelectionBottomActionBar(
-                    isLocal = !hasRemote,
-                    singleSelected = singleSelected,
-                    showRename = singleSelected != null && singleSelected.isLocal,
-                    showInfo = singleSelected != null,
-                    onSave = onSaveSelected,
-                    onPreload = { onPreloadSelected(false) },
-                    onPin = { onPreloadSelected(true) },
-                    onCopy = {
-                        if (singleNode != null) pickerMode = SearchPickerAction.COPY
-                        else onShowMessage("Select items from a single device to copy")
-                    },
-                    onMove = {
-                        if (singleNode != null) pickerMode = SearchPickerAction.MOVE
-                        else onShowMessage("Select items from a single device to move")
-                    },
-                    onRename = { renameTarget = it },
-                    onShare = onShareItem,
-                    onInfo = { infoTarget = it },
-                    onDelete = { confirmDeleteOpen = true },
-                )
-            }
-        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            if (state.locationLabel.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp)
+                        .clickable { filtersSheetOpen = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Folder,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Searching in: ${state.locationLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
             // Fixed header: SegmentedButton (Regex | Exact | Fuzzy) + compact Aa toggle
             Row(
                 modifier = Modifier
@@ -725,6 +773,22 @@ fun SearchScreen(
             onConfirm = {
                 onRenameItem(target, it)
                 renameTarget = null
+            },
+        )
+    }
+
+    if (compressDialogOpen) {
+        val defaultZip = selectedItems.singleOrNull()?.name?.substringBeforeLast('.')
+            ?.ifBlank { "archive" } ?: "archive"
+        TextInputDialog(
+            title = "Compress to ZIP",
+            initial = "$defaultZip.zip",
+            label = "Archive name",
+            confirmText = "Compress",
+            onDismiss = { compressDialogOpen = false },
+            onConfirm = {
+                onCompressSelected(it)
+                compressDialogOpen = false
             },
         )
     }

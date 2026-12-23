@@ -323,6 +323,107 @@ class RealStorageEngine(
     override fun resolveAuthHeaders(node: MeshNode): Map<String, String> =
         if (node.isLocal || node.authToken.isBlank()) emptyMap()
         else mapOf("X-MeshFiles-Token" to node.authToken)
+
+    override suspend fun listArchive(
+        node: MeshNode,
+        archivePath: String,
+        innerPath: String,
+        includeHidden: Boolean,
+    ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("op", "list")
+                .put("archive_path", archivePath)
+                .put("inner_path", innerPath)
+                .put("include_hidden", includeHidden)
+                .toString()
+            val raw = if (node.isLocal) rustLocalServer.archiveOp(payload)
+            else httpClient.archiveOp(node, payload).getOrThrow()
+            val arr = JSONObject(raw).optJSONArray("entries") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    add(httpClient.parseEntry(node, arr.getJSONObject(i)).copy(isLocal = node.isLocal))
+                }
+            }
+        }
+    }
+
+    override suspend fun extractArchive(
+        node: MeshNode,
+        archivePath: String,
+        destinationDir: String,
+        innerPaths: List<String>?,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("op", "extract")
+                .put("archive_path", archivePath)
+                .put("destination_dir", destinationDir)
+                .apply {
+                    if (!innerPaths.isNullOrEmpty()) {
+                        put("inner_paths", JSONArray().apply { innerPaths.forEach { put(it) } })
+                    }
+                }
+                .toString()
+            val raw = if (node.isLocal) rustLocalServer.archiveOp(payload)
+            else httpClient.archiveOp(node, payload).getOrThrow()
+            JSONObject(raw).optInt("extracted", 0)
+        }
+    }
+
+    override suspend fun extractArchiveEntryLocal(
+        node: MeshNode,
+        archivePath: String,
+        innerPath: String,
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (node.isLocal) {
+                val payload = JSONObject()
+                    .put("op", "extract_entry")
+                    .put("archive_path", archivePath)
+                    .put("inner_path", innerPath)
+                    .toString()
+                val raw = rustLocalServer.archiveOp(payload)
+                File(JSONObject(raw).getString("path"))
+            } else {
+                val bytes = httpClient.fetchArchiveEntryBytes(node, archivePath, innerPath).getOrThrow()
+                val tmp = File(System.getProperty("java.io.tmpdir"), innerPath.substringAfterLast('/').ifBlank { "entry" })
+                tmp.writeBytes(bytes)
+                tmp
+            }
+        }
+    }
+
+    override suspend fun compressToZip(
+        node: MeshNode,
+        items: List<FileItem>,
+        destinationZip: String,
+    ): Result<FileItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("op", "compress")
+                .put("sources", JSONArray().apply { items.forEach { put(it.path) } })
+                .put("destination_zip", destinationZip)
+                .toString()
+            val raw = if (node.isLocal) rustLocalServer.archiveOp(payload)
+            else httpClient.archiveOp(node, payload).getOrThrow()
+            httpClient.parseEntry(node, JSONObject(raw)).copy(isLocal = node.isLocal)
+        }
+    }
+
+    override fun resolveArchiveMediaUrl(node: MeshNode, archivePath: String, innerPath: String): String {
+        if (node.isLocal) {
+            val payload = JSONObject()
+                .put("op", "extract_entry")
+                .put("archive_path", archivePath)
+                .put("inner_path", innerPath)
+                .toString()
+            return runCatching {
+                File(JSONObject(rustLocalServer.archiveOp(payload)).getString("path")).toURI().toString()
+            }.getOrDefault("")
+        }
+        return httpClient.archiveEntryUrl(node, archivePath, innerPath)
+    }
 }
 
 class RealSearchEngine(

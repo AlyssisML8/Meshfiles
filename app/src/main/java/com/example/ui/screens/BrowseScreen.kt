@@ -39,20 +39,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.BookmarkRemove
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -104,20 +108,26 @@ import kotlinx.coroutines.withContext
 @Composable
 fun BrowseScreen(
     node: MeshNode?,
+    nodes: List<MeshNode>,
     state: BrowseUiState,
     shortcuts: List<PinnedShortcut>,
     slotStates: Map<String, CacheTier>,
     preloadState: PreloadState,
     compactDensity: Boolean,
+    showHiddenFiles: Boolean,
+    onSwitchNode: (MeshNode) -> Unit,
     onNavigateBack: () -> Boolean,
     onOpenSearchFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
     onOpenFolder: (String, String) -> Unit,
+    onOpenArchive: (FileItem, String) -> Unit,
     onOpenMedia: (FileItem) -> Unit,
     resolveThumbnailUrl: (FileItem) -> String,
     resolveMediaUrl: (FileItem) -> String,
     resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
+    onToggleShowHidden: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSetSort: (SortField, Boolean) -> Unit,
     onToggleSelect: (FileItem) -> Unit,
     onSelectAll: () -> Unit,
@@ -128,22 +138,31 @@ fun BrowseScreen(
     onPreloadFolder: () -> Unit,
     onPreloadSelected: (Boolean) -> Unit,
     onCancelPreload: () -> Unit,
+    onCopySelected: () -> Unit,
+    onMoveSelected: () -> Unit,
+    onRenameSelected: (FileItem) -> Unit,
+    onInfoSelected: (FileItem) -> Unit,
+    onCompressSelected: () -> Unit,
+    onExtractArchive: (String, List<String>?) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onRemoveShortcut: (String) -> Unit,
 ) {
     val isLocal = node?.isLocal == true
     var sortSheetOpen by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
-    // Fresh state per folder and sort order: navigating or changing ordering starts at the top,
-    // while a pull-to-refresh in the same folder preserves the current scroll position.
-    val listState = remember(state.activeNodeId, state.currentPath, state.sortField, state.sortAscending) {
-        LazyListState()
-    }
-    val gridState = remember(state.activeNodeId, state.currentPath, state.sortField, state.sortAscending) {
-        LazyGridState()
-    }
+    var deviceMenuOpen by remember { mutableStateOf(false) }
+    var overflowMenuOpen by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = state.isSelecting || state.currentPath.isNotEmpty()) {
+    val listState = remember(
+        state.activeNodeId, state.currentPath, state.archivePath, state.archiveInnerPath,
+        state.sortField, state.sortAscending,
+    ) { LazyListState() }
+    val gridState = remember(
+        state.activeNodeId, state.currentPath, state.archivePath, state.archiveInnerPath,
+        state.sortField, state.sortAscending,
+    ) { LazyGridState() }
+
+    BackHandler(enabled = true) {
         onNavigateBack()
     }
 
@@ -153,49 +172,113 @@ fun BrowseScreen(
                 val selectedItems = remember(state.selectedKeys, state.entries) {
                     state.entries.filter { it.key in state.selectedKeys }
                 }
+                val singleSelected = selectedItems.singleOrNull()
                 SelectionTopAppBar(
                     selectedItems = selectedItems,
                     selectedCount = state.selectedKeys.size,
                     onClearSelection = onClearSelection,
                     onSelectAll = onSelectAll,
                     selectAllTestTag = "browse_select_all",
+                    onDelete = if (state.isInArchive) null else onDeleteSelected,
+                    menuItems = { dismiss ->
+                        val arc = state.archivePath
+                        if (arc != null) {
+                            DropdownMenuItem(
+                                text = { Text("Extract selected…") },
+                                onClick = { dismiss(); onExtractArchive(arc, selectedItems.map { it.path }) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Extract all…") },
+                                onClick = { dismiss(); onExtractArchive(arc, null) },
+                            )
+                        } else {
+                            if (!isLocal) {
+                                DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { dismiss(); onSaveSelected() })
+                                DropdownMenuItem(text = { Text("Preload temp") }, onClick = { dismiss(); onPreloadSelected(false) })
+                                DropdownMenuItem(text = { Text("Pin offline") }, onClick = { dismiss(); onPreloadSelected(true) })
+                            }
+                            DropdownMenuItem(text = { Text("Copy to…") }, onClick = { dismiss(); onCopySelected() })
+                            DropdownMenuItem(text = { Text("Move to…") }, onClick = { dismiss(); onMoveSelected() })
+                            DropdownMenuItem(text = { Text("Compress (.zip)…") }, onClick = { dismiss(); onCompressSelected() })
+                            if (singleSelected != null && !singleSelected.isDirectory && isExplorableArchiveName(singleSelected.name)) {
+                                DropdownMenuItem(
+                                    text = { Text("Explore contents") },
+                                    onClick = { dismiss(); onClearSelection(); onOpenArchive(singleSelected, "") },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Extract to…") },
+                                    onClick = { dismiss(); onExtractArchive(singleSelected.path, null) },
+                                )
+                            }
+                            if (singleSelected != null) {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { dismiss(); onRenameSelected(singleSelected) })
+                                DropdownMenuItem(text = { Text("Open with / Share") }, onClick = { dismiss(); onShareItem(singleSelected) })
+                                DropdownMenuItem(text = { Text("Info") }, onClick = { dismiss(); onInfoSelected(singleSelected) })
+                            }
+                        }
+                    },
                 )
             } else {
                 TopAppBar(
                     navigationIcon = {
-                        if (state.currentPath.isNotEmpty()) {
-                            IconButton(onClick = { onNavigateBack() }) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Parent folder")
-                            }
+                        IconButton(onClick = { onNavigateBack() }) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = if (state.currentPath.isEmpty() && !state.isInArchive) "Back to Home" else "Parent folder",
+                            )
                         }
                     },
                     title = {
-                        Text(
-                            text = node?.alias ?: "Browse",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = onOpenSearchFolder,
-                            modifier = Modifier.testTag("browse_search_button"),
-                        ) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search current folder")
-                        }
-                        if (!isLocal) {
-                            IconButton(
-                                onClick = onPreloadFolder,
-                                modifier = Modifier.testTag("browse_preload_folder"),
+                        Box {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { deviceMenuOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("browse_device_switcher"),
                             ) {
-                                Icon(Icons.Rounded.CloudDownload, contentDescription = "Preload folder offline")
+                                Text(
+                                    text = node?.alias ?: "Browse",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Switch device", modifier = Modifier.size(20.dp))
+                            }
+                            DropdownMenu(expanded = deviceMenuOpen, onDismissRequest = { deviceMenuOpen = false }) {
+                                nodes.forEach { target ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    target.alias,
+                                                    fontWeight = if (target.id == node?.id) FontWeight.Bold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                )
+                                                NodeStatusPill(target)
+                                            }
+                                        },
+                                        onClick = {
+                                            deviceMenuOpen = false
+                                            if (target.id != node?.id) onSwitchNode(target)
+                                        },
+                                    )
+                                }
                             }
                         }
-                        IconButton(onClick = onToggleGrid) {
-                            Icon(
-                                if (state.gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                                contentDescription = "Toggle list or grid",
-                            )
+                    },
+                    actions = {
+                        if (!state.isInArchive) {
+                            IconButton(
+                                onClick = onOpenSearchFolder,
+                                modifier = Modifier.testTag("browse_search_button"),
+                            ) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search current folder")
+                            }
                         }
                         IconButton(
                             onClick = { sortSheetOpen = true },
@@ -203,12 +286,44 @@ fun BrowseScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort by")
                         }
+                        Box {
+                            IconButton(onClick = { overflowMenuOpen = true }) {
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(if (state.gridView) "List view" else "Grid view") },
+                                    onClick = { overflowMenuOpen = false; onToggleGrid() },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Show hidden files") },
+                                    trailingIcon = if (showHiddenFiles) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
+                                    onClick = { overflowMenuOpen = false; onToggleShowHidden() },
+                                )
+                                if (!isLocal && !state.isInArchive) {
+                                    DropdownMenuItem(
+                                        text = { Text("Preload folder offline") },
+                                        onClick = { overflowMenuOpen = false; onPreloadFolder() },
+                                    )
+                                }
+                                state.archivePath?.let { arc ->
+                                    DropdownMenuItem(
+                                        text = { Text("Extract all…") },
+                                        onClick = { overflowMenuOpen = false; onExtractArchive(arc, null) },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Settings") },
+                                    onClick = { overflowMenuOpen = false; onOpenSettings() },
+                                )
+                            }
+                        }
                     },
                 )
             }
         },
         floatingActionButton = {
-            if (!state.isSelecting) {
+            if (!state.isSelecting && !state.isInArchive) {
                 FloatingActionButton(
                     onClick = { showNewFolder = true },
                     modifier = Modifier.testTag("browse_new_folder_fab"),
@@ -223,11 +338,29 @@ fun BrowseScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (state.currentPath.isNotEmpty()) {
+            if (state.currentPath.isNotEmpty() || state.isInArchive) {
                 BreadcrumbRow(
                     path = state.currentPath,
+                    rootLabels = state.rootLabels,
+                    archivePath = state.archivePath,
+                    archiveInnerPath = state.archiveInnerPath,
                     onSegmentClick = { target ->
                         if (node != null) onOpenFolder(node.id, target)
+                    },
+                    onArchiveSegmentClick = { inner ->
+                        val arc = state.archivePath
+                        if (node != null && arc != null) {
+                            onOpenArchive(
+                                FileItem(
+                                    nodeId = node.id, nodeAlias = node.alias,
+                                    name = arc.substringAfterLast('/'), path = arc,
+                                    isDirectory = false, sizeBytes = 0L, modifiedEpochMs = 0L,
+                                    mimeType = "application/zip", category = MediaCategory.Archives,
+                                    isHidden = false, isLocal = node.isLocal,
+                                ),
+                                inner,
+                            )
+                        }
                     },
                 )
             }
@@ -264,7 +397,7 @@ fun BrowseScreen(
             }
 
             // Folder count bar
-            val isRootView = state.currentPath.isEmpty()
+            val isRootView = state.currentPath.isEmpty() && !state.isInArchive
             val countText = if (isRootView) {
                 if (shortcuts.isNotEmpty()) {
                     "${FormatUtils.plural(state.entries.size, "storage")} · ${FormatUtils.plural(shortcuts.size, "shortcut")}"
@@ -378,7 +511,7 @@ fun BrowseScreen(
                                 ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
-                                    else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
+                                    else if (item.isDirectory && !state.isInArchive) onOpenFolder(item.nodeId, item.path)
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
@@ -458,7 +591,7 @@ fun BrowseScreen(
                                 ) resolveAuthHeaders(item) else emptyMap(),
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
-                                    else if (item.isDirectory) onOpenFolder(item.nodeId, item.path)
+                                    else if (item.isDirectory && !state.isInArchive) onOpenFolder(item.nodeId, item.path)
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
@@ -557,9 +690,14 @@ fun BrowseScreen(
 @Composable
 private fun BreadcrumbRow(
     path: String,
+    rootLabels: Map<String, String>,
+    archivePath: String?,
+    archiveInnerPath: String,
     onSegmentClick: (String) -> Unit,
+    onArchiveSegmentClick: (String) -> Unit,
 ) {
     val segments = remember(path) { path.split('/').filter { it.isNotBlank() } }
+    val arcSegments = remember(archiveInnerPath) { archiveInnerPath.split('/').filter { it.isNotBlank() } }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -572,35 +710,54 @@ private fun BreadcrumbRow(
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(
-                onClick = { onSegmentClick("") },
-                modifier = Modifier.size(34.dp),
-            ) {
-                Icon(
-                    Icons.Rounded.Home,
-                    contentDescription = "Device root",
-                    modifier = Modifier.size(18.dp),
-                )
+            IconButton(onClick = { onSegmentClick("") }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Home, contentDescription = "Device root", modifier = Modifier.size(18.dp))
             }
             segments.forEachIndexed { idx, seg ->
                 Icon(
-                    Icons.Rounded.ChevronRight,
-                    contentDescription = null,
+                    Icons.Rounded.ChevronRight, contentDescription = null,
                     modifier = Modifier.size(16.dp).wrapContentWidth(),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val target = segments.take(idx + 1).joinToString("/")
+                val label = if (idx == 0) rootLabels[seg] ?: seg else seg
                 TextButton(
                     onClick = { onSegmentClick(target) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.wrapContentWidth(),
                 ) {
-                    Text(
-                        seg,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.wrapContentWidth(),
+                    Text(label, maxLines = 1, softWrap = false, modifier = Modifier.wrapContentWidth())
+                }
+            }
+            if (archivePath != null) {
+                Icon(
+                    Icons.Rounded.ChevronRight, contentDescription = null,
+                    modifier = Modifier.size(16.dp).wrapContentWidth(),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { onArchiveSegmentClick("") },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.wrapContentWidth(),
+                ) {
+                    Icon(Icons.Rounded.FolderZip, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(archivePath.substringAfterLast('/'), maxLines = 1, softWrap = false)
+                }
+                arcSegments.forEachIndexed { idx, seg ->
+                    Icon(
+                        Icons.Rounded.ChevronRight, contentDescription = null,
+                        modifier = Modifier.size(16.dp).wrapContentWidth(),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val target = arcSegments.take(idx + 1).joinToString("/")
+                    TextButton(
+                        onClick = { onArchiveSegmentClick(target) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.wrapContentWidth(),
+                    ) {
+                        Text(seg, maxLines = 1, softWrap = false, modifier = Modifier.wrapContentWidth())
+                    }
                 }
             }
         }

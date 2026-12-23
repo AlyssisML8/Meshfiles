@@ -21,7 +21,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -46,6 +48,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -73,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.contracts.AppSettings
 import com.example.data.contracts.CACHE_LIMIT_STEPS_GB
+import com.example.data.contracts.CacheSummary
+import com.example.data.contracts.SearchMode
 import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.StartupMode
@@ -90,10 +97,12 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    cacheSummary: CacheSummary,
     serverStatus: ServerStatus,
     sharedRoots: List<SharedRootConfig>,
     localPairing: LocalPairingUi,
     onClose: () -> Unit,
+    onOpenOffline: () -> Unit,
     onToggleServer: (Boolean) -> Unit,
     onCopyToken: (String) -> Unit,
     onRegenerateToken: () -> Unit,
@@ -105,7 +114,7 @@ fun SettingsScreen(
     onSetCompactDensity: (Boolean) -> Unit,
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
-    onSetUseMockDemo: (Boolean) -> Unit,
+    onSetDefaultSearchMode: (SearchMode) -> Unit,
     onSetRootBrowsing: (Boolean) -> Unit,
     onSetKeepCpuAwake: (Boolean) -> Unit,
     onSetDeviceIdentity: (alias: String) -> Unit,
@@ -168,9 +177,82 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // This device's identity on the mesh
             item {
-                SectionHeader("This device")
+                SectionHeader("Offline & Cache")
+                val used = cacheSummary.tempBytes + cacheSummary.pinnedBytes
+                ElevatedCard(
+                    onClick = onOpenOffline,
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_offline_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Manage cached & pinned files", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${FormatUtils.formatBytes(used)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            item {
+                SectionHeader("Browsing & Defaults")
+                ElevatedCard(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        ToggleRow("Compact density", "Fit more files per screen", settings.compactDensity, onSetCompactDensity)
+                        ToggleRow("Show hidden files", "Applies to listings, search, and archives", settings.showHiddenFiles, onSetShowHidden)
+                        ToggleRow("Dynamic color (Material You)", "Adapt palette to wallpaper on Android 12+", settings.dynamicColor, onSetDynamicColor)
+                        ToggleRow(
+                            "Root browsing (/)",
+                            "Requires su · Safely skips /proc, /sys, /dev during indexing",
+                            settings.rootBrowsingEnabled,
+                            onSetRootBrowsing,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Default search mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            val modes = listOf(SearchMode.LITERAL, SearchMode.REGEX, SearchMode.FUZZY)
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                modes.forEachIndexed { idx, mode ->
+                                    SegmentedButton(
+                                        selected = settings.defaultSearchMode == mode,
+                                        onClick = { onSetDefaultSearchMode(mode) },
+                                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
+                                        icon = {},
+                                        label = { Text(mode.label, maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                SectionHeader("Remote Sharing & Tailscale")
+                Text(
+                    "This device",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
                 ElevatedCard(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.elevatedCardColors(
@@ -627,14 +709,22 @@ fun SettingsScreen(
                 }
             }
 
-            // Shared folders
             item {
+                val internalEnabled = sharedRoots.any { it.id == "internal" && it.enabled }
+                val internalPath = sharedRoots.firstOrNull { it.id == "internal" }?.path?.trimEnd('/')
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SectionHeader("Shared Folders")
+                    Column(modifier = Modifier.weight(1f)) {
+                        SectionHeader("Shared over Tailscale")
+                        Text(
+                            "Controls what paired devices can browse and what gets indexed for search.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     TextButton(onClick = { showAddRoot = true }) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
@@ -646,17 +736,12 @@ fun SettingsScreen(
                     colors = CardDefaults.elevatedCardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 ) {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        ToggleRow(
-                            "Root browsing (/)",
-                            "Requires su · Safely skips /proc, /sys, /dev during indexing",
-                            settings.rootBrowsingEnabled,
-                            onSetRootBrowsing,
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
                         sharedRoots.forEach { root ->
+                            val coveredByInternal = internalEnabled && root.id != "internal" &&
+                                internalPath != null && root.path.trimEnd('/').startsWith("$internalPath/")
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -666,10 +751,10 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(root.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Text(
-                                        root.path,
+                                        if (coveredByInternal) "${root.path} · Included in Internal Storage" else root.path,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -733,24 +818,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Appearance & behavior
-            item {
-                SectionHeader("Appearance & Behavior")
-                ElevatedCard(
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        ToggleRow("Compact density", "Fit more files per screen", settings.compactDensity, onSetCompactDensity)
-                        ToggleRow("Show hidden files", "Applies to both listings and search", settings.showHiddenFiles, onSetShowHidden)
-                        ToggleRow("Dynamic color (Material You)", "Adapt palette to wallpaper on Android 12+", settings.dynamicColor, onSetDynamicColor)
-                        ToggleRow("Preview demo peers", "Show sample remote nodes without Tailscale", settings.useMockDemo, onSetUseMockDemo)
-                    }
-                }
-            }
+
         }
     }
 

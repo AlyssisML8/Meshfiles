@@ -1,0 +1,451 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::error::{MeshError, Result};
+use crate::indexer::directory_etag;
+use crate::root_su::RootSu;
+use crate::security::{
+    is_protected_os_root_path, is_virtual_kernel_path, resolve_confined_path_with_su,
+    sanitize_virtual_path,
+};
+use crate::types::{FileEntry, FileKind, ListResponse, MediaCategory, SharedRoot};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ArchiveRequest {
+    List {
+        archive_path: String,
+        #[serde(default)]
+        inner_path: String,
+        #[serde(default)]
+        include_hidden: bool,
+    },
+    ExtractEntry {
+        archive_path: String,
+        inner_path: String,
+    },
+    Extract {
+        archive_path: String,
+        destination_dir: String,
+        #[serde(default)]
+        inner_paths: Option<Vec<String>>,
+    },
+    Compress {
+        sources: Vec<String>,
+        destination_zip: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct ExtractEntryResult {
+    path: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ExtractResult {
+    extracted: usize,
+}
+
+pub fn archive_op_with_su(
+    roots: &[SharedRoot],
+    state_dir: &Path,
+    su: Option<&RootSu>,
+    req: ArchiveRequest,
+) -> Result<String> {
+    match req {
+        ArchiveRequest::List { archive_path, inner_path, include_hidden } => {
+            let file_fs = openable_archive_path(roots, &archive_path, su)?;
+            let resp = list_archive(&file_fs, &inner_path, include_hidden)?;
+            Ok(serde_json::to_string(&resp)?)
+        }
+        ArchiveRequest::ExtractEntry { archive_path, inner_path } => {
+            let file_fs = openable_archive_path(roots, &archive_path, su)?;
+            let out = extract_single_entry(&file_fs, &archive_path, &inner_path, state_dir)?;
+            Ok(serde_json::to_string(&ExtractEntryResult {
+                path: out.to_string_lossy().to_string(),
+            })?)
+        }
+        ArchiveRequest::Extract { archive_path, destination_dir, inner_paths } => {
+            let file_fs = openable_archive_path(roots, &archive_path, su)?;
+            let (_, dest_fs, dest_v) = resolve_confined_path_with_su(roots, &destination_dir, false, su)?;
+            if is_virtual_kernel_path(&dest_fs) || is_protected_os_root_path(&dest_v) {
+                return Err(MeshError::InvalidPath("cannot extract into protected system path".into()));
+            }
+            fs::create_dir_all(&dest_fs)?;
+            let count = extract_archive(&file_fs, &dest_fs, inner_paths.as_deref())?;
+            Ok(serde_json::to_string(&ExtractResult { extracted: count })?)
+        }
+        ArchiveRequest::Compress { sources, destination_zip } => {
+            if sources.is_empty() {
+                return Err(MeshError::InvalidPath("no source items selected".into()));
+            }
+            let (_, dest_fs, dest_v) = resolve_confined_path_with_su(roots, &destination_zip, false, su)?;
+            if is_virtual_kernel_path(&dest_fs) || is_protected_os_root_path(&dest_v) {
+                return Err(MeshError::InvalidPath("cannot write archive to protected path".into()));
+            }
+            if dest_fs.exists() {
+                return Err(MeshError::InvalidPath("destination archive already exists".into()));
+            }
+            let mut resolved_sources = Vec::with_capacity(sources.len());
+            for src in &sources {
+                let (_, abs, _) = resolve_confined_path_with_su(roots, src, true, su)?;
+                if is_virtual_kernel_path(&abs) {
+                    return Err(MeshError::InvalidPath("cannot compress virtual kernel paths".into()));
+                }
+                resolved_sources.push(abs);
+            }
+            let entry = compress_to_zip(&resolved_sources, &dest_fs, &dest_v)?;
+            Ok(serde_json::to_string(&entry)?)
+        }
+    }
+}
+
+pub fn openable_archive_path(roots: &[SharedRoot], virtual_path: &str, su: Option<&RootSu>) -> Result<PathBuf> {
+    let (_, abs, _) = resolve_confined_path_with_su(roots, virtual_path, true, su)?;
+    if is_virtual_kernel_path(&abs) {
+        return Err(MeshError::InvalidPath("virtual kernel files are not archives".into()));
+    }
+    if File::open(&abs).is_ok() {
+        return Ok(abs);
+    }
+    if let Some(su) = su {
+        return su.stage_regular_file(&abs);
+    }
+    Err(MeshError::NotFound(virtual_path.to_string()))
+}
+
+pub fn list_archive(archive_file: &Path, inner_path: &str, include_hidden: bool) -> Result<ListResponse> {
+    let clean_dir = sanitize_virtual_path(inner_path)?;
+    let prefix = if clean_dir.is_empty() { String::new() } else { format!("{clean_dir}/") };
+    let file = File::open(archive_file)?;
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+
+    let mut items: BTreeMap<String, FileEntry> = BTreeMap::new();
+    let mut dir_children: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i).map_err(zip_err)?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        let trimmed = rel_str.trim_matches('/');
+        if trimmed.is_empty() { continue; }
+        let Some(rest) = trimmed.strip_prefix(&prefix) else { continue };
+        if rest.is_empty() { continue; }
+
+        let (child_name, is_nested) = match rest.split_once('/') {
+            Some((dir, _)) => (dir, true),
+            None => (rest, false),
+        };
+        if child_name.is_empty() { continue; }
+        let hidden = child_name.starts_with('.');
+        if !include_hidden && hidden { continue; }
+
+        let child_vpath = if clean_dir.is_empty() {
+            child_name.to_string()
+        } else {
+            format!("{clean_dir}/{child_name}")
+        };
+        let is_dir = is_nested || entry.is_dir();
+        if is_nested {
+            if let Some((_, sub)) = rest.split_once('/') {
+                let first_sub = sub.split('/').next().unwrap_or("");
+                if !first_sub.is_empty() && (include_hidden || !first_sub.starts_with('.')) {
+                    dir_children.entry(child_vpath.clone()).or_default().insert(first_sub.to_string());
+                }
+            }
+        }
+        let mtime = entry.last_modified().map(zip_dt_to_epoch_ms).unwrap_or(0);
+        let size = if is_dir { 0 } else { entry.size() };
+
+        items
+            .entry(child_vpath.clone())
+            .and_modify(|existing| {
+                if is_dir {
+                    existing.kind = FileKind::Directory;
+                    existing.mime_type = "inode/directory".into();
+                    existing.size_bytes = 0;
+                }
+            })
+            .or_insert_with(|| {
+                let mime = if is_dir {
+                    "inode/directory".to_string()
+                } else {
+                    mime_guess::from_path(child_name).first_or_octet_stream().to_string()
+                };
+                FileEntry {
+                    name: child_name.to_string(),
+                    path: child_vpath,
+                    kind: if is_dir { FileKind::Directory } else { FileKind::File },
+                    size_bytes: size,
+                    modified_epoch_ms: mtime,
+                    mime_type: mime.clone(),
+                    category: MediaCategory::from_name_and_mime(child_name, &mime),
+                    hidden,
+                    child_count: None,
+                    visible_child_count: None,
+                    total_child_count: None,
+                }
+            });
+    }
+
+    let mut entries: Vec<FileEntry> = items
+        .into_values()
+        .map(|mut e| {
+            if e.kind == FileKind::Directory {
+                let cnt = dir_children.get(&e.path).map(|s| s.len() as u64).unwrap_or(0);
+                e.child_count = Some(cnt);
+            }
+            e
+        })
+        .collect();
+    entries.sort_by(|a, b| match (a.kind, b.kind) {
+        (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
+        (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
+        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+    });
+    let etag = directory_etag(&entries);
+    Ok(ListResponse { path: clean_dir, etag, total_items: entries.len() as u64, entries })
+}
+
+pub fn extract_single_entry(
+    archive_file: &Path,
+    archive_key: &str,
+    inner_path: &str,
+    state_dir: &Path,
+) -> Result<PathBuf> {
+    let target = sanitize_virtual_path(inner_path)?;
+    if target.is_empty() {
+        return Err(MeshError::InvalidPath("inner entry path required".into()));
+    }
+    let meta = fs::metadata(archive_file)?;
+    let mut hasher = Sha256::new();
+    hasher.update(archive_key.as_bytes());
+    hasher.update(target.as_bytes());
+    hasher.update(meta.len().to_le_bytes());
+    let key = hex::encode(hasher.finalize());
+
+    let dir = state_dir.join("archive_cache");
+    fs::create_dir_all(&dir)?;
+    let base_name = Path::new(&target)
+        .file_name()
+        .map(|n| n.to_string_lossy().replace('/', "_"))
+        .unwrap_or_else(|| "entry".into());
+    let out = dir.join(format!("{}_{}", &key[..16], base_name));
+    if out.is_file() {
+        return Ok(out);
+    }
+
+    let file = File::open(archive_file)?;
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let mut zf = zip.by_name(&target).map_err(zip_err)?;
+    if zf.is_dir() {
+        return Err(MeshError::InvalidPath("cannot open directory entry as file".into()));
+    }
+    let tmp = dir.join(format!("{}.tmp", &key[..16]));
+    {
+        let mut w = BufWriter::new(File::create(&tmp)?);
+        io::copy(&mut zf, &mut w)?;
+    }
+    fs::rename(&tmp, &out)?;
+    trim_cache(&dir, 128 * 1024 * 1024);
+    Ok(out)
+}
+
+pub fn extract_archive(
+    archive_file: &Path,
+    dest_dir: &Path,
+    filter_prefixes: Option<&[String]>,
+) -> Result<usize> {
+    let file = File::open(archive_file)?;
+    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let clean_filters: Vec<String> = filter_prefixes
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|p| sanitize_virtual_path(p).ok())
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let mut count = 0usize;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(zip_err)?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let rel_norm = rel.to_string_lossy().replace('\\', "/");
+        let rel_clean = rel_norm.trim_matches('/');
+        if !clean_filters.is_empty() {
+            let matched = clean_filters.iter().any(|f| {
+                rel_clean == f || rel_clean.starts_with(&format!("{f}/"))
+            });
+            if !matched { continue; }
+        }
+        let out_path = dest_dir.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out = BufWriter::new(File::create(&out_path)?);
+            io::copy(&mut entry, &mut out)?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+pub fn compress_to_zip(sources: &[PathBuf], dest_zip: &Path, dest_virtual: &str) -> Result<FileEntry> {
+    if let Some(parent) = dest_zip.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = dest_zip.with_file_name(format!(
+        "{}.meshfiles_tmp",
+        dest_zip.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let res: Result<()> = (|| {
+        let file = File::create(&tmp)?;
+        let mut writer = ZipWriter::new(BufWriter::new(file));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for src in sources {
+            let base = src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "item".into());
+            add_path_to_zip(&mut writer, src, &base, opts)?;
+        }
+        writer.finish().map_err(zip_err)?;
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    fs::rename(&tmp, dest_zip)?;
+    let meta = fs::metadata(dest_zip)?;
+    let name = dest_zip
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive.zip".into());
+    let mime = "application/zip".to_string();
+    Ok(FileEntry {
+        name: name.clone(),
+        path: dest_virtual.to_string(),
+        kind: FileKind::File,
+        size_bytes: meta.len(),
+        modified_epoch_ms: meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0),
+        mime_type: mime.clone(),
+        category: MediaCategory::from_name_and_mime(&name, &mime),
+        hidden: name.starts_with('.'),
+        child_count: None,
+        visible_child_count: None,
+        total_child_count: None,
+    })
+}
+
+fn add_path_to_zip<W: io::Write + io::Seek>(
+    writer: &mut ZipWriter<W>,
+    src: &Path,
+    zip_name: &str,
+    opts: SimpleFileOptions,
+) -> Result<()> {
+    let meta = fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        writer.add_directory(format!("{zip_name}/"), opts).map_err(zip_err)?;
+        for child in fs::read_dir(src)?.flatten() {
+            let child_name = child.file_name().to_string_lossy().to_string();
+            add_path_to_zip(writer, &child.path(), &format!("{zip_name}/{child_name}"), opts)?;
+        }
+    } else if meta.is_file() {
+        writer.start_file(zip_name, opts).map_err(zip_err)?;
+        let mut f = BufReader::new(File::open(src)?);
+        io::copy(&mut f, writer)?;
+    }
+    Ok(())
+}
+
+fn zip_err(e: zip::result::ZipError) -> MeshError {
+    MeshError::InvalidPath(format!("archive error: {e}"))
+}
+
+fn zip_dt_to_epoch_ms(dt: zip::DateTime) -> i64 {
+    let y = dt.year() as i64;
+    let m = dt.month() as i64;
+    let d = dt.day() as i64;
+    let days = days_from_civil(y, m, d);
+    let secs = days * 86_400
+        + dt.hour() as i64 * 3_600
+        + dt.minute() as i64 * 60
+        + dt.second() as i64;
+    secs * 1000
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn trim_cache(dir: &Path, limit: u64) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            if !m.is_file() { return None; }
+            let t = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            Some((e.path(), m.len(), t))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, len, _)| *len).sum();
+    if total <= limit { return; }
+    files.sort_by_key(|(_, _, t)| *t);
+    for (p, len, _) in files {
+        if total <= limit { break; }
+        if fs::remove_file(p).is_ok() { total = total.saturating_sub(len); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compress_list_extract_and_zip_slip_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("folder");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("nested/hello.txt"), b"hello mesh").unwrap();
+        let zip_path = dir.path().join("out.zip");
+
+        compress_to_zip(&[src.clone()], &zip_path, "main/out.zip").unwrap();
+        let top = list_archive(&zip_path, "", false).unwrap();
+        assert_eq!(top.entries.len(), 1);
+        assert_eq!(top.entries[0].name, "folder");
+        assert_eq!(top.entries[0].kind, FileKind::Directory);
+
+        let sub = list_archive(&zip_path, "folder/nested", false).unwrap();
+        assert_eq!(sub.entries[0].name, "hello.txt");
+
+        let ext_dir = dir.path().join("extracted");
+        fs::create_dir_all(&ext_dir).unwrap();
+        let n = extract_archive(&zip_path, &ext_dir, None).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(fs::read(ext_dir.join("folder/nested/hello.txt")).unwrap(), b"hello mesh");
+    }
+}

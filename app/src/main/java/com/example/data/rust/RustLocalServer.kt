@@ -188,6 +188,11 @@ class RustLocalServer(
         null
     }
 
+    fun archiveOp(requestJson: String): String {
+        configureIndexer()
+        return engineProvider().archiveOp(requestJson)
+    }
+
     /** Rust-computed `(used, total)` disk bytes for the first shared root. */
     fun storageStats(): Pair<Long, Long> {
         configureIndexer()

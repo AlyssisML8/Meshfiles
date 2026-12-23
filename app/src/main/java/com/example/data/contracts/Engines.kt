@@ -32,6 +32,11 @@ interface StorageEngine {
     fun resolveMediaUrl(node: MeshNode, item: FileItem): String
     fun resolveThumbnailUrl(node: MeshNode, item: FileItem): String
     fun resolveAuthHeaders(node: MeshNode): Map<String, String>
+    suspend fun listArchive(node: MeshNode, archivePath: String, innerPath: String, includeHidden: Boolean): Result<List<FileItem>>
+    suspend fun extractArchive(node: MeshNode, archivePath: String, destinationDir: String, innerPaths: List<String>? = null): Result<Int>
+    suspend fun extractArchiveEntryLocal(node: MeshNode, archivePath: String, innerPath: String): Result<File>
+    suspend fun compressToZip(node: MeshNode, items: List<FileItem>, destinationZip: String): Result<FileItem>
+    fun resolveArchiveMediaUrl(node: MeshNode, archivePath: String, innerPath: String): String
 }
 
 interface SearchEngine {

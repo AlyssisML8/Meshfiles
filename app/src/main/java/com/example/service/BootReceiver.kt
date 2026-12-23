@@ -15,7 +15,7 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
         val settings = PreferencesStore(context).loadSettings()
-        if (settings.serverEnabled && settings.startupMode == StartupMode.STANDARD) {
+        if (settings.serverEnabled) {
             runCatching { MeshServerService.start(context) }
         }
     }

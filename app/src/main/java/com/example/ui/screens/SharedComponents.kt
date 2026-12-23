@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -53,6 +54,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -302,6 +305,12 @@ fun HighlightedText(
     )
 }
 
+fun isExplorableArchiveName(name: String): Boolean {
+    val lower = name.lowercase()
+    return lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz") ||
+        lower.endsWith(".apk") || lower.endsWith(".xapk") || lower.endsWith(".apks")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SelectionTopAppBar(
@@ -310,6 +319,8 @@ fun SelectionTopAppBar(
     onClearSelection: () -> Unit,
     onSelectAll: () -> Unit,
     selectAllTestTag: String,
+    onDelete: (() -> Unit)? = null,
+    menuItems: @Composable (dismiss: () -> Unit) -> Unit = {},
 ) {
     val selectedFolders = selectedItems.count { it.isDirectory }
     val selectedFileBytes = selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
@@ -320,6 +331,8 @@ fun SelectionTopAppBar(
             FormatUtils.plural(selectedFolders, "folder")
         else -> FormatUtils.formatBytes(selectedFileBytes)
     }
+    var menuOpen by remember { mutableStateOf(false) }
+
     TopAppBar(
         navigationIcon = {
             IconButton(onClick = onClearSelection) {
@@ -328,7 +341,7 @@ fun SelectionTopAppBar(
         },
         title = {
             Column {
-                Text(FormatUtils.plural(selectedCount, "selected"))
+                Text("$selectedCount selected", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -344,74 +357,21 @@ fun SelectionTopAppBar(
             ) {
                 Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
             }
-        },
-    )
-}
-
-@Composable
-fun SelectionBottomActionBar(
-    isLocal: Boolean,
-    singleSelected: FileItem?,
-    showRename: Boolean = isLocal && singleSelected != null,
-    showInfo: Boolean = isLocal && singleSelected != null,
-    onSave: () -> Unit,
-    onPreload: () -> Unit,
-    onPin: () -> Unit,
-    onCopy: () -> Unit,
-    onMove: () -> Unit,
-    onRename: (FileItem) -> Unit,
-    onShare: (FileItem) -> Unit,
-    onInfo: (FileItem) -> Unit,
-    onDelete: () -> Unit,
-) {
-    Surface(
-        tonalElevation = 3.dp,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!isLocal) {
-                ActionBarButton(Icons.Rounded.Download, "Save", onSave)
-                ActionBarButton(Icons.Rounded.CloudDownload, "Preload", onPreload)
-                ActionBarButton(Icons.Rounded.PushPin, "Pin", onPin)
-            }
-            ActionBarButton(Icons.Rounded.ContentCopy, "Copy", onCopy)
-            ActionBarButton(Icons.Rounded.DriveFileMove, "Move", onMove)
-            if (showRename && singleSelected != null) {
-                ActionBarButton(Icons.Rounded.Edit, "Rename") { onRename(singleSelected) }
-            }
-            if (singleSelected != null) {
-                ActionBarButton(Icons.Rounded.Share, "Share") { onShare(singleSelected) }
-                if (showInfo) {
-                    ActionBarButton(Icons.Rounded.Info, "Info") { onInfo(singleSelected) }
+            if (onDelete != null) {
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Delete selected")
                 }
             }
-            ActionBarButton(Icons.Rounded.Delete, "Delete", onDelete)
-        }
-    }
-}
-
-@Composable
-private fun ActionBarButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(horizontal = 2.dp),
-    ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
-            Icon(icon, contentDescription = label)
-        }
-        Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-    }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    menuItems { menuOpen = false }
+                }
+            }
+        },
+    )
 }
 
 @Composable

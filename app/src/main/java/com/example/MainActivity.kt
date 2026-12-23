@@ -10,15 +10,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudDone
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -50,7 +41,6 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OfflineScreen
 import com.example.ui.screens.PairingConfirmDialog
 import com.example.ui.screens.SearchScreen
-import com.example.ui.screens.SelectionBottomActionBar
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TextInputDialog
 import com.example.ui.theme.MeshFilesTheme
@@ -113,6 +103,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val searchState by vm.search.collectAsStateWithLifecycle()
     val galleryState by vm.gallery.collectAsStateWithLifecycle()
     val settingsOpen by vm.settingsOpen.collectAsStateWithLifecycle()
+    val offlineOpen by vm.offlineOpen.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
     val pairingDraft by vm.pairing.collectAsStateWithLifecycle()
     val localPairing by vm.localPairing.collectAsStateWithLifecycle()
@@ -123,6 +114,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     var copyDestinationOpen by remember { mutableStateOf(false) }
     var moveDestinationOpen by remember { mutableStateOf(false) }
     var confirmBrowseDeleteOpen by remember { mutableStateOf(false) }
+    var compressDialogOpen by remember { mutableStateOf(false) }
+    var extractDialogTarget by remember { mutableStateOf<Pair<String, List<String>?>?>(null) }
 
     LaunchedEffect(snackbarMsg) {
         val msg = snackbarMsg ?: return@LaunchedEffect
@@ -131,69 +124,11 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     }
 
     val activeNode = nodes.firstOrNull { it.id == browseState.activeNodeId } ?: nodes.firstOrNull()
-    val isSelectingInBrowse = activeTab == AppTab.BROWSE && browseState.isSelecting
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                if (isSelectingInBrowse) {
-                    val selected = vm.selectedItems()
-                    SelectionBottomActionBar(
-                        isLocal = activeNode?.isLocal == true,
-                        singleSelected = selected.singleOrNull(),
-                        onSave = vm::saveSelectedToDownloads,
-                        onPreload = { vm.preloadSelected(pin = false) },
-                        onPin = { vm.preloadSelected(pin = true) },
-                        onCopy = { copyDestinationOpen = true },
-                        onMove = { moveDestinationOpen = true },
-                        onRename = { renameTarget = it },
-                        onShare = { vm.shareItemExternally(context, it) },
-                        onInfo = { infoTarget = it },
-                        onDelete = { confirmBrowseDeleteOpen = true },
-                    )
-                } else {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = activeTab == AppTab.HOME,
-                            onClick = { vm.selectTab(AppTab.HOME) },
-                            icon = {
-                                Icon(
-                                    if (activeTab == AppTab.HOME) Icons.Rounded.Home else Icons.Outlined.Home,
-                                    contentDescription = stringResource(R.string.nav_home),
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_home)) },
-                            modifier = Modifier.testTag("tab_home"),
-                        )
-                        NavigationBarItem(
-                            selected = activeTab == AppTab.BROWSE,
-                            onClick = { vm.selectTab(AppTab.BROWSE) },
-                            icon = {
-                                Icon(
-                                    if (activeTab == AppTab.BROWSE) Icons.Rounded.Folder else Icons.Outlined.Folder,
-                                    contentDescription = stringResource(R.string.nav_browse),
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_browse)) },
-                            modifier = Modifier.testTag("tab_browse"),
-                        )
-                        NavigationBarItem(
-                            selected = activeTab == AppTab.OFFLINE,
-                            onClick = { vm.selectTab(AppTab.OFFLINE) },
-                            icon = {
-                                Icon(
-                                    if (activeTab == AppTab.OFFLINE) Icons.Rounded.CloudDone else Icons.Outlined.CloudDone,
-                                    contentDescription = stringResource(R.string.nav_offline),
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_offline)) },
-                            modifier = Modifier.testTag("tab_offline"),
-                        )
-                    }
-                }
-            },
         ) { innerPadding ->
             Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
                 when (activeTab) {
@@ -210,7 +145,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onRefresh = vm::refreshPeers,
                         onOpenNode = { vm.openFolder(it.id, "") },
                         onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
-                        onOpenOffline = { vm.selectTab(AppTab.OFFLINE) },
+                        onOpenOffline = { vm.setOfflineOpen(true) },
                         onTestPeer = vm::testPeer,
                         onUpsertPeer = vm::upsertPeer,
                         onRemovePeer = vm::removePeer,
@@ -220,58 +155,62 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                     )
                     AppTab.BROWSE -> BrowseScreen(
                         node = activeNode,
+                        nodes = nodes,
                         state = browseState,
                         shortcuts = shortcuts.filter { it.nodeId == activeNode?.id },
                         slotStates = slotStates,
                         preloadState = preloadState,
                         compactDensity = settings.compactDensity,
+                        showHiddenFiles = settings.showHiddenFiles,
+                        onSwitchNode = vm::switchBrowseNode,
                         onNavigateBack = vm::navigateUp,
                         onOpenSearchFolder = { vm.openSearch(SearchScope.FOLDER) },
                         onRefreshFolder = vm::refreshCurrentFolder,
                         onOpenFolder = vm::openFolder,
+                        onOpenArchive = { item, inner -> vm.openArchive(item.nodeId, item.path, inner) },
                         onOpenMedia = { item ->
-                            if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
-                                vm.openMediaInGallery(item, browseState.entries)
+                            if (browseState.isInArchive) {
+                                vm.openArchiveEntry(context, item, browseState.entries)
                             } else {
-                                vm.shareItemExternally(context, item)
+                                val lower = item.name.lowercase()
+                                if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz")) {
+                                    vm.openArchive(item.nodeId, item.path, "")
+                                } else if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
+                                    vm.openMediaInGallery(item, browseState.entries)
+                                } else {
+                                    vm.shareItemExternally(context, item)
+                                }
                             }
                         },
                         resolveThumbnailUrl = vm::resolveThumbnailUrl,
                         resolveMediaUrl = vm::resolveMediaUrl,
                         resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
+                        onToggleShowHidden = { vm.setShowHiddenFiles(!settings.showHiddenFiles) },
+                        onOpenSettings = { vm.setSettingsOpen(true) },
                         onSetSort = vm::setSort,
                         onToggleSelect = vm::toggleSelection,
                         onSelectAll = vm::selectAll,
                         onClearSelection = vm::clearSelection,
                         onCreateFolder = vm::createFolder,
-                        onDeleteSelected = vm::deleteSelected,
+                        onDeleteSelected = { confirmBrowseDeleteOpen = true },
                         onSaveSelected = vm::saveSelectedToDownloads,
                         onPreloadFolder = vm::preloadCurrentFolder,
                         onPreloadSelected = vm::preloadSelected,
                         onCancelPreload = vm::cancelPreload,
+                        onCopySelected = { copyDestinationOpen = true },
+                        onMoveSelected = { moveDestinationOpen = true },
+                        onRenameSelected = { renameTarget = it },
+                        onInfoSelected = { infoTarget = it },
+                        onCompressSelected = { compressDialogOpen = true },
+                        onExtractArchive = { arcPath, innerList -> extractDialogTarget = arcPath to innerList },
                         onShareItem = { vm.shareItemExternally(context, it) },
-                        onRemoveShortcut = vm::removeShortcut,
-                    )
-                    AppTab.OFFLINE -> OfflineScreen(
-                        cacheSummary = cacheSummary,
-                        prefetchWindow = settings.prefetchWindow,
-                        preloadState = preloadState,
-                        pinnedFolders = pinnedFolders,
-                        shortcuts = shortcuts,
-                        onClearTemp = vm::clearTempCache,
-                        onClearAll = vm::clearAllCache,
-                        onCancelPreload = vm::cancelPreload,
-                        onRefreshFolder = vm::refreshPinnedFolder,
-                        onUnpinFolder = vm::unpinFolder,
-                        onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
                         onRemoveShortcut = vm::removeShortcut,
                     )
                 }
             }
         }
 
-        // Full-screen overlays
         if (searchState.open) {
             SearchScreen(
                 state = searchState,
@@ -294,6 +233,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onCopySelected = vm::copySearchSelectedTo,
                 onMoveSelected = vm::moveSearchSelectedTo,
                 onDeleteSelected = vm::deleteSearchSelected,
+                onCompressSelected = vm::compressSearchSelectedToZip,
                 onRenameItem = vm::renameItem,
                 onShareItem = { vm.shareItemExternally(context, it) },
                 onListFoldersForPicker = vm::listFoldersForPicker,
@@ -301,8 +241,11 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onShowMessage = vm::showMessage,
                 onOpenResult = { item, allItems ->
                     vm.closeSearch()
+                    val lower = item.name.lowercase()
                     if (item.isDirectory) {
                         vm.openFolder(item.nodeId, item.path)
+                    } else if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz")) {
+                        vm.openArchive(item.nodeId, item.path, "")
                     } else if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
                         vm.openMediaInGallery(item, allItems)
                     } else {
@@ -332,10 +275,12 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         if (settingsOpen) {
             SettingsScreen(
                 settings = settings,
+                cacheSummary = cacheSummary,
                 serverStatus = serverStatus,
                 sharedRoots = sharedRoots,
                 localPairing = localPairing,
                 onClose = { vm.setSettingsOpen(false) },
+                onOpenOffline = { vm.setOfflineOpen(true) },
                 onToggleServer = vm::toggleLocalServer,
                 onCopyToken = { vm.copyToken(context, it) },
                 onRegenerateToken = vm::regenerateServerToken,
@@ -347,7 +292,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetCompactDensity = vm::setCompactDensity,
                 onSetShowHidden = vm::setShowHiddenFiles,
                 onSetDynamicColor = vm::setDynamicColor,
-                onSetUseMockDemo = vm::setUseMockDemo,
+                onSetDefaultSearchMode = vm::setDefaultSearchMode,
                 onSetRootBrowsing = vm::setRootBrowsing,
                 onSetKeepCpuAwake = vm::setKeepCpuAwake,
                 onSetDeviceIdentity = vm::setDeviceIdentity,
@@ -357,13 +302,34 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetMagicDnsHost = vm::setMagicDnsHost,
             )
         }
+
+        if (offlineOpen) {
+            OfflineScreen(
+                cacheSummary = cacheSummary,
+                prefetchWindow = settings.prefetchWindow,
+                preloadState = preloadState,
+                pinnedFolders = pinnedFolders,
+                shortcuts = shortcuts,
+                onClose = { vm.setOfflineOpen(false) },
+                onClearTemp = vm::clearTempCache,
+                onClearAll = vm::clearAllCache,
+                onCancelPreload = vm::cancelPreload,
+                onRefreshFolder = vm::refreshPinnedFolder,
+                onUnpinFolder = vm::unpinFolder,
+                onOpenShortcut = {
+                    vm.setOfflineOpen(false)
+                    vm.setSettingsOpen(false)
+                    vm.openFolder(it.nodeId, it.path)
+                },
+                onRemoveShortcut = vm::removeShortcut,
+            )
+        }
     }
 
-    // Confirmation for a scanned / pasted / typed / deep-linked device. Lives at the root so it works from any screen.
     pairingDraft?.let { draft ->
         PairingConfirmDialog(
             draft = draft,
-            peers = nodes.filter { !it.isLocal && !it.id.startsWith("demo_") },
+            peers = nodes.filter { !it.isLocal },
             onConfirm = vm::confirmPairing,
             onRetry = vm::retryPairing,
             onDismiss = vm::cancelPairing,
@@ -382,6 +348,43 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 renameTarget = null
             },
         )
+    }
+
+    if (compressDialogOpen) {
+        val defaultZip = vm.selectedItems().singleOrNull()?.name?.substringBeforeLast('.')
+            ?.ifBlank { "archive" } ?: "archive"
+        TextInputDialog(
+            title = "Compress to ZIP",
+            initial = "$defaultZip.zip",
+            label = "Archive name",
+            confirmText = "Compress",
+            onDismiss = { compressDialogOpen = false },
+            onConfirm = {
+                vm.compressSelectedToZip(it)
+                compressDialogOpen = false
+            },
+        )
+    }
+
+    extractDialogTarget?.let { (arcPath, innerList) ->
+        if (activeNode != null) {
+            val defaultDest = browseState.currentPath.ifBlank { arcPath.substringBeforeLast('/', "") }
+            FolderPickerDialog(
+                title = "Extract to...",
+                confirmText = "Extract here",
+                node = activeNode,
+                initialPath = defaultDest,
+                onListFolders = vm::listFoldersForPicker,
+                onCreateFolder = vm::createFolderForPicker,
+                onDismiss = { extractDialogTarget = null },
+                onConfirm = { dest ->
+                    vm.extractArchive(arcPath, dest, innerList)
+                    extractDialogTarget = null
+                },
+            )
+        } else {
+            extractDialogTarget = null
+        }
     }
 
     if (copyDestinationOpen && activeNode != null) {

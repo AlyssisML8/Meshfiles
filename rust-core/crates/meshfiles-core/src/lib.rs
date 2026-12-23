@@ -3,6 +3,7 @@ pub mod client;
 pub mod error;
 pub mod indexer;
 pub mod pairing;
+pub mod archive;
 pub mod prefetch;
 pub mod root_su;
 pub mod security;
@@ -482,6 +483,25 @@ impl MeshFilesEngine {
             .map(|r| disk_usage(Path::new(&r.path)))
             .unwrap_or((0, 0));
         Ok(serde_json::json!({ "used": used, "total": total }).to_string())
+    }
+
+    /// Runs an archive operation (`list`, `extract_entry`, `extract`, `compress`) from JSON.
+    pub fn archive_op(&self, request_json: String) -> Result<String, EngineError> {
+        let req: archive::ArchiveRequest = serde_json::from_str(&request_json)
+            .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
+        let indexer = self.shared_indexer()?;
+        let roots = indexer.roots();
+        let state_dir = indexer.state_dir();
+        let su = self.current_root_su();
+        let is_mut = matches!(
+            &req,
+            archive::ArchiveRequest::Extract { .. } | archive::ArchiveRequest::Compress { .. }
+        );
+        let out = archive::archive_op_with_su(&roots, &state_dir, su.as_deref(), req)?;
+        if is_mut {
+            self.trigger_rebuild();
+        }
+        Ok(out)
     }
 }
 

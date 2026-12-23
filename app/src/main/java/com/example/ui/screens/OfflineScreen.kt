@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.rounded.BookmarkRemove
 import androidx.compose.material.icons.rounded.CloudDone
@@ -54,6 +56,7 @@ fun OfflineScreen(
     preloadState: PreloadState,
     pinnedFolders: List<PinnedFolder>,
     shortcuts: List<PinnedShortcut>,
+    onClose: () -> Unit,
     onClearTemp: () -> Unit,
     onClearAll: () -> Unit,
     onCancelPreload: () -> Unit,
@@ -62,6 +65,7 @@ fun OfflineScreen(
     onOpenShortcut: (PinnedShortcut) -> Unit,
     onRemoveShortcut: (String) -> Unit,
 ) {
+    BackHandler { onClose() }
     val used = cacheSummary.tempBytes + cacheSummary.pinnedBytes
     val ratio = if (cacheSummary.limitBytes > 0) {
         (used.toFloat() / cacheSummary.limitBytes.toFloat()).coerceIn(0f, 1f)
@@ -70,6 +74,11 @@ fun OfflineScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
                 title = { Text("Offline & Cache", fontWeight = FontWeight.Bold) },
                 actions = {
                     StatusPill(

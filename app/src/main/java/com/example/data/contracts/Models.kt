@@ -282,11 +282,15 @@ data class AppSettings(
     val compactDensity: Boolean = false,
     val showHiddenFiles: Boolean = false,
     val dynamicColor: Boolean = true,
-    val useMockDemo: Boolean = false,
     /** Optional MagicDNS name for this device, put in the pairing link. Blank means "pair by IP only". */
     val magicDnsHost: String = "",
     val rootBrowsingEnabled: Boolean = false,
     val keepCpuAwake: Boolean = false,
+    val defaultSearchMode: SearchMode = SearchMode.LITERAL,
+    val defaultSearchCaseSensitive: Boolean = false,
+    val browseSortField: SortField = SortField.NAME,
+    val browseSortAscending: Boolean = true,
+    val browseGridView: Boolean = false,
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

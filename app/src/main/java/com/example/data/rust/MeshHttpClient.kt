@@ -318,6 +318,36 @@ class MeshHttpClient {
         return "${node.baseUrl}/thumb?path=$encoded"
     }
 
+    fun archiveOp(node: MeshNode, requestJson: String): Result<String> = runCatching {
+        val req = Request.Builder()
+            .url("${node.baseUrl}/archive")
+            .header("X-MeshFiles-Token", node.authToken)
+            .post(requestJson.toRequestBody("application/json".toMediaType()))
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Archive operation failed (${resp.code})")
+            resp.body?.string().orEmpty()
+        }
+    }
+
+    fun archiveEntryUrl(node: MeshNode, archivePath: String, innerPath: String): String {
+        val a = URLEncoder.encode(archivePath, "UTF-8")
+        val i = URLEncoder.encode(innerPath, "UTF-8")
+        return "${node.baseUrl}/archive/entry?archive=$a&inner=$i"
+    }
+
+    fun fetchArchiveEntryBytes(node: MeshNode, archivePath: String, innerPath: String): Result<ByteArray> = runCatching {
+        val req = Request.Builder()
+            .url(archiveEntryUrl(node, archivePath, innerPath))
+            .header("X-MeshFiles-Token", node.authToken)
+            .get()
+            .build()
+        okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Archive entry download failed (${resp.code})")
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+    }
+
     /** Parses one serialized Rust `FileEntry`; shared by remote HTTP and local Rust search. */
     internal fun parseEntry(node: MeshNode, o: JSONObject): FileItem {
         val name = o.getString("name")

@@ -21,9 +21,9 @@ object ShizukuHelper {
             true
         }.getOrDefault(false)
         return if (installed) {
-            ShizukuStatus(true, "Shizuku package detected (optional assisted mode)")
+            ShizukuStatus(true, "Shizuku detected (moe.shizuku.privileged.api)")
         } else {
-            ShizukuStatus(false, "Shizuku not installed — Standard ForegroundService remains active")
+            ShizukuStatus(false, "Shizuku not detected — Standard ForegroundService remains active")
         }
     }
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Environment
 import com.example.data.contracts.AppSettings
 import com.example.data.contracts.MeshNode
+import com.example.data.contracts.SearchMode
+import com.example.data.contracts.SortField
 import com.example.data.contracts.PinnedFolder
 import com.example.data.contracts.PinnedShortcut
 import com.example.data.contracts.SharedRootConfig
@@ -51,11 +53,19 @@ class PreferencesStore(private val context: Context) {
                 compactDensity = o.optBoolean("compactDensity", false),
                 showHiddenFiles = o.optBoolean("showHiddenFiles", false),
                 dynamicColor = o.optBoolean("dynamicColor", true),
-                useMockDemo = o.optBoolean("useMockDemo", false),
                 magicDnsHost = (MagicDnsName.parseUserInput(o.optString("magicDnsHost", "")) as? MagicDnsName.UserHost.Valid)
                     ?.host.orEmpty(),
                 rootBrowsingEnabled = o.optBoolean("rootBrowsingEnabled", false),
                 keepCpuAwake = o.optBoolean("keepCpuAwake", false),
+                defaultSearchMode = runCatching {
+                    SearchMode.valueOf(o.optString("defaultSearchMode", SearchMode.LITERAL.name))
+                }.getOrDefault(SearchMode.LITERAL),
+                defaultSearchCaseSensitive = o.optBoolean("defaultSearchCaseSensitive", false),
+                browseSortField = runCatching {
+                    SortField.valueOf(o.optString("browseSortField", SortField.NAME.name))
+                }.getOrDefault(SortField.NAME),
+                browseSortAscending = o.optBoolean("browseSortAscending", true),
+                browseGridView = o.optBoolean("browseGridView", false),
             )
         }.getOrElse { freshSettings(generateToken()) }
     }
@@ -80,10 +90,14 @@ class PreferencesStore(private val context: Context) {
             put("compactDensity", s.compactDensity)
             put("showHiddenFiles", s.showHiddenFiles)
             put("dynamicColor", s.dynamicColor)
-            put("useMockDemo", s.useMockDemo)
             put("magicDnsHost", s.magicDnsHost)
             put("rootBrowsingEnabled", s.rootBrowsingEnabled)
             put("keepCpuAwake", s.keepCpuAwake)
+            put("defaultSearchMode", s.defaultSearchMode.name)
+            put("defaultSearchCaseSensitive", s.defaultSearchCaseSensitive)
+            put("browseSortField", s.browseSortField.name)
+            put("browseSortAscending", s.browseSortAscending)
+            put("browseGridView", s.browseGridView)
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

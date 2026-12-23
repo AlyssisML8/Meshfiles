@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::MeshError;
 use crate::indexer::FileIndexer;
 use crate::list_live_directory;
+use crate::archive::{archive_op_with_su, openable_archive_path, extract_single_entry, ArchiveRequest};
 use crate::root_su::RootSu;
 use crate::security::{
     is_protected_os_root_path, is_virtual_kernel_path, resolve_confined_path,
@@ -99,6 +100,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/move", post(move_handler))
         .route("/delete", delete(delete_handler))
         .route("/upload", put(upload_handler))
+        .route("/archive", post(archive_handler))
+        .route("/archive/entry", get(archive_entry_handler))
         .with_state(state)
 }
 
@@ -863,6 +866,78 @@ async fn rebuild_handler(State(state): State<AppState>, headers: HeaderMap) -> R
     }
     state.indexer.rebuild_in_background();
     StatusCode::ACCEPTED.into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct ArchiveEntryQuery {
+    archive: String,
+    inner: String,
+}
+
+async fn archive_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ArchiveRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let is_mut = matches!(req, ArchiveRequest::Extract { .. } | ArchiveRequest::Compress { .. });
+    let roots = state.config.shared_roots.clone();
+    let state_dir = std::path::PathBuf::from(&state.config.state_dir);
+    let su = state.root_su.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        archive_op_with_su(&roots, &state_dir, su.as_deref(), req)
+    })
+    .await;
+    match res {
+        Ok(Ok(json_str)) => {
+            if is_mut {
+                state.indexer.rebuild_in_background();
+            }
+            ([(header::CONTENT_TYPE, "application/json")], json_str).into_response()
+        }
+        Ok(Err(e)) => map_mesh_err(e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, "archive_error", e.to_string()),
+    }
+}
+
+async fn archive_entry_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ArchiveEntryQuery>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    let roots = state.config.shared_roots.clone();
+    let state_dir = std::path::PathBuf::from(&state.config.state_dir);
+    let su = state.root_su.clone();
+    let archive_v = q.archive.clone();
+    let inner_v = q.inner.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let abs = openable_archive_path(&roots, &archive_v, su.as_deref())?;
+        extract_single_entry(&abs, &archive_v, &inner_v, &state_dir)
+    })
+    .await;
+    let extracted = match res {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return map_mesh_err(e),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, "archive_error", e.to_string()),
+    };
+    let Ok(meta) = fs::metadata(&extracted) else {
+        return api_err(StatusCode::NOT_FOUND, "not_found", "extracted entry missing");
+    };
+    let Ok(file) = tokio::fs::File::open(&extracted).await else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "open_error", "cannot open entry");
+    };
+    let mime = mime_guess::from_path(&q.inner).first_or_octet_stream().to_string();
+    let ct = HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let body = Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024));
+    let mut resp = Response::new(body);
+    resp.headers_mut().insert(header::CONTENT_TYPE, ct);
+    resp.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    resp
 }
 
 /// A bare shared-root id (e.g. `main`) is the root directory itself: never delete,

@@ -270,7 +270,7 @@ fun HomeScreen(
                 DeviceCard(
                     node = node,
                     onClick = { onOpenNode(node) },
-                    onEdit = if (!node.isLocal && !node.id.startsWith("demo_")) {
+                    onEdit = if (!node.isLocal) {
                         { editingPeer = node }
                     } else null,
                 )

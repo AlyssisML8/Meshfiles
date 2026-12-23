@@ -31,7 +31,6 @@ import com.example.data.contracts.ServerStatus
 import com.example.data.contracts.SharedRootConfig
 import com.example.data.contracts.SortField
 import com.example.data.contracts.StartupMode
-import com.example.data.mock.DemoMeshFixtures
 import com.example.data.pairing.LocalPairing
 import com.example.data.pairing.LocalPairingBuilder
 import com.example.data.pairing.LocalPairingResult
@@ -62,12 +61,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class AppTab { HOME, BROWSE, OFFLINE }
+enum class AppTab { HOME, BROWSE }
 
 @Immutable
 data class BrowseUiState(
     val activeNodeId: String = "local",
     val currentPath: String = "",
+    val archivePath: String? = null,
+    val archiveInnerPath: String = "",
+    val rootLabels: Map<String, String> = emptyMap(),
     val entries: List<FileItem> = emptyList(),
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
@@ -78,14 +80,16 @@ data class BrowseUiState(
     val selectedKeys: Set<String> = emptySet(),
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
+    val isInArchive: Boolean get() = archivePath != null
 }
 
 data class SearchUiState(
     val open: Boolean = false,
     val query: String = "",
-    val mode: SearchMode = SearchMode.REGEX,
+    val mode: SearchMode = SearchMode.LITERAL,
     val caseSensitive: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
+    val locationLabel: String = "",
     val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     val modifiedDateEpochMs: Long? = null,
@@ -109,6 +113,7 @@ data class SearchUiState(
 data class GalleryUiState(
     val open: Boolean = false,
     val nodeId: String = "local",
+    val archivePath: String? = null,
     val items: List<FileItem> = emptyList(),
     val initialIndex: Int = 0,
     val activeIndex: Int = 0,
@@ -144,6 +149,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private val _settingsOpen = MutableStateFlow(false)
     val settingsOpen: StateFlow<Boolean> = _settingsOpen.asStateFlow()
 
+    private val _offlineOpen = MutableStateFlow(false)
+    val offlineOpen: StateFlow<Boolean> = _offlineOpen.asStateFlow()
+
     private val _snackbar = MutableStateFlow<String?>(null)
     val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
 
@@ -156,15 +164,22 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     val pinnedFolders: StateFlow<List<PinnedFolder>> = container.prefetcher.pinnedFolders
     val serverStatus: StateFlow<ServerStatus> = container.serverController.status
 
-    val nodes: StateFlow<List<MeshNode>> = combine(
-        container.nodeDiscovery.nodes,
-        container.settings,
-    ) { realNodes, st ->
-        if (st.useMockDemo) realNodes + DemoMeshFixtures.demoPeers else realNodes
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, container.nodeDiscovery.nodes.value)
+    val nodes: StateFlow<List<MeshNode>> = container.nodeDiscovery.nodes
 
-    private val _browse = MutableStateFlow(BrowseUiState())
+    private val _browse = MutableStateFlow(
+        BrowseUiState(
+            gridView = settings.value.browseGridView,
+            sortField = settings.value.browseSortField,
+            sortAscending = settings.value.browseSortAscending,
+            rootLabels = buildRootLabels(),
+        ),
+    )
     val browse: StateFlow<BrowseUiState> = _browse.asStateFlow()
+
+    private fun buildRootLabels(): Map<String, String> = buildMap {
+        put("root", "Root (/)")
+        sharedRoots.value.forEach { put(it.id, it.label) }
+    }
 
     private val _search = MutableStateFlow(SearchUiState())
     val search: StateFlow<SearchUiState> = _search.asStateFlow()
@@ -250,6 +265,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _settingsOpen.value = open
     }
 
+    fun setOfflineOpen(open: Boolean) {
+        _offlineOpen.value = open
+    }
+
     fun clearSnackbar() {
         _snackbar.value = null
     }
@@ -327,17 +346,59 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openFolder(nodeId: String, path: String) {
         _activeTab.value = AppTab.BROWSE
-        _browse.update { it.copy(selectedKeys = emptySet()) }
+        _browse.update { it.copy(selectedKeys = emptySet(), archivePath = null, archiveInnerPath = "") }
         viewModelScope.launch { loadDirectory(nodeId, path) }
+    }
+
+    fun switchBrowseNode(node: MeshNode) = openFolder(node.id, "")
+
+    fun openArchive(nodeId: String, archivePath: String, innerPath: String = "") {
+        val node = nodeById(nodeId) ?: return
+        val cleanInner = innerPath.trim('/')
+        _activeTab.value = AppTab.BROWSE
+        _browse.update {
+            it.copy(
+                activeNodeId = nodeId,
+                archivePath = archivePath,
+                archiveInnerPath = cleanInner,
+                selectedKeys = emptySet(),
+                isLoading = true,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            container.storageEngine.listArchive(node, archivePath, cleanInner, settings.value.showHiddenFiles)
+                .onSuccess { entries ->
+                    _browse.update { state ->
+                        state.copy(
+                            entries = applySort(entries, state.sortField, state.sortAscending),
+                            isLoading = false,
+                            error = null,
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _browse.update {
+                        it.copy(isLoading = false, error = err.message ?: "Unable to read archive")
+                    }
+                }
+        }
     }
 
     fun reloadCurrentFolder() {
         val b = _browse.value
-        viewModelScope.launch { loadDirectory(b.activeNodeId, b.currentPath) }
+        val arc = b.archivePath
+        if (arc != null) openArchive(b.activeNodeId, arc, b.archiveInnerPath)
+        else viewModelScope.launch { loadDirectory(b.activeNodeId, b.currentPath) }
     }
 
     fun refreshCurrentFolder() {
         val b = _browse.value
+        val arc = b.archivePath
+        if (arc != null) {
+            openArchive(b.activeNodeId, arc, b.archiveInnerPath)
+            return
+        }
         val node = nodeById(b.activeNodeId) ?: return
         viewModelScope.launch {
             invalidateCacheFor(node.id)
@@ -363,13 +424,17 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val requestId = ++directoryRequestId
         val cached = synchronized(directoryCache) { directoryCache[cacheKey] }
         val paintStarted = System.nanoTime()
+        val labels = if (node.isLocal) buildRootLabels() else emptyMap()
         _browse.update {
             it.copy(
                 activeNodeId = nodeId,
                 currentPath = clean,
+                archivePath = null,
+                archiveInnerPath = "",
+                rootLabels = labels,
                 entries = cached?.let { list -> applySort(list, it.sortField, it.sortAscending) } ?: it.entries,
                 isLoading = cached == null,
-                isRefreshing = forceRefresh || (cached != null && !node.isLocal && !node.id.startsWith("demo_")),
+                isRefreshing = forceRefresh || (cached != null && !node.isLocal),
                 error = null,
             )
         }
@@ -377,11 +442,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             Log.d("MeshFilesBrowse", "cached paint ready ${(System.nanoTime() - paintStarted) / 1_000_000} ms path=$clean")
         }
         val refreshStarted = System.nanoTime()
-        val res = if (node.id.startsWith("demo_")) {
-            Result.success(DemoMeshFixtures.demoEntries(node, clean, includeHidden))
-        } else {
-            container.storageEngine.listDirectory(node, clean, includeHidden)
-        }
+        val res = container.storageEngine.listDirectory(node, clean, includeHidden)
 
         if (requestId != directoryRequestId) return
         res.onSuccess { list ->
@@ -483,17 +544,33 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             clearSelection()
             return true
         }
-        if (b.currentPath.isEmpty()) return false
+        val arc = b.archivePath
+        if (arc != null) {
+            if (b.archiveInnerPath.isNotEmpty()) {
+                val parentInner = b.archiveInnerPath.substringBeforeLast('/', "")
+                openArchive(b.activeNodeId, arc, parentInner)
+            } else {
+                openFolder(b.activeNodeId, b.currentPath)
+            }
+            return true
+        }
+        if (b.currentPath.isEmpty()) {
+            _activeTab.value = AppTab.HOME
+            return true
+        }
         val parent = b.currentPath.substringBeforeLast('/', "")
         openFolder(b.activeNodeId, parent)
         return true
     }
 
     fun toggleGridView() {
-        _browse.update { it.copy(gridView = !it.gridView) }
+        val next = !_browse.value.gridView
+        _browse.update { it.copy(gridView = next) }
+        container.updateSettings { it.copy(browseGridView = next) }
     }
 
     fun setSort(field: SortField, ascending: Boolean) {
+        container.updateSettings { it.copy(browseSortField = field, browseSortAscending = ascending) }
         _browse.update { b ->
             if (b.sortField == field && b.sortAscending == ascending) b
             else b.copy(
@@ -501,6 +578,95 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 sortAscending = ascending,
                 entries = applySort(b.entries, field, ascending),
             )
+        }
+    }
+
+    fun extractArchive(archivePath: String, destinationDir: String, innerPaths: List<String>? = null) {
+        val node = activeNode() ?: return
+        viewModelScope.launch {
+            container.storageEngine.extractArchive(node, archivePath, destinationDir, innerPaths)
+                .onSuccess { count ->
+                    invalidateCacheFor(node.id)
+                    clearSelection()
+                    showMessage("Extracted ${FormatUtils.plural(count, "file")}")
+                    if (_browse.value.archivePath == null) reloadCurrentFolder()
+                }
+                .onFailure { showMessage(it.message ?: "Extract failed") }
+        }
+    }
+
+    fun compressSelectedToZip(archiveName: String) {
+        val node = activeNode() ?: return
+        val items = selectedItems()
+        if (items.isEmpty() || _browse.value.isInArchive) return
+        val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+        val parent = _browse.value.currentPath
+        if (parent.isBlank()) {
+            showMessage("Open a folder before creating an archive")
+            return
+        }
+        val destZip = "$parent/$cleanName"
+        viewModelScope.launch {
+            container.storageEngine.compressToZip(node, items, destZip)
+                .onSuccess {
+                    invalidateCacheFor(node.id)
+                    clearSelection()
+                    showMessage("Created $cleanName")
+                    reloadCurrentFolder()
+                }
+                .onFailure { showMessage(it.message ?: "Compression failed") }
+        }
+    }
+
+    fun compressSearchSelectedToZip(archiveName: String) {
+        val items = selectedSearchItems()
+        val node = items.map { it.nodeId }.distinct().singleOrNull()?.let(::nodeById) ?: return
+        val firstParent = items.firstOrNull()?.path?.substringBeforeLast('/', "") ?: ""
+        if (firstParent.isBlank()) {
+            showMessage("Cannot compress root items directly")
+            return
+        }
+        val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
+        viewModelScope.launch {
+            container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName")
+                .onSuccess {
+                    invalidateCacheFor(node.id)
+                    clearSearchSelection()
+                    showMessage("Created $cleanName")
+                    runSearch()
+                }
+                .onFailure { showMessage(it.message ?: "Compression failed") }
+        }
+    }
+
+    fun openArchiveEntry(context: Context, item: FileItem, fromList: List<FileItem>) {
+        val arc = _browse.value.archivePath ?: return
+        if (item.isDirectory) {
+            openArchive(item.nodeId, arc, item.path)
+            return
+        }
+        if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
+            val mediaItems = fromList.filter {
+                !it.isDirectory && (it.category == MediaCategory.Images || it.category == MediaCategory.Videos)
+            }
+            val list = if (mediaItems.isEmpty()) listOf(item) else mediaItems
+            val idx = list.indexOfFirst { it.key == item.key }.coerceAtLeast(0)
+            _gallery.value = GalleryUiState(
+                open = true,
+                nodeId = item.nodeId,
+                archivePath = arc,
+                items = list,
+                initialIndex = idx,
+                activeIndex = idx,
+            )
+            onGalleryPageChanged(idx)
+            return
+        }
+        val node = nodeById(item.nodeId) ?: return
+        viewModelScope.launch {
+            container.storageEngine.extractArchiveEntryLocal(node, arc, item.path)
+                .onSuccess { file -> openLocalFileExternally(context, file, item.mimeType, item.name) }
+                .onFailure { showMessage(it.message ?: "Unable to open archive entry") }
         }
     }
 
@@ -724,19 +890,48 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun removeShortcut(id: String) = container.removeShortcut(id)
 
     // --- Search ---
+    fun formatPathDisplay(node: MeshNode?, path: String): String {
+        val clean = path.trim('/')
+        if (clean.isEmpty()) return node?.alias ?: "This device"
+        val labels = if (node?.isLocal == true) buildRootLabels() else emptyMap()
+        val parts = clean.split('/').mapIndexed { idx, seg ->
+            if (idx == 0) labels[seg] ?: seg else seg
+        }
+        return "${node?.alias ?: "Device"} / ${parts.joinToString(" / ")}"
+    }
+
+    private fun computeSearchLocationLabel(scope: SearchScope): String {
+        val node = activeNode()
+        val curPath = _browse.value.currentPath
+        return when (scope) {
+            SearchScope.ALL -> "All online devices"
+            SearchScope.DEVICE -> node?.alias ?: "This device"
+            SearchScope.FOLDER -> formatPathDisplay(node, curPath)
+        }
+    }
+
     fun openSearch(defaultScope: SearchScope) {
-        _search.value = SearchUiState(open = true, scope = defaultScope)
+        val st = settings.value
+        _search.value = SearchUiState(
+            open = true,
+            mode = st.defaultSearchMode,
+            caseSensitive = st.defaultSearchCaseSensitive,
+            scope = defaultScope,
+            locationLabel = computeSearchLocationLabel(defaultScope),
+        )
         runSearch()
         viewModelScope.launch {
-            triggerThrottledLocalRebuild(2_000L)
+            val cur = _browse.value.currentPath
+            val isRoot = cur == "root" || cur.startsWith("root/")
+            if (!isRoot) triggerThrottledLocalRebuild(2_000L)
             val peersToRefresh = when (defaultScope) {
-                SearchScope.ALL -> nodes.value.filter { !it.isLocal && it.isOnline && !it.id.startsWith("demo_") }
+                SearchScope.ALL -> nodes.value.filter { !it.isLocal && it.isOnline }
                 SearchScope.DEVICE, SearchScope.FOLDER -> listOfNotNull(
-                    activeNode()?.takeIf { !it.isLocal && it.isOnline && !it.id.startsWith("demo_") },
+                    activeNode()?.takeIf { !it.isLocal && it.isOnline },
                 )
             }
             peersToRefresh.forEach { container.searchEngine.triggerRemoteIndexRebuild(it) }
-            scheduleSearchFollowUpRefresh()
+            if (peersToRefresh.isNotEmpty()) scheduleSearchFollowUpRefresh()
         }
     }
 
@@ -763,16 +958,19 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setSearchMode(mode: SearchMode) {
         _search.update { it.copy(mode = mode) }
+        container.updateSettings { it.copy(defaultSearchMode = mode) }
         runSearch()
     }
 
     fun toggleSearchCase() {
-        _search.update { it.copy(caseSensitive = !it.caseSensitive) }
+        val next = !_search.value.caseSensitive
+        _search.update { it.copy(caseSensitive = next) }
+        container.updateSettings { it.copy(defaultSearchCaseSensitive = next) }
         runSearch()
     }
 
     fun setSearchScope(scope: SearchScope) {
-        _search.update { it.copy(scope = scope) }
+        _search.update { it.copy(scope = scope, locationLabel = computeSearchLocationLabel(scope)) }
         runSearch()
     }
 
@@ -843,12 +1041,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     suspend fun listFoldersForPicker(node: MeshNode, path: String): Result<List<FileItem>> {
         val clean = path.trim('/')
         val includeHidden = settings.value.showHiddenFiles
-        val res = if (node.id.startsWith("demo_")) {
-            Result.success(DemoMeshFixtures.demoEntries(node, clean, includeHidden))
-        } else {
-            container.storageEngine.listDirectory(node, clean, includeHidden)
-        }
-        return res.map { entries ->
+        return container.storageEngine.listDirectory(node, clean, includeHidden).map { entries ->
             entries.filter { it.isDirectory }.sortedBy { it.name.lowercase() }
         }
     }
@@ -1017,11 +1210,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }
-            val result = if (settings.value.useMockDemo && node?.id?.startsWith("demo_") == true) {
-                DemoMeshFixtures.demoSearch(req)
-            } else {
-                container.searchEngine.search(req, node, _browse.value.currentPath)
-            }
+            val result = container.searchEngine.search(req, node, _browse.value.currentPath)
             val validKeys = result.hits.mapTo(HashSet()) { it.item.key }
             _search.update { state ->
                 state.copy(
@@ -1067,11 +1256,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun resolveMediaUrl(item: FileItem): String {
         val node = nodeById(item.nodeId) ?: return ""
+        val arc = if (_gallery.value.open) _gallery.value.archivePath else _browse.value.archivePath
+        if (arc != null) return container.storageEngine.resolveArchiveMediaUrl(node, arc, item.path)
         return container.storageEngine.resolveMediaUrl(node, item)
     }
 
     fun resolveThumbnailUrl(item: FileItem): String {
         val node = nodeById(item.nodeId) ?: return ""
+        val arc = _browse.value.archivePath
+        if (arc != null) return container.storageEngine.resolveArchiveMediaUrl(node, arc, item.path)
         return container.storageEngine.resolveThumbnailUrl(node, item)
     }
 
@@ -1081,6 +1274,16 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun shareItemExternally(context: Context, item: FileItem) {
+        val arc = _browse.value.archivePath
+        if (arc != null) {
+            val node = nodeById(item.nodeId) ?: return
+            viewModelScope.launch {
+                container.storageEngine.extractArchiveEntryLocal(node, arc, item.path)
+                    .onSuccess { f -> openLocalFileExternally(context, f, item.mimeType, item.name) }
+                    .onFailure { showMessage("Unable to open archive entry") }
+            }
+            return
+        }
         val file: File? = if (item.isLocal) {
             item.absoluteLocalPath?.let { File(it) }
                 ?: container.rustLocalServer.resolveLocalFile(item.path)?.let { File(it) }
@@ -1091,13 +1294,17 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             showMessage("Download or cache the file first to open externally")
             return
         }
+        openLocalFileExternally(context, file, item.mimeType, item.name)
+    }
+
+    private fun openLocalFileExternally(context: Context, file: File, mimeType: String, displayName: String) {
         runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                setDataAndType(uri, mimeType.ifBlank { "*/*" })
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Open ${item.name}"))
+            context.startActivity(Intent.createChooser(intent, "Open $displayName"))
         }.onFailure {
             showMessage("No app available to open this file")
         }
@@ -1314,11 +1521,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         showMessage("Device name reset to automatic")
     }
 
-    fun setUseMockDemo(enabled: Boolean) {
-        container.updateSettings { it.copy(useMockDemo = enabled) }
-        if (!enabled && _browse.value.activeNodeId.startsWith("demo_")) {
-            openFolder("local", "")
-        }
+    fun setDefaultSearchMode(mode: SearchMode) {
+        container.updateSettings { it.copy(defaultSearchMode = mode) }
     }
 
     fun setRootBrowsing(enabled: Boolean) {
