@@ -317,6 +317,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onListFoldersForPicker = vm::listFoldersForPicker,
                 onCreateFolderForPicker = vm::createFolderForPicker,
                 onShowMessage = vm::showMessage,
+                onGoToPath = vm::goToItemPath,
                 onOpenResult = { item, allItems ->
                     vm.closeSearch()
                     val lower = item.name.lowercase()
