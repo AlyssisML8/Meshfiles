@@ -2,6 +2,7 @@ package com.example.data.rust
 
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -138,6 +139,94 @@ class VideoThumbnailCache(
             }
         } finally {
             mutexes.remove(key, mutex)
+        }
+    }
+
+    /** Extracts and caches the app icon for a local APK file as a transparent PNG. */
+    suspend fun loadApkIcon(item: FileItem, fileUriOrPath: String): File? {
+        if (!item.isLocal || item.isDirectory || fileUriOrPath.isBlank()) return null
+        if (!item.name.endsWith(".apk", ignoreCase = true)) return null
+        val path = if (fileUriOrPath.startsWith("file:")) Uri.parse(fileUriOrPath).path else fileUriOrPath
+        if (path.isNullOrBlank()) return null
+        val key = "${keyFor(item)}_apk"
+        val out = File(dir, "$key.png")
+        val emptyMarker = File(dir, "$key.none")
+        if (out.isFile && out.length() > 0) {
+            out.setLastModified(System.currentTimeMillis())
+            return out
+        }
+        if (emptyMarker.isFile) return null
+        val mutex = mutexes.computeIfAbsent(key) { Mutex() }
+        try {
+            return mutex.withLock {
+                if (out.isFile && out.length() > 0) return@withLock out
+                if (emptyMarker.isFile) return@withLock null
+                localPermits.withPermit {
+                    withContext(Dispatchers.IO) {
+                        val bmp = extractApkIconBitmap(path)
+                        if (bmp == null) {
+                            runCatching { emptyMarker.createNewFile() }
+                            null
+                        } else {
+                            writePngBitmap(bmp, out)
+                        }
+                    }
+                }
+            }
+        } finally {
+            mutexes.remove(key, mutex)
+        }
+    }
+
+    private fun extractApkIconBitmap(path: String): Bitmap? {
+        val file = File(path)
+        if (!file.isFile || !file.canRead()) return null
+        return try {
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(path, 0)
+            } ?: return null
+            val appInfo = pkgInfo.applicationInfo ?: return null
+            appInfo.sourceDir = path
+            appInfo.publicSourceDir = path
+            val drawable = pm.getApplicationIcon(appInfo)
+            val size = 192
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            bmp
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun writePngBitmap(bitmap: Bitmap, out: File): File? {
+        try {
+            currentCoroutineContext().ensureActive()
+            dir.mkdirs()
+            val tmp = File(dir, "${out.name}.${System.nanoTime()}.tmp")
+            try {
+                FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                currentCoroutineContext().ensureActive()
+                if (!tmp.renameTo(out)) {
+                    tmp.copyTo(out, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (e: CancellationException) {
+                tmp.delete()
+                throw e
+            } catch (_: Exception) {
+                tmp.delete()
+                return null
+            }
+            trimCache()
+            return out
+        } finally {
+            bitmap.recycle()
         }
     }
 
@@ -329,7 +418,9 @@ class VideoThumbnailCache(
     /** Oldest-first trim to [MAX_BYTES] (access time is refreshed on cache hits). */
     private fun trimCache() {
         try {
-            val files = dir.listFiles()?.filter { it.isFile && (it.name.endsWith(".jpg") || it.name.endsWith(".none")) } ?: return
+            val files = dir.listFiles()?.filter {
+                it.isFile && (it.name.endsWith(".jpg") || it.name.endsWith(".png") || it.name.endsWith(".none"))
+            } ?: return
             var total = files.sumOf { it.length() }
             if (total <= MAX_BYTES) return
             for (file in files.sortedBy { it.lastModified() }) {

@@ -236,7 +236,7 @@ fun CategoryScreen(
                         val selected = item.key in state.selectedKeys
                         val url = when (item.category) {
                             MediaCategory.Images -> resolveThumbnailUrl(item)
-                            MediaCategory.Videos, MediaCategory.Audio -> resolveMediaUrl(item)
+                            MediaCategory.Videos, MediaCategory.Audio, MediaCategory.Apks -> resolveMediaUrl(item)
                             else -> ""
                         }
                         Surface(
@@ -281,7 +281,7 @@ fun CategoryScreen(
                         val selected = item.key in state.selectedKeys
                         val url = when (item.category) {
                             MediaCategory.Images -> resolveThumbnailUrl(item)
-                            MediaCategory.Videos, MediaCategory.Audio -> resolveMediaUrl(item)
+                            MediaCategory.Videos, MediaCategory.Audio, MediaCategory.Apks -> resolveMediaUrl(item)
                             else -> ""
                         }
                         Surface(

@@ -135,6 +135,14 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     }
 
     val activeNode = nodes.firstOrNull { it.id == browseState.activeNodeId } ?: nodes.firstOrNull()
+    val rootLabels = remember(sharedRoots, removableVolumes) { vm.buildRootLabels() }
+    val rootPaths = remember(sharedRoots, removableVolumes) {
+        buildMap {
+            put("root", "/")
+            sharedRoots.forEach { put(it.id, it.path) }
+            removableVolumes.forEach { put(it.id, it.path) }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -264,7 +272,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         if (categoryState.open) {
             CategoryScreen(
                 state = categoryState,
-                rootLabels = remember(sharedRoots, removableVolumes) { vm.buildRootLabels() },
+                rootLabels = rootLabels,
                 resolveThumbnailUrl = vm::resolveThumbnailUrl,
                 resolveMediaUrl = vm::resolveMediaUrl,
                 onClose = vm::closeCategory,
@@ -297,7 +305,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             SearchScreen(
                 state = searchState,
                 slotStates = slotStates,
-                rootLabels = remember(sharedRoots, removableVolumes) { vm.buildRootLabels() },
+                rootLabels = rootLabels,
+                rootPaths = rootPaths,
                 nodeById = vm::nodeById,
                 onClose = vm::closeSearch,
                 onQueryChange = vm::updateSearchQuery,
@@ -325,11 +334,12 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onShowMessage = vm::showMessage,
                 onGoToPath = vm::goToItemPath,
                 onOpenResult = { item, allItems ->
-                    vm.closeSearch()
                     val lower = item.name.lowercase()
                     if (item.isDirectory) {
+                        vm.closeSearch()
                         vm.openFolder(item.nodeId, item.path)
                     } else if (lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".cbz")) {
+                        vm.closeSearch()
                         vm.openArchive(item.nodeId, item.path, "")
                     } else if (item.category == MediaCategory.Images || item.category == MediaCategory.Videos) {
                         vm.openMediaInGallery(item, allItems)
@@ -354,6 +364,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onPreloadFolder = vm::preloadCurrentFolder,
                 onTogglePin = vm::togglePinItem,
                 onOpenExternally = { vm.shareItemExternally(context, it) },
+                rootPaths = rootPaths,
+                rootLabels = rootLabels,
             )
         }
 
@@ -520,5 +532,12 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         )
     }
 
-    infoTarget?.let { FileInfoDialog(it, onDismiss = { infoTarget = null }) }
+    infoTarget?.let {
+        FileInfoDialog(
+            item = it,
+            onDismiss = { infoTarget = null },
+            rootPaths = rootPaths,
+            rootLabels = rootLabels,
+        )
+    }
 }

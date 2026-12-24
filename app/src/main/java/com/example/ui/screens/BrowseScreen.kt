@@ -645,7 +645,7 @@ fun BrowseScreen(
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                     item.category == MediaCategory.Videos ||
                                         item.category == MediaCategory.Audio ||
-                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
                                         resolveMediaUrl(item)
                                     else -> ""
                                 },
@@ -733,7 +733,7 @@ fun BrowseScreen(
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                     item.category == MediaCategory.Videos ||
                                         item.category == MediaCategory.Audio ||
-                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
                                         resolveMediaUrl(item)
                                     else -> ""
                                 },
@@ -1129,6 +1129,7 @@ fun FileThumbnail(
 ) {
     val context = LocalContext.current
     val isPdf = !item.isDirectory && item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)
+    val isApk = !item.isDirectory && item.isLocal && item.name.endsWith(".apk", ignoreCase = true)
     val extractedThumbFile = if (!item.isDirectory && url.isNotBlank()) {
         when {
             item.category == MediaCategory.Videos ->
@@ -1147,6 +1148,10 @@ fun FileThumbnail(
                 produceState<File?>(initialValue = null, item.key, url) {
                     value = VideoThumbnails.get(context).loadPdfThumb(item, url)
                 }.value
+            isApk ->
+                produceState<File?>(initialValue = null, item.key, url) {
+                    value = VideoThumbnails.get(context).loadApkIcon(item, url)
+                }.value
             else -> null
         }
     } else null
@@ -1159,7 +1164,7 @@ fun FileThumbnail(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(30.dp),
             )
-        } else {
+        } else if (!(isApk && extractedThumbFile != null)) {
             FileTypeBadge(item = item, modifier = Modifier.fillMaxSize())
         }
         when {
@@ -1197,8 +1202,10 @@ fun FileThumbnail(
                 AsyncImage(
                     model = extractedThumbFile,
                     contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = if (isApk) ContentScale.Fit else ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(if (isApk) 2.dp else 0.dp),
                 )
             }
         }

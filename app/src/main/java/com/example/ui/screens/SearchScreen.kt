@@ -103,6 +103,7 @@ fun SearchScreen(
     state: SearchUiState,
     slotStates: Map<String, CacheTier>,
     rootLabels: Map<String, String> = emptyMap(),
+    rootPaths: Map<String, String> = emptyMap(),
     nodeById: (String) -> MeshNode?,
     onClose: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -891,7 +892,14 @@ fun SearchScreen(
         )
     }
 
-    infoTarget?.let { FileInfoDialog(it, onDismiss = { infoTarget = null }) }
+    infoTarget?.let {
+        FileInfoDialog(
+            item = it,
+            onDismiss = { infoTarget = null },
+            rootPaths = rootPaths,
+            rootLabels = rootLabels,
+        )
+    }
 }
 
 @Composable

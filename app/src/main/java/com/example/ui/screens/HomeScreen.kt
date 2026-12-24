@@ -215,7 +215,7 @@ fun HomeScreen(
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                     item.category == MediaCategory.Videos ||
                                         item.category == MediaCategory.Audio ||
-                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
                                         resolveMediaUrl(item)
                                     else -> ""
                                 }

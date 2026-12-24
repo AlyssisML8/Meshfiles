@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Environment
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -61,6 +62,9 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -179,41 +183,94 @@ fun categoryIcon(item: FileItem): ImageVector = when {
     else -> Icons.Rounded.InsertDriveFile
 }
 
-private data class FileBadgeSpec(val icon: ImageVector, val badgeLabel: String?, val tint: Color)
+private data class FileBadgeSpec(
+    val bg: Color,
+    val fg: Color,
+    val icon: ImageVector? = null,
+    val monogram: String? = null,
+)
 
 private fun fileBadgeSpec(item: FileItem): FileBadgeSpec {
-    val ext = item.name.substringAfterLast('.', "").lowercase()
-    return when (item.category) {
-        MediaCategory.Images -> FileBadgeSpec(Icons.Rounded.Image, ext.uppercase().take(4).ifEmpty { null }, Color(0xFF00897B))
-        MediaCategory.Videos -> FileBadgeSpec(Icons.Rounded.Movie, ext.uppercase().take(4).ifEmpty { null }, Color(0xFFE53935))
-        MediaCategory.Audio -> FileBadgeSpec(Icons.Rounded.MusicNote, ext.uppercase().take(4).ifEmpty { "AUD" }, Color(0xFF8E24AA))
-        MediaCategory.Apks -> FileBadgeSpec(Icons.Rounded.Android, ext.uppercase().take(4).ifEmpty { "APK" }, Color(0xFF2E7D32))
-        MediaCategory.Archives -> FileBadgeSpec(Icons.Rounded.FolderZip, ext.uppercase().take(4).ifEmpty { "ZIP" }, Color(0xFFD97706))
-        MediaCategory.Code -> when (ext) {
-            "sh", "bash", "zsh", "fish", "ps1" -> FileBadgeSpec(Icons.Rounded.Terminal, ext.uppercase(), Color(0xFF1B8A5A))
-            "json", "yaml", "yml", "toml", "xml", "ini", "conf", "properties", "env" ->
-                FileBadgeSpec(Icons.Rounded.DataObject, ext.uppercase().take(4), Color(0xFF00838F))
-            "rs" -> FileBadgeSpec(Icons.Rounded.Code, "RS", Color(0xFFD84315))
-            "kt", "kts" -> FileBadgeSpec(Icons.Rounded.Code, "KT", Color(0xFF6A1B9A))
-            "py" -> FileBadgeSpec(Icons.Rounded.Code, "PY", Color(0xFF1565C0))
-            "js", "jsx", "mjs", "cjs" -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(3), Color(0xFFF59E0B))
-            "ts", "tsx" -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(3), Color(0xFF0284C7))
-            else -> FileBadgeSpec(Icons.Rounded.Code, ext.uppercase().take(4).ifEmpty { "CODE" }, Color(0xFF3949AB))
+    val lower = item.name.lowercase()
+    val ext = lower.substringAfterLast('.', "")
+    return when {
+        // Explicit high-recognition names first
+        lower == "dockerfile" || lower.endsWith(".dockerfile") ->
+            FileBadgeSpec(Color(0xFF0DB7ED), Color.White, monogram = "DK")
+        lower == "makefile" || lower == "cmakelists.txt" ->
+            FileBadgeSpec(Color(0xFF475569), Color.White, icon = Icons.Rounded.Terminal)
+        lower == ".gitignore" || lower == ".env" ->
+            FileBadgeSpec(Color(0xFF334155), Color(0xFFF8FAFC), monogram = ext.uppercase().ifEmpty { "CFG" })
+
+        // Category & extension specs (bold brand-color monograms OR crisp centered icons)
+        item.category == MediaCategory.Images ->
+            FileBadgeSpec(Color(0xFF0D9488).copy(alpha = 0.16f), Color(0xFF0F766E), icon = Icons.Rounded.Image)
+        item.category == MediaCategory.Videos ->
+            FileBadgeSpec(Color(0xFFE11D48).copy(alpha = 0.16f), Color(0xFFBE123C), icon = Icons.Rounded.Movie)
+        item.category == MediaCategory.Audio ->
+            FileBadgeSpec(Color(0xFF9333EA), Color.White, icon = Icons.Rounded.MusicNote)
+        item.category == MediaCategory.Apks ->
+            FileBadgeSpec(Color(0xFF16A34A), Color.White, icon = Icons.Rounded.Android)
+        item.category == MediaCategory.Archives ->
+            FileBadgeSpec(Color(0xFFD97706), Color.White, icon = Icons.Rounded.FolderZip)
+
+        item.category == MediaCategory.Code -> when (ext) {
+            "js", "mjs", "cjs" -> FileBadgeSpec(Color(0xFFF7DF1E), Color(0xFF18181B), monogram = "JS")
+            "jsx" -> FileBadgeSpec(Color(0xFF0891B2), Color.White, monogram = "JSX")
+            "ts" -> FileBadgeSpec(Color(0xFF3178C6), Color.White, monogram = "TS")
+            "tsx" -> FileBadgeSpec(Color(0xFF2563EB), Color.White, monogram = "TSX")
+            "py" -> FileBadgeSpec(Color(0xFF3776AB), Color(0xFFFFD43B), monogram = "PY")
+            "kt", "kts" -> FileBadgeSpec(Color(0xFF7F52FF), Color.White, monogram = "KT")
+            "rs" -> FileBadgeSpec(Color(0xFFCE422B), Color.White, monogram = "RS")
+            "java" -> FileBadgeSpec(Color(0xFFEA580C), Color.White, monogram = "JV")
+            "go" -> FileBadgeSpec(Color(0xFF00ADD8), Color.White, monogram = "GO")
+            "c" -> FileBadgeSpec(Color(0xFF00599C), Color.White, monogram = "C")
+            "cpp", "cc", "cxx" -> FileBadgeSpec(Color(0xFF004482), Color.White, monogram = "C++")
+            "h", "hpp" -> FileBadgeSpec(Color(0xFF6366F1), Color.White, monogram = ".H")
+            "cs" -> FileBadgeSpec(Color(0xFF6D28D9), Color.White, monogram = "C#")
+            "rb" -> FileBadgeSpec(Color(0xFFCC342D), Color.White, monogram = "RB")
+            "php" -> FileBadgeSpec(Color(0xFF777BB4), Color.White, monogram = "PHP")
+            "swift" -> FileBadgeSpec(Color(0xFFF05138), Color.White, monogram = "SW")
+            "dart" -> FileBadgeSpec(Color(0xFF0175C2), Color.White, monogram = "DT")
+            "html", "htm" -> FileBadgeSpec(Color(0xFFE34F26), Color.White, monogram = "HTML")
+            "css", "scss", "sass", "less" -> FileBadgeSpec(Color(0xFF264DE4), Color.White, monogram = "CSS")
+            "json" -> FileBadgeSpec(Color(0xFF1F2937), Color(0xFFFBBF24), monogram = "{ }")
+            "xml", "svg" -> FileBadgeSpec(Color(0xFFEA580C), Color.White, icon = Icons.Rounded.Code)
+            "yaml", "yml" -> FileBadgeSpec(Color(0xFFCB171E), Color.White, monogram = "YML")
+            "toml" -> FileBadgeSpec(Color(0xFF7C3AED), Color.White, monogram = "TML")
+            "ini", "conf", "properties", "env", "gradle" ->
+                FileBadgeSpec(Color(0xFF475569), Color.White, monogram = ext.uppercase().take(3))
+            "sql" -> FileBadgeSpec(Color(0xFF0D9488), Color.White, monogram = "SQL")
+            "sh", "bash", "zsh", "fish", "ps1" ->
+                FileBadgeSpec(Color(0xFF18181B), Color(0xFF4ADE80), icon = Icons.Rounded.Terminal)
+            else -> FileBadgeSpec(Color(0xFF3949AB), Color.White, icon = Icons.Rounded.Code)
         }
-        MediaCategory.Docs -> when (ext) {
-            "pdf" -> FileBadgeSpec(Icons.Rounded.PictureAsPdf, "PDF", Color(0xFFC62828))
-            "csv", "tsv", "xls", "xlsx", "ods" -> FileBadgeSpec(Icons.Rounded.TableChart, ext.uppercase().take(4), Color(0xFF2E7D32))
-            "ppt", "pptx", "odp" -> FileBadgeSpec(Icons.Rounded.Slideshow, ext.uppercase().take(4), Color(0xFFEF6C00))
-            else -> FileBadgeSpec(Icons.Rounded.Description, ext.uppercase().take(4).ifEmpty { "DOC" }, Color(0xFF1E88E5))
+
+        item.category == MediaCategory.Docs -> when (ext) {
+            "pdf" -> FileBadgeSpec(Color(0xFFDC2626), Color.White, monogram = "PDF")
+            "csv", "tsv" -> FileBadgeSpec(Color(0xFF15803D), Color.White, monogram = ext.uppercase())
+            "xls", "xlsx", "ods" -> FileBadgeSpec(Color(0xFF16A34A), Color.White, icon = Icons.Rounded.TableChart)
+            "ppt", "pptx", "odp" -> FileBadgeSpec(Color(0xFFEA580C), Color.White, icon = Icons.Rounded.Slideshow)
+            "doc", "docx", "odt", "rtf" -> FileBadgeSpec(Color(0xFF2563EB), Color.White, monogram = "DOC")
+            "md", "markdown" -> FileBadgeSpec(Color(0xFF1E293B), Color(0xFFE2E8F0), monogram = "MD")
+            "epub", "mobi" -> FileBadgeSpec(Color(0xFFB45309), Color.White, icon = Icons.Rounded.MenuBook)
+            "txt", "log", "rst", "org" -> FileBadgeSpec(Color(0xFF64748B), Color.White, monogram = ext.uppercase().take(3))
+            else -> FileBadgeSpec(Color(0xFF2563EB), Color.White, icon = Icons.Rounded.Description)
         }
-        MediaCategory.Other -> when (ext) {
-            "ttf", "otf", "woff", "woff2" -> FileBadgeSpec(Icons.Rounded.FontDownload, ext.uppercase().take(4), Color(0xFF5D4037))
-            "db", "sqlite", "sqlite3" -> FileBadgeSpec(Icons.Rounded.Storage, "DB", Color(0xFF00695C))
-            "so", "bin", "exe", "dll", "deb", "rpm", "img" -> FileBadgeSpec(Icons.Rounded.Memory, ext.uppercase().take(4), Color(0xFF546E7A))
+
+        else -> when (ext) {
+            "ttf", "otf", "woff", "woff2" ->
+                FileBadgeSpec(Color(0xFF78350F), Color.White, icon = Icons.Rounded.TextFields)
+            "db", "sqlite", "sqlite3" ->
+                FileBadgeSpec(Color(0xFF0F766E), Color.White, icon = Icons.Rounded.Storage)
+            "pem", "crt", "cer", "key", "p12", "jks", "keystore" ->
+                FileBadgeSpec(Color(0xFFB45309), Color.White, icon = Icons.Rounded.VpnKey)
+            "so", "bin", "exe", "dll", "deb", "rpm", "img", "elf" ->
+                FileBadgeSpec(Color(0xFF475569), Color.White, icon = Icons.Rounded.Memory)
             else -> FileBadgeSpec(
-                Icons.Rounded.InsertDriveFile,
-                ext.takeIf { it.isNotEmpty() && it.length <= 4 && !item.name.startsWith('.') }?.uppercase(),
-                Color(0xFF607D8B),
+                Color(0xFF607D8B).copy(alpha = 0.16f),
+                Color(0xFF455A64),
+                icon = Icons.Rounded.InsertDriveFile,
             )
         }
     }
@@ -225,33 +282,36 @@ fun FileTypeBadge(item: FileItem, modifier: Modifier = Modifier, compact: Boolea
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(if (compact) 10.dp else 12.dp))
-            .background(spec.tint.copy(alpha = 0.14f)),
+            .background(spec.bg),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = spec.icon,
-            contentDescription = null,
-            tint = spec.tint,
-            modifier = Modifier
-                .size(if (compact) 20.dp else 24.dp)
-                .padding(bottom = if (spec.badgeLabel != null) 4.dp else 0.dp),
-        )
-        spec.badgeLabel?.let { label ->
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = spec.tint,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = if (compact) 2.dp else 3.dp),
-            ) {
+        when {
+            spec.monogram != null -> {
+                val len = spec.monogram.length
+                val sizeSp = when {
+                    compact && len >= 4 -> 9.sp
+                    compact && len == 3 -> 10.sp
+                    compact -> 12.sp
+                    len >= 4 -> 10.sp
+                    len == 3 -> 11.sp
+                    else -> 14.sp
+                }
                 Text(
-                    text = label,
-                    color = Color.White,
-                    fontSize = if (compact) 7.sp else 8.sp,
-                    lineHeight = if (compact) 8.sp else 9.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = spec.monogram,
+                    color = spec.fg,
+                    fontSize = sizeSp,
+                    lineHeight = sizeSp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    softWrap = false,
+                )
+            }
+            spec.icon != null -> {
+                Icon(
+                    imageVector = spec.icon,
+                    contentDescription = null,
+                    tint = spec.fg,
+                    modifier = Modifier.size(if (compact) 22.dp else 26.dp),
                 )
             }
         }
@@ -536,16 +596,47 @@ fun PeerEditorDialog(
     )
 }
 
+private fun resolveRealLocalPath(rawPath: String, rootPaths: Map<String, String>): String {
+    val clean = rawPath.trim('/')
+    if (clean.isEmpty()) return "/"
+    val segs = clean.split('/')
+    val first = segs[0]
+    val rest = segs.drop(1).joinToString("/")
+    val base = when {
+        first == "root" -> "/"
+        rootPaths.containsKey(first) -> rootPaths[first]!!.trimEnd('/')
+        first == "internal" -> Environment.getExternalStorageDirectory()?.absolutePath?.trimEnd('/')
+            ?: "/storage/emulated/0"
+        else -> return rawPath
+    }
+    return if (base == "/") {
+        if (rest.isEmpty()) "/" else "/$rest"
+    } else {
+        if (rest.isEmpty()) base else "$base/$rest"
+    }
+}
+
 @Composable
-fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
+fun FileInfoDialog(
+    item: FileItem,
+    onDismiss: () -> Unit,
+    rootPaths: Map<String, String> = emptyMap(),
+    rootLabels: Map<String, String> = emptyMap(),
+) {
     val context = LocalContext.current
     val internalLabel = stringResource(R.string.mf_internal_storage)
-    val displayPath = remember(item.path, internalLabel) {
-        FormatUtils.formatDisplayPath(item.path, internalLabel = internalLabel)
+    val rootStorageLabel = "${stringResource(R.string.mf_root_storage)} (/)"
+    val realPath = remember(item.isLocal, item.path, item.absoluteLocalPath, rootPaths, internalLabel) {
+        if (item.isLocal) {
+            item.absoluteLocalPath
+                ?.takeIf { it.isNotBlank() && !it.contains("/root_cache/") }
+                ?: resolveRealLocalPath(item.path, rootPaths)
+        } else {
+            FormatUtils.formatDisplayPath(item.path, rootLabels, internalLabel)
+        }
     }
-    val copyTarget = remember(item.absoluteLocalPath, displayPath) {
-        item.absoluteLocalPath?.takeIf { it.isNotBlank() } ?: displayPath
-    }
+    val displayPath = realPath
+    val copyTarget = realPath
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -554,7 +645,20 @@ fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
         }
     }
 
-    val deviceValue = if (item.isLocal) stringResource(R.string.mf_this_device) else item.nodeAlias
+    val thisDeviceLabel = stringResource(R.string.mf_this_device)
+    val rootId = remember(item.path) { item.path.trim('/').substringBefore('/') }
+    val storageVolumeLabel = when {
+        !item.isLocal -> null
+        rootId == "root" -> rootStorageLabel
+        rootId == "internal" -> internalLabel
+        rootId.isNotEmpty() -> rootLabels[rootId] ?: rootId
+        else -> null
+    }
+    val deviceValue = when {
+        !item.isLocal -> item.nodeAlias
+        storageVolumeLabel != null -> "$thisDeviceLabel · $storageVolumeLabel"
+        else -> thisDeviceLabel
+    }
     val typeValue = if (item.isDirectory) stringResource(R.string.mf_folder_word) else item.mimeType
     val sizeValue = if (item.isDirectory) {
         item.childCount?.let { count ->

@@ -119,6 +119,8 @@ fun GalleryViewerScreen(
     onPreloadFolder: () -> Unit,
     onTogglePin: (FileItem) -> Unit,
     onOpenExternally: (FileItem) -> Unit,
+    rootPaths: Map<String, String> = emptyMap(),
+    rootLabels: Map<String, String> = emptyMap(),
 ) {
     BackHandler { onClose() }
     val pagerState = rememberPagerState(
@@ -311,7 +313,14 @@ fun GalleryViewerScreen(
         }
     }
 
-    infoItem?.let { FileInfoDialog(it, onDismiss = { infoItem = null }) }
+    infoItem?.let {
+        FileInfoDialog(
+            item = it,
+            onDismiss = { infoItem = null },
+            rootPaths = rootPaths,
+            rootLabels = rootLabels,
+        )
+    }
 }
 
 @Composable
