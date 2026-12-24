@@ -63,9 +63,13 @@ object TailscaleAddress {
         return btName ?: Build.MODEL.orEmpty()
     }
 
-    /** Human-readable fallback alias from the phone's device name or model (used when Tailscale isn't resolved). */
+    /** Phone's own device name or model, or null if blank/unavailable. */
+    fun rawPhoneAlias(context: Context): String? =
+        cleanDeviceName(rawSystemDeviceName(context)).takeIf { it.isNotBlank() }
+
+    /** Human-readable default alias parsed from the phone's device name or model first. */
     fun defaultAlias(context: Context): String =
-        cleanDeviceName(rawSystemDeviceName(context)).ifBlank { "My Phone" }
+        rawPhoneAlias(context) ?: "My Phone"
 
     /**
      * The most reliable host to advertise for this device:

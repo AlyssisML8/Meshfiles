@@ -112,6 +112,8 @@ fun SettingsScreen(
     sharedRoots: List<SharedRootConfig>,
     localPairing: LocalPairingUi,
     rootChecking: Boolean = false,
+    rootDeniedDialog: Boolean = false,
+    onDismissRootDeniedDialog: () -> Unit = {},
     initialPage: SettingsPage = SettingsPage.ROOT,
     onClose: () -> Unit,
     onOpenOffline: () -> Unit,
@@ -182,7 +184,7 @@ fun SettingsScreen(
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = navigateBack, modifier = Modifier.testTag("settings_back_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                     }
                 },
                 title = { Text(stringResource(when (page) { SettingsPage.ROOT -> R.string.mf_settings; SettingsPage.APPEARANCE -> R.string.mf_settings_appearance; SettingsPage.STORAGE_CACHE -> R.string.mf_settings_storage; SettingsPage.TAILSCALE -> R.string.mf_settings_tailscale; SettingsPage.ADVANCED -> R.string.mf_settings_advanced }), fontWeight = FontWeight.Bold) },
@@ -205,21 +207,33 @@ fun SettingsScreen(
                     SettingsMenuRow(
                         icon = Icons.Rounded.CloudDone,
                         title = stringResource(R.string.mf_settings_storage),
-                        subtitle = "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · window ±${settings.prefetchWindow}",
+                        subtitle = stringResource(
+                            R.string.mf_settings_cache_sub,
+                            FormatUtils.formatBytes(usedCache),
+                            FormatUtils.formatBytes(cacheSummary.limitBytes),
+                            settings.prefetchWindow,
+                        ),
                         tag = "settings_nav_storage",
                         onClick = { page = SettingsPage.STORAGE_CACHE },
                     )
                     SettingsMenuRow(
                         icon = Icons.Rounded.Hub,
                         title = stringResource(R.string.mf_settings_tailscale),
-                        subtitle = if (serverStatus.running) "Sharing on · port ${settings.serverPort}" else "Sharing off · QR pairing & remote folders",
+                        subtitle = if (serverStatus.running) {
+                            stringResource(R.string.mf_settings_sharing_on, settings.serverPort)
+                        } else {
+                            stringResource(R.string.mf_settings_sharing_off)
+                        },
                         tag = "settings_nav_tailscale",
                         onClick = { page = SettingsPage.TAILSCALE },
                     )
                     SettingsMenuRow(
                         icon = Icons.Rounded.AdminPanelSettings,
                         title = stringResource(R.string.mf_settings_advanced),
-                        subtitle = if (settings.rootBrowsingEnabled) "Root browsing (/) enabled" else "Root browsing disabled",
+                        subtitle = stringResource(
+                            if (settings.rootBrowsingEnabled) R.string.mf_root_enabled_summary
+                            else R.string.mf_root_disabled_summary,
+                        ),
                         tag = "settings_nav_advanced",
                         onClick = { page = SettingsPage.ADVANCED },
                     )
@@ -255,7 +269,18 @@ fun SettingsScreen(
                                             onClick = { onSetDefaultSearchMode(mode) },
                                             shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
                                             icon = {},
-                                            label = { Text(mode.label, maxLines = 1) },
+                                            label = {
+                                                Text(
+                                                    stringResource(
+                                                        when (mode) {
+                                                            SearchMode.FUZZY -> R.string.mf_mode_fuzzy
+                                                            SearchMode.REGEX -> R.string.mf_mode_regex
+                                                            SearchMode.LITERAL -> R.string.mf_mode_literal
+                                                        },
+                                                    ),
+                                                    maxLines = 1,
+                                                )
+                                            },
                                         )
                                     }
                                 }
@@ -286,7 +311,7 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(stringResource(R.string.mf_manage_offline), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${FormatUtils.formatBytes(usedCache)} of ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${FormatUtils.plural(cacheSummary.pinnedCount, "pinned file")}",
+                                    "${FormatUtils.formatBytes(usedCache)} / ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${cacheSummary.pinnedCount} ${stringResource(if (cacheSummary.pinnedCount == 1) R.string.mf_pinned_file_singular else R.string.mf_pinned_file_plural)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -364,8 +389,11 @@ fun SettingsScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(stringResource(R.string.mf_share_device), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                                         Text(
-                                            if (serverStatus.running) "Running · ${FormatUtils.formatUptime(serverStatus.uptimeSecs)}"
-                                            else stringResource(R.string.mf_stopped),
+                                            if (serverStatus.running) {
+                                                stringResource(R.string.mf_running_uptime, FormatUtils.formatUptime(serverStatus.uptimeSecs))
+                                            } else {
+                                                stringResource(R.string.mf_stopped)
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -383,7 +411,7 @@ fun SettingsScreen(
                                 }
                                 Text(
                                     text = if (detectedIp == null && manualHost == null && !localPairing.detecting) {
-                                        "Tailscale offline · port ${settings.serverPort}"
+                                        stringResource(R.string.mf_tailscale_offline_port, settings.serverPort)
                                     } else {
                                         "http://$reachableHost:${settings.serverPort}"
                                     },
@@ -410,8 +438,10 @@ fun SettingsScreen(
                                         ) {
                                             Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
                                             Text(
-                                                if (!hasNotifPerm) "Allow notifications to keep sharing alive"
-                                                else "Battery restriction may stop sharing after screen-off",
+                                                stringResource(
+                                                    if (!hasNotifPerm) R.string.mf_notif_keep_alive
+                                                    else R.string.mf_battery_warning,
+                                                ),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                                 modifier = Modifier.weight(1f),
@@ -424,7 +454,7 @@ fun SettingsScreen(
                                                         BackgroundKeepAlive.openBatteryOptimizationFix(context)
                                                     }
                                                 },
-                                            ) { Text("Fix") }
+                                            ) { Text(stringResource(R.string.mf_fix)) }
                                         }
                                     }
                                 }
@@ -475,7 +505,12 @@ fun SettingsScreen(
                                     onValueChange = { aliasField = it },
                                     label = { Text(stringResource(R.string.mf_device_name)) },
                                     supportingText = {
-                                        Text(if (settings.customLocalAlias) "Custom name" else "Auto from Tailscale or phone model")
+                                        Text(
+                                            stringResource(
+                                                if (settings.customLocalAlias) R.string.mf_custom_name
+                                                else R.string.mf_auto_phone_model,
+                                            ),
+                                        )
                                     },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth().testTag("settings_alias_input"),
@@ -486,7 +521,7 @@ fun SettingsScreen(
                                             Button(
                                                 onClick = { onSetDeviceIdentity(aliasField) },
                                                 enabled = aliasField.isNotBlank(),
-                                            ) { Text("Save") }
+                                            ) { Text(stringResource(R.string.mf_save)) }
                                         }
                                         if (settings.customLocalAlias) {
                                             TextButton(onClick = onResetDeviceAlias) { Text(stringResource(R.string.mf_reset_auto)) }
@@ -500,27 +535,27 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     when {
-                                        manualHost != null -> StatusPill("Manual MagicDNS", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-                                        localPairing.detecting -> StatusPill("Detecting…", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-                                        detectedIp == null -> StatusPill("Tailscale offline", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
-                                        detectedHost != null -> StatusPill("MagicDNS detected", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
-                                        else -> StatusPill("Connected via IP", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                        manualHost != null -> StatusPill(stringResource(R.string.mf_status_manual_magicdns), MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                        localPairing.detecting -> StatusPill(stringResource(R.string.mf_status_detecting), MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                                        detectedIp == null -> StatusPill(stringResource(R.string.mf_status_tailscale_offline), MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                                        detectedHost != null -> StatusPill(stringResource(R.string.mf_status_magicdns_detected), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                                        else -> StatusPill(stringResource(R.string.mf_status_connected_ip), MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                                     }
                                     if (isRefreshing) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     } else {
                                         IconButton(onClick = onRefreshLocalPairing, modifier = Modifier.size(34.dp)) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Tailscale")
+                                            Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.mf_refresh_tailscale))
                                         }
                                     }
                                 }
-                                detectedIp?.let { ConnectionValue("Tailscale IP", it) }
+                                detectedIp?.let { ConnectionValue(stringResource(R.string.mf_tailscale_ip), it) }
                                 if (manualHost != null) {
-                                    ConnectionValue("MagicDNS override", manualHost)
+                                    ConnectionValue(stringResource(R.string.mf_magicdns_override), manualHost)
                                 } else {
-                                    detectedHost?.let { ConnectionValue("MagicDNS", it) }
+                                    detectedHost?.let { ConnectionValue(stringResource(R.string.mf_magicdns), it) }
                                 }
-                                ConnectionValue("Port", settings.serverPort.toString())
+                                ConnectionValue(stringResource(R.string.mf_port), settings.serverPort.toString())
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -535,7 +570,7 @@ fun SettingsScreen(
                                     ) {
                                         Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(if (manualHost == null) "Set hostname" else "Edit hostname")
+                                        Text(stringResource(if (manualHost == null) R.string.mf_set_hostname else R.string.mf_edit_hostname))
                                     }
                                     if (manualHost != null) {
                                         TextButton(
@@ -550,7 +585,7 @@ fun SettingsScreen(
                                     OutlinedTextField(
                                         value = magicField,
                                         onValueChange = { magicField = it; magicError = null },
-                                        label = { Text("MagicDNS hostname") },
+                                        label = { Text(stringResource(R.string.mf_magicdns_hostname)) },
                                         placeholder = { Text("my-phone.tail1234.ts.net") },
                                         singleLine = true,
                                         isError = magicError != null,
@@ -565,7 +600,7 @@ fun SettingsScreen(
                                                 if (magicError == null) editingOverride = false
                                             },
                                             enabled = magicField.trim().isNotEmpty(),
-                                        ) { Text("Save") }
+                                        ) { Text(stringResource(R.string.mf_save)) }
                                     }
                                 }
                             }
@@ -593,7 +628,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 IconButton(onClick = { onCopyToken(settings.serverToken) }) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy auth token")
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.mf_copy_auth_token))
                                 }
                                 OutlinedButton(
                                     onClick = { confirmRegenerate = true },
@@ -624,7 +659,7 @@ fun SettingsScreen(
                             TextButton(onClick = { showAddRoot = true }) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Add")
+                                Text(stringResource(R.string.mf_add))
                             }
                         }
                         ElevatedCard(
@@ -643,7 +678,7 @@ fun SettingsScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(root.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             Text(
-                                                if (coveredByInternal) "${root.path} · Included in Internal Storage" else root.path,
+                                                if (coveredByInternal) stringResource(R.string.mf_included_in_internal, root.path) else root.path,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2,
@@ -670,8 +705,10 @@ fun SettingsScreen(
                             Column(modifier = Modifier.padding(vertical = 6.dp)) {
                                 ToggleRow(
                                     stringResource(R.string.mf_keep_cpu_awake),
-                                    if (hasWakeLockPerm) "Prevents aggressive OEM sleep (uses more battery)"
-                                    else "Requires WAKE_LOCK permission in AndroidManifest.xml",
+                                    stringResource(
+                                        if (hasWakeLockPerm) R.string.mf_wake_lock_desc
+                                        else R.string.mf_wake_lock_missing,
+                                    ),
                                     settings.keepCpuAwake,
                                     onSetKeepCpuAwake,
                                 )
@@ -689,8 +726,28 @@ fun SettingsScreen(
                                     ) {
                                         RadioButton(selected = settings.startupMode == mode, onClick = { onSetStartupMode(mode) })
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(mode.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                stringResource(
+                                                    when (mode) {
+                                                        StartupMode.STANDARD -> R.string.mf_startup_standard_title
+                                                        StartupMode.ASSISTED -> R.string.mf_startup_assisted_title
+                                                        StartupMode.ADVANCED -> R.string.mf_startup_advanced_title
+                                                    },
+                                                ),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                stringResource(
+                                                    when (mode) {
+                                                        StartupMode.STANDARD -> R.string.mf_startup_standard_sub
+                                                        StartupMode.ASSISTED -> R.string.mf_startup_assisted_sub
+                                                        StartupMode.ADVANCED -> R.string.mf_startup_advanced_sub
+                                                    },
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
                                             if (mode == StartupMode.ASSISTED) {
                                                 Text(shizukuStatus.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                             }
@@ -772,17 +829,46 @@ fun SettingsScreen(
     if (confirmRegenerate) {
         AlertDialog(
             onDismissRequest = { confirmRegenerate = false },
-            title = { Text("Regenerate auth token?") },
-            text = {
-                Text(
-                    "Devices already paired with this phone will stop working until you pair them again " +
-                        "with a new QR code or link. The new token takes effect right away.",
-                )
-            },
+            title = { Text(stringResource(R.string.mf_regen_token_title)) },
+            text = { Text(stringResource(R.string.mf_regen_token_body)) },
             confirmButton = {
                 Button(onClick = { confirmRegenerate = false; onRegenerateToken() }) { Text(stringResource(R.string.mf_regenerate)) }
             },
             dismissButton = { TextButton(onClick = { confirmRegenerate = false }) { Text(stringResource(R.string.mf_cancel)) } },
+        )
+    }
+
+    if (rootDeniedDialog) {
+        val magiskIntent = remember(context) {
+            runCatching { context.packageManager.getLaunchIntentForPackage("com.topjohnwu.magisk") }.getOrNull()
+        }
+        AlertDialog(
+            onDismissRequest = onDismissRootDeniedDialog,
+            title = { Text(stringResource(R.string.mf_root_required_title)) },
+            text = { Text(stringResource(R.string.mf_root_required_body)) },
+            dismissButton = {
+                Row {
+                    if (magiskIntent != null) {
+                        TextButton(
+                            onClick = {
+                                onDismissRootDeniedDialog()
+                                runCatching { context.startActivity(magiskIntent) }
+                            },
+                        ) { Text(stringResource(R.string.mf_open_magisk)) }
+                    }
+                    TextButton(onClick = onDismissRootDeniedDialog) {
+                        Text(stringResource(R.string.mf_close))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDismissRootDeniedDialog()
+                        onSetRootBrowsing(true)
+                    },
+                ) { Text(stringResource(R.string.mf_retry)) }
+            },
         )
     }
 
@@ -791,20 +877,20 @@ fun SettingsScreen(
         var path by remember { mutableStateOf("/storage/emulated/0/") }
         AlertDialog(
             onDismissRequest = { showAddRoot = false },
-            title = { Text("Add shared folder") },
+            title = { Text(stringResource(R.string.mf_add_shared_folder)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = label,
                         onValueChange = { label = it },
-                        label = { Text("Label") },
+                        label = { Text(stringResource(R.string.mf_label)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = path,
                         onValueChange = { path = it },
-                        label = { Text("Absolute path") },
+                        label = { Text(stringResource(R.string.mf_absolute_path)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )

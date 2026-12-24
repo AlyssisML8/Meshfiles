@@ -38,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -116,7 +118,7 @@ fun QrScannerDialog(
                 finished = true
                 onDismiss()
             } else {
-                hint = "Not a MeshFiles pairing code ($error)"
+                hint = context.getString(R.string.mf_qr_not_meshfiles, error)
             }
         }
     }
@@ -135,16 +137,18 @@ fun QrScannerDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        if (denied) "Camera access is needed to scan the code. You can also paste the link or enter the device manually."
-                        else "Waiting for camera permission...",
+                        stringResource(
+                            if (denied) R.string.mf_qr_camera_needed
+                            else R.string.mf_qr_waiting_perm,
+                        ),
                         color = Color.White,
                         textAlign = TextAlign.Center,
                     )
                     if (denied) {
                         Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                            Text("Allow camera")
+                            Text(stringResource(R.string.mf_allow_camera))
                         }
-                        TextButton(onClick = onDismiss) { Text("Close") }
+                        TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_close)) }
                     }
                 }
             }
@@ -152,11 +156,11 @@ fun QrScannerDialog(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp),
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close scanner", tint = Color.White)
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_close_scanner), tint = Color.White)
             }
             if (granted) {
                 Text(
-                    hint ?: "Point the camera at the pairing QR code",
+                    hint ?: stringResource(R.string.mf_qr_point_hint),
                     color = Color.White,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(24.dp),

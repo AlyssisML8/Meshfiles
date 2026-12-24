@@ -3,6 +3,7 @@ package com.example.data.rust
 import android.content.Context
 import android.os.Environment
 import com.example.data.contracts.AppSettings
+import com.example.data.contracts.HomeCategory
 import com.example.data.contracts.MeshNode
 import com.example.data.contracts.SearchMode
 import com.example.data.contracts.SortField
@@ -286,12 +287,43 @@ class PreferencesStore(private val context: Context) {
         prefs.edit().putString(KEY_PINNED_FOLDERS, arr.toString()).apply()
     }
 
+    fun loadCategorySorts(): Map<HomeCategory, Pair<SortField, Boolean>> {
+        val raw = prefs.getString(KEY_CATEGORY_SORTS, null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            buildMap {
+                for (cat in HomeCategory.entries) {
+                    val o = root.optJSONObject(cat.name) ?: continue
+                    val field = runCatching {
+                        SortField.valueOf(o.optString("field", SortField.MODIFIED.name))
+                    }.getOrDefault(SortField.MODIFIED)
+                    val asc = o.optBoolean("ascending", false)
+                    put(cat, field to asc)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun saveCategorySorts(sorts: Map<HomeCategory, Pair<SortField, Boolean>>) {
+        val root = JSONObject()
+        sorts.forEach { (cat, pair) ->
+            root.put(
+                cat.name,
+                JSONObject()
+                    .put("field", pair.first.name)
+                    .put("ascending", pair.second),
+            )
+        }
+        prefs.edit().putString(KEY_CATEGORY_SORTS, root.toString()).apply()
+    }
+
     companion object {
         private const val KEY_SETTINGS = "settings_json"
         private const val KEY_PEERS = "peers_json"
         private const val KEY_ROOTS = "roots_json"
         private const val KEY_SHORTCUTS = "shortcuts_json"
         private const val KEY_PINNED_FOLDERS = "pinned_folders_json"
+        private const val KEY_CATEGORY_SORTS = "category_sorts_json"
 
         fun generateToken(): String {
             val chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"

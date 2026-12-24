@@ -112,6 +112,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val removableVolumes by vm.removableVolumes.collectAsStateWithLifecycle()
     val categoryStats by vm.categoryStats.collectAsStateWithLifecycle()
     val rootChecking by vm.rootChecking.collectAsStateWithLifecycle()
+    val rootDeniedDialog by vm.rootDeniedDialog.collectAsStateWithLifecycle()
     val recentFiles by vm.recentFiles.collectAsStateWithLifecycle()
     val categoryState by vm.category.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
@@ -158,7 +159,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             onOpenSearchAll = { vm.openSearch(SearchScope.ALL) },
                             onOpenSettings = { vm.setSettingsOpen(true) },
                             onOpenCategory = vm::openCategory,
+                            rootBrowsingEnabled = settings.rootBrowsingEnabled,
                             onOpenInternalStorage = { vm.openFolder("local", "internal") },
+                            onOpenRootStorage = { vm.openFolder("local", "root") },
                             onOpenRemovableVolume = { vol -> vm.openFolder("local", vol.id) },
                             onOpenOtherStorage = { vm.setOtherStorageOpen(true) },
                             onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
@@ -185,6 +188,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         showHiddenFiles = settings.showHiddenFiles,
                         onSwitchNode = vm::switchBrowseNode,
                         onNavigateBack = vm::navigateUp,
+                        onGoHome = vm::goHome,
                         onOpenSearchFolder = { vm.openSearch(SearchScope.FOLDER) },
                         onRefreshFolder = vm::refreshCurrentFolder,
                         onOpenFolder = vm::openFolder,
@@ -361,6 +365,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 sharedRoots = sharedRoots,
                 localPairing = localPairing,
                 rootChecking = rootChecking,
+                rootDeniedDialog = rootDeniedDialog,
+                onDismissRootDeniedDialog = vm::dismissRootDeniedDialog,
                 initialPage = if (settingsInitialTailscale) SettingsPage.TAILSCALE else SettingsPage.ROOT,
                 onClose = { vm.setSettingsOpen(false) },
                 onOpenOffline = { vm.setOfflineOpen(true) },
@@ -422,10 +428,10 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
 
     renameTarget?.let { target ->
         TextInputDialog(
-            title = "Rename",
+            title = stringResource(R.string.mf_rename),
             initial = target.name,
-            label = "New name",
-            confirmText = "Rename",
+            label = stringResource(R.string.mf_new_name),
+            confirmText = stringResource(R.string.mf_rename),
             onDismiss = { renameTarget = null },
             onConfirm = {
                 vm.renameItem(target, it)
@@ -438,10 +444,10 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         val defaultZip = vm.selectedItems().singleOrNull()?.name?.substringBeforeLast('.')
             ?.ifBlank { "archive" } ?: "archive"
         TextInputDialog(
-            title = "Compress to ZIP",
+            title = stringResource(R.string.mf_compress_title),
             initial = "$defaultZip.zip",
-            label = "Archive name",
-            confirmText = "Compress",
+            label = stringResource(R.string.mf_archive_name),
+            confirmText = stringResource(R.string.mf_compress),
             onDismiss = { compressDialogOpen = false },
             onConfirm = {
                 vm.compressSelectedToZip(it)
@@ -454,8 +460,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         if (activeNode != null) {
             val defaultDest = browseState.currentPath.ifBlank { arcPath.substringBeforeLast('/', "") }
             FolderPickerDialog(
-                title = "Extract to...",
-                confirmText = "Extract here",
+                title = stringResource(R.string.mf_extract_to),
+                confirmText = stringResource(R.string.mf_extract_here),
                 node = activeNode,
                 initialPath = defaultDest,
                 onListFolders = vm::listFoldersForPicker,
@@ -473,8 +479,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
 
     if (copyDestinationOpen && activeNode != null) {
         FolderPickerDialog(
-            title = "Copy to...",
-            confirmText = "Copy here",
+            title = stringResource(R.string.mf_copy_to_title),
+            confirmText = stringResource(R.string.mf_copy_here),
             node = activeNode,
             initialPath = browseState.currentPath,
             onListFolders = vm::listFoldersForPicker,
@@ -489,8 +495,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
 
     if (moveDestinationOpen && activeNode != null) {
         FolderPickerDialog(
-            title = "Move to...",
-            confirmText = "Move here",
+            title = stringResource(R.string.mf_move_to_title),
+            confirmText = stringResource(R.string.mf_move_here),
             node = activeNode,
             initialPath = browseState.currentPath,
             onListFolders = vm::listFoldersForPicker,

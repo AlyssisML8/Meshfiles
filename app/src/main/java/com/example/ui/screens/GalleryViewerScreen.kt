@@ -227,7 +227,7 @@ fun GalleryViewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back), tint = Color.White)
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -243,12 +243,13 @@ fun GalleryViewerScreen(
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         }
-                        StatusPill(
-                            label = if (isLocal) stringResource(R.string.mf_local) else "±$prefetchWindow",
-                            containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
-                            else StatusLoading.copy(alpha = 0.35f),
-                            contentColor = Color.White,
-                        )
+                        if (!isLocal) {
+                            StatusPill(
+                                label = "±$prefetchWindow",
+                                containerColor = StatusLoading.copy(alpha = 0.35f),
+                                contentColor = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -282,9 +283,9 @@ fun GalleryViewerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                LegendDot("Loading", StatusLoading)
-                                LegendDot("Cached", StatusCached)
-                                LegendDot("Pinned", StatusPinned)
+                                LegendDot(stringResource(R.string.mf_loading), StatusLoading)
+                                LegendDot(stringResource(R.string.mf_cached), StatusCached)
+                                LegendDot(stringResource(R.string.mf_pinned), StatusPinned)
                             }
                         }
                         Row(
@@ -664,7 +665,7 @@ private fun VideoGalleryPage(
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
                 controlsVisible = true
-                errorMessage = error.localizedMessage ?: "Unable to play this video"
+                errorMessage = error.localizedMessage ?: context.getString(R.string.mf_video_play_error)
             }
         }
         player.addListener(listener)
@@ -767,7 +768,7 @@ private fun VideoGalleryPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back), tint = Color.White)
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -783,12 +784,13 @@ private fun VideoGalleryPage(
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
-                    StatusPill(
-                        label = if (isLocal) stringResource(R.string.mf_local) else "±$prefetchWindow",
-                        containerColor = if (isLocal) Color.White.copy(alpha = 0.22f)
-                        else StatusLoading.copy(alpha = 0.35f),
-                        contentColor = Color.White,
-                    )
+                    if (!isLocal) {
+                        StatusPill(
+                            label = "±$prefetchWindow",
+                            containerColor = StatusLoading.copy(alpha = 0.35f),
+                            contentColor = Color.White,
+                        )
+                    }
                 }
             }
         }
@@ -812,7 +814,7 @@ private fun VideoGalleryPage(
                         .size(48.dp)
                         .background(Color.Black.copy(alpha = 0.5f), CircleShape),
                 ) {
-                    Icon(Icons.Rounded.Replay10, contentDescription = "Back 10 seconds", tint = Color.White)
+                    Icon(Icons.Rounded.Replay10, contentDescription = stringResource(R.string.mf_back_10s), tint = Color.White)
                 }
                 IconButton(
                     onClick = {
@@ -832,7 +834,7 @@ private fun VideoGalleryPage(
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        contentDescription = stringResource(if (isPlaying) R.string.mf_pause else R.string.mf_play),
                         tint = Color.White,
                         modifier = Modifier.size(36.dp),
                     )
@@ -847,7 +849,7 @@ private fun VideoGalleryPage(
                         .size(48.dp)
                         .background(Color.Black.copy(alpha = 0.5f), CircleShape),
                 ) {
-                    Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White)
+                    Icon(Icons.Rounded.Forward10, contentDescription = stringResource(R.string.mf_forward_10s), tint = Color.White)
                 }
             }
         }

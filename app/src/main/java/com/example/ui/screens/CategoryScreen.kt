@@ -94,6 +94,21 @@ fun CategoryScreen(
     val singleSelected = selectedItems.singleOrNull()
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+    val internalLabel = stringResource(R.string.mf_internal_storage)
+    val categoryTitle = stringResource(
+        when (state.category) {
+            com.example.data.contracts.HomeCategory.IMAGES -> R.string.mf_images
+            com.example.data.contracts.HomeCategory.VIDEOS -> R.string.mf_videos
+            com.example.data.contracts.HomeCategory.AUDIO -> R.string.mf_audio
+            com.example.data.contracts.HomeCategory.APKS -> R.string.mf_apks
+        },
+    )
+
+    // Scroll back to the top whenever the user changes ordering for this category.
+    LaunchedEffect(state.category, state.sortField, state.sortAscending) {
+        listState.scrollToItem(0)
+        gridState.scrollToItem(0)
+    }
 
     LaunchedEffect(listState, state.items.size, state.hasMore, state.gridView) {
         if (!state.gridView && state.hasMore) {
@@ -140,17 +155,17 @@ fun CategoryScreen(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                         }
                     },
                     title = {
                         Column {
-                            Text(stringResource(when (state.category) { com.example.data.contracts.HomeCategory.IMAGES -> R.string.mf_images; com.example.data.contracts.HomeCategory.VIDEOS -> R.string.mf_videos; com.example.data.contracts.HomeCategory.AUDIO -> R.string.mf_audio; com.example.data.contracts.HomeCategory.APKS -> R.string.mf_apks }), fontWeight = FontWeight.Bold)
+                            Text(categoryTitle, fontWeight = FontWeight.Bold)
                             if (!state.isLoading) {
                                 val countLabel = if (state.totalCount > state.items.size) {
-                                    "${state.items.size} / ${state.totalCount} items"
+                                    stringResource(R.string.mf_count_of_total, state.items.size, state.totalCount)
                                 } else {
-                                    FormatUtils.plural(state.items.size, "item")
+                                    "${state.items.size} ${stringResource(if (state.items.size == 1) R.string.mf_item_singular else R.string.mf_item_plural)}"
                                 }
                                 Text(
                                     countLabel,
@@ -162,11 +177,11 @@ fun CategoryScreen(
                     },
                     actions = {
                         IconButton(onClick = onSearchInCategory) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search ${state.category.label}")
+                            Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.mf_search_category, categoryTitle))
                         }
                         Box {
                             IconButton(onClick = { sortMenuOpen = true }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort")
+                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.mf_sort))
                             }
                             DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
                                 listOf(
@@ -186,7 +201,7 @@ fun CategoryScreen(
                         IconButton(onClick = onToggleGrid) {
                             Icon(
                                 if (state.gridView) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                                contentDescription = if (state.gridView) "List view" else "Grid view",
+                                contentDescription = stringResource(if (state.gridView) R.string.mf_list_view else R.string.mf_grid_view),
                             )
                         }
                     },
@@ -203,7 +218,7 @@ fun CategoryScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        state.error ?: "No ${state.category.label.lowercase()} found",
+                        state.error ?: stringResource(R.string.mf_no_category_found, categoryTitle.lowercase()),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -242,7 +257,7 @@ fun CategoryScreen(
                                 if (selected) {
                                     Icon(
                                         Icons.Rounded.CheckCircle,
-                                        contentDescription = "Selected",
+                                        contentDescription = stringResource(R.string.mf_selected),
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(30.dp),
                                     )
@@ -296,7 +311,7 @@ fun CategoryScreen(
                                     val meta = if (state.sortField == SortField.MODIFIED) {
                                         "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
                                     } else {
-                                        "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDisplayPath(item.path.substringBeforeLast('/', ""), rootLabels)}"
+                                        "${FormatUtils.formatBytes(item.sizeBytes)} · ${FormatUtils.formatDisplayPath(item.path.substringBeforeLast('/', ""), rootLabels, internalLabel)}"
                                     }
                                     Text(
                                         meta,

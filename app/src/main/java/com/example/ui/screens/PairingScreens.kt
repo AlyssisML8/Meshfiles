@@ -45,6 +45,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.example.R
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,34 +80,34 @@ fun AddDeviceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add device") },
+        title = { Text(stringResource(R.string.mf_add_device)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 AddDeviceOption(
                     icon = Icons.Rounded.QrCodeScanner,
-                    title = "Scan QR code",
-                    subtitle = "Scan the code shown on the other phone",
+                    title = stringResource(R.string.mf_scan_qr_title),
+                    subtitle = stringResource(R.string.mf_scan_qr_sub),
                     tag = "add_device_scan",
                     onClick = onScanQr,
                 )
                 AddDeviceOption(
                     icon = Icons.Rounded.ContentPaste,
-                    title = "Paste pairing link",
-                    subtitle = "A meshfiles://pair link you were sent",
+                    title = stringResource(R.string.mf_paste_link_title),
+                    subtitle = stringResource(R.string.mf_paste_link_sub),
                     tag = "add_device_paste",
                     onClick = onPasteLink,
                 )
                 AddDeviceOption(
                     icon = Icons.Rounded.Keyboard,
-                    title = "Enter manually",
-                    subtitle = "Host or IP, port, name and token",
+                    title = stringResource(R.string.mf_manual_title),
+                    subtitle = stringResource(R.string.mf_manual_sub),
                     tag = "add_device_manual",
                     onClick = onManual,
                 )
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
     )
 }
 
@@ -152,7 +154,7 @@ fun PastePairingLinkDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Paste pairing link") },
+        title = { Text(stringResource(R.string.mf_paste_link_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -161,7 +163,7 @@ fun PastePairingLinkDialog(
                         text = it
                         error = null
                     },
-                    label = { Text("Pairing link") },
+                    label = { Text(stringResource(R.string.mf_pairing_link)) },
                     placeholder = { Text("meshfiles://pair?...") },
                     minLines = 3,
                     maxLines = 5,
@@ -176,13 +178,13 @@ fun PastePairingLinkDialog(
                             text = pasted
                             error = null
                         } else {
-                            error = "The clipboard is empty"
+                            error = context.getString(R.string.mf_clipboard_empty)
                         }
                     },
                 ) {
                     Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Paste from clipboard")
+                    Text(stringResource(R.string.mf_paste_clipboard))
                 }
             }
         },
@@ -195,9 +197,9 @@ fun PastePairingLinkDialog(
                 },
                 enabled = text.isNotBlank(),
                 modifier = Modifier.testTag("pair_link_continue"),
-            ) { Text("Continue") }
+            ) { Text(stringResource(R.string.mf_continue)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
     )
 }
 
@@ -225,7 +227,7 @@ fun ManualPairingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Enter device manually") },
+        title = { Text(stringResource(R.string.mf_enter_manual_title)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -234,29 +236,29 @@ fun ManualPairingDialog(
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it.trim(); error = null },
-                    label = { Text("MagicDNS name or Tailscale IP") },
-                    placeholder = { Text("100.x.y.z or phone.tail1234.ts.net") },
+                    label = { Text(stringResource(R.string.mf_magicdns_or_ip)) },
+                    placeholder = { Text("100.x.y.z / phone.tail1234.ts.net") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_address_input"),
                 )
                 OutlinedTextField(
                     value = port,
                     onValueChange = { port = it.filter(Char::isDigit).take(5); error = null },
-                    label = { Text("Port") },
+                    label = { Text(stringResource(R.string.mf_port)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_port_input"),
                 )
                 OutlinedTextField(
                     value = alias,
                     onValueChange = { alias = it; error = null },
-                    label = { Text("Name (optional)") },
+                    label = { Text(stringResource(R.string.mf_name_optional)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_alias_input"),
                 )
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it.trim(); error = null },
-                    label = { Text("Auth token") },
+                    label = { Text(stringResource(R.string.mf_auth_token)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("manual_token_input"),
                 )
@@ -274,9 +276,9 @@ fun ManualPairingDialog(
                 },
                 enabled = address.isNotBlank() && port.isNotBlank() && token.isNotBlank(),
                 modifier = Modifier.testTag("manual_continue"),
-            ) { Text("Continue") }
+            ) { Text(stringResource(R.string.mf_continue)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
     )
 }
 
@@ -316,23 +318,25 @@ fun PairingConfirmDialog(
         outcome !is ProbeOutcome.Unauthorized &&
         conflict !is PairingConflict.OwnDevice &&
         alias.isNotBlank()
-    val confirmLabel = when {
-        replacing && offline -> "Replace offline"
-        replacing -> "Replace"
-        offline -> "Save offline"
-        else -> "Save"
-    }
+    val confirmLabel = stringResource(
+        when {
+            replacing && offline -> R.string.mf_replace_offline
+            replacing -> R.string.mf_replace
+            offline -> R.string.mf_save_offline
+            else -> R.string.mf_save
+        },
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add device") },
+        title = { Text(stringResource(R.string.mf_add_device)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    "Only add devices you own or trust. Nothing is saved until you confirm.",
+                    stringResource(R.string.mf_pair_trust_note),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -342,13 +346,13 @@ fun PairingConfirmDialog(
                         alias = it.take(64)
                         aliasEdited = true
                     },
-                    label = { Text("Device name") },
+                    label = { Text(stringResource(R.string.mf_device_name)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("pair_alias_input"),
                 )
-                link.host?.let { PairInfoRow("MagicDNS", it) }
+                link.host?.let { PairInfoRow(stringResource(R.string.mf_magicdns), it) }
                 link.ip?.let { PairInfoRow("IP", it) }
-                PairInfoRow("Port", link.port.toString())
+                PairInfoRow(stringResource(R.string.mf_port), link.port.toString())
                 ProbeStatus(outcome)
                 ConflictNotice(conflict)
             }
@@ -363,9 +367,9 @@ fun PairingConfirmDialog(
         dismissButton = {
             Row {
                 if (outcome is ProbeOutcome.Unreachable || outcome is ProbeOutcome.Unauthorized) {
-                    TextButton(onClick = onRetry) { Text("Retry") }
+                    TextButton(onClick = onRetry) { Text(stringResource(R.string.mf_retry)) }
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) }
             }
         },
     )
@@ -396,20 +400,20 @@ private fun ProbeStatus(outcome: ProbeOutcome?) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-            Text("Checking connection...", style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(R.string.mf_checking_connection), style = MaterialTheme.typography.bodySmall)
         }
 
         is ProbeOutcome.Reachable -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val name = outcome.health.alias?.let { "$it · " }.orEmpty()
             Text(
-                "Connected · $name${outcome.health.latencyMs} ms",
+                stringResource(R.string.mf_connected_latency, name, outcome.health.latencyMs),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = StatusOnline,
             )
             if (outcome.usedFallback) {
                 Text(
-                    "The MagicDNS name did not answer, so this device was reached by its IP.",
+                    stringResource(R.string.mf_magicdns_fallback_note),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -417,22 +421,20 @@ private fun ProbeStatus(outcome: ProbeOutcome?) {
         }
 
         is ProbeOutcome.Unauthorized -> Text(
-            "The device rejected this token. The link may be out of date, for example after the token " +
-                "was regenerated. Scan a fresh code from that device.",
+            stringResource(R.string.mf_token_rejected_note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
 
         is ProbeOutcome.Unreachable -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                "Can't reach this device right now.",
+                stringResource(R.string.mf_cant_reach_title),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.error,
             )
             Text(
-                "Check that Tailscale is connected on both phones and that Share this device is on. " +
-                    "You can still save it now and it will connect once it is reachable.",
+                stringResource(R.string.mf_cant_reach_body),
                 style = MaterialTheme.typography.bodySmall,
             )
             outcome.attempts.forEach { attempt ->
@@ -450,14 +452,12 @@ private fun ProbeStatus(outcome: ProbeOutcome?) {
 private fun ConflictNotice(conflict: PairingConflict?) {
     val message = when (conflict) {
         null -> return
-        is PairingConflict.OwnDevice -> "This is this phone's own pairing link, so there is nothing to add."
+        is PairingConflict.OwnDevice -> stringResource(R.string.mf_conflict_own)
         is PairingConflict.ExistingPeer -> when (conflict.reason) {
             ConflictReason.SAME_ADDRESS ->
-                "${conflict.peer.alias} is already in your devices at this address. " +
-                    "Replace updates its address and token."
+                stringResource(R.string.mf_conflict_same_addr, conflict.peer.alias)
             ConflictReason.SAME_ALIAS ->
-                "A device named ${conflict.peer.alias} already exists (${conflict.peer.address}). " +
-                    "Replace updates it to this address and token, or change the name above to add a separate device."
+                stringResource(R.string.mf_conflict_same_alias, conflict.peer.alias, conflict.peer.address)
         }
     }
     val isError = conflict is PairingConflict.OwnDevice
@@ -494,7 +494,7 @@ fun ShowPairingQrDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Pair another device") },
+        title = { Text(stringResource(R.string.mf_pair_another_title)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -515,7 +515,7 @@ fun ShowPairingQrDialog(
                                     .clip(RoundedCornerShape(12.dp)),
                             )
                         } else {
-                            Text("Could not draw the QR code. Use Copy link instead.", color = MaterialTheme.colorScheme.error)
+                            Text(stringResource(R.string.mf_qr_draw_error), color = MaterialTheme.colorScheme.error)
                         }
                         Text(
                             pairing.link.alias,
@@ -523,20 +523,20 @@ fun ShowPairingQrDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            pairing.link.host?.let { PairInfoRow("MagicDNS", it) }
+                            pairing.link.host?.let { PairInfoRow(stringResource(R.string.mf_magicdns), it) }
                             pairing.link.ip?.let { PairInfoRow("IP", it) }
-                            PairInfoRow("Port", pairing.link.port.toString())
+                            PairInfoRow(stringResource(R.string.mf_port), pairing.link.port.toString())
                         }
                         HostSourceNote(pairing.hostSource, state.resolvingHost)
                         if (!serverRunning) {
                             Text(
-                                "Share this device is off. Turn it on so the other phone can connect.",
+                                stringResource(R.string.mf_server_off_qr_warn),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
                         Text(
-                            "This code contains your auth token. Only show it to devices you want to pair.",
+                            stringResource(R.string.mf_qr_token_warn),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -547,11 +547,11 @@ fun ShowPairingQrDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text("Detecting Tailscale address...", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.mf_detecting_ts), style = MaterialTheme.typography.bodySmall)
                     }
 
                     else -> Text(
-                        state.unavailableReason ?: "The pairing link is not available.",
+                        state.unavailableReason ?: stringResource(R.string.mf_pairing_unavailable),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -563,20 +563,22 @@ fun ShowPairingQrDialog(
                 onClick = onCopyLink,
                 enabled = state.pairing != null,
                 modifier = Modifier.testTag("pair_qr_copy"),
-            ) { Text("Copy link") }
+            ) { Text(stringResource(R.string.mf_copy_link)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_close)) } },
     )
 }
 
 @Composable
 private fun HostSourceNote(source: HostSource, resolving: Boolean) {
-    val text = when {
-        source == HostSource.USER_SET -> "MagicDNS name from Settings."
-        source == HostSource.REVERSE_DNS -> "MagicDNS name detected automatically."
-        resolving -> "Looking up the MagicDNS name..."
-        else -> "Tailscale IP only. The other phone will connect by IP."
-    }
+    val text = stringResource(
+        when {
+            source == HostSource.USER_SET -> R.string.mf_host_src_user
+            source == HostSource.REVERSE_DNS -> R.string.mf_host_src_ptr
+            resolving -> R.string.mf_host_src_resolving
+            else -> R.string.mf_host_src_ip_only
+        },
+    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -602,10 +604,11 @@ fun QrCodeImage(
     modifier: Modifier = Modifier,
     quietModules: Int = 4,
 ) {
+    val qrCd = stringResource(R.string.mf_qr_cd)
     Canvas(
         modifier = modifier
             .aspectRatio(1f)
-            .semantics { contentDescription = "Pairing QR code" },
+            .semantics { contentDescription = qrCd },
     ) {
         val totalModules = matrix.size + 2 * quietModules
         val module = floor(size.minDimension / totalModules).coerceAtLeast(1f)

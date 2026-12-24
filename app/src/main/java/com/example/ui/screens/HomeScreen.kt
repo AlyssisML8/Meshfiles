@@ -10,13 +10,14 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,10 +27,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Folder
@@ -42,7 +43,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -100,7 +101,9 @@ fun HomeScreen(
     onOpenSearchAll: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCategory: (HomeCategory) -> Unit,
+    rootBrowsingEnabled: Boolean = false,
     onOpenInternalStorage: () -> Unit,
+    onOpenRootStorage: () -> Unit = {},
     onOpenRemovableVolume: (RemovableVolume) -> Unit,
     onOpenOtherStorage: () -> Unit,
     onOpenShortcut: (PinnedShortcut) -> Unit,
@@ -197,6 +200,53 @@ fun HomeScreen(
                 }
             }
 
+            // Compact Recent files strip (only shown when recent files exist)
+            if (recentFiles.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            stringResource(R.string.mf_recent),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(recentFiles, key = { it.key }) { item ->
+                                val thumbUrl = when {
+                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
+                                    item.category == MediaCategory.Videos ||
+                                        item.category == MediaCategory.Audio ||
+                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
+                                        resolveMediaUrl(item)
+                                    else -> ""
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .width(92.dp)
+                                        .clickable { onOpenRecentFile(item) },
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FileThumbnail(
+                                        item = item,
+                                        url = thumbUrl,
+                                        headers = emptyMap(),
+                                        modifier = Modifier
+                                            .size(92.dp)
+                                            .clip(RoundedCornerShape(14.dp)),
+                                    )
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Categories (2x2 Google Files style)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -250,53 +300,6 @@ fun HomeScreen(
                 }
             }
 
-            // Compact Recent files strip (only shown when recent files exist)
-            if (recentFiles.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            stringResource(R.string.mf_recent),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(recentFiles, key = { it.key }) { item ->
-                                val thumbUrl = when {
-                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
-                                    item.category == MediaCategory.Videos ||
-                                        item.category == MediaCategory.Audio ||
-                                        (item.isLocal && item.name.endsWith(".pdf", ignoreCase = true)) ->
-                                        resolveMediaUrl(item)
-                                    else -> ""
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .width(92.dp)
-                                        .clickable { onOpenRecentFile(item) },
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    FileThumbnail(
-                                        item = item,
-                                        url = thumbUrl,
-                                        headers = emptyMap(),
-                                        modifier = Modifier
-                                            .size(92.dp)
-                                            .clip(RoundedCornerShape(14.dp)),
-                                    )
-                                    Text(
-                                        text = item.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 2.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // Storage devices
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -308,57 +311,181 @@ fun HomeScreen(
                     val used = localNode?.storageUsedBytes ?: 0L
                     val total = localNode?.storageTotalBytes ?: 0L
                     val ratio = if (total > 0L) (used.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                    ElevatedCard(
-                        onClick = onOpenInternalStorage,
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                        modifier = Modifier.fillMaxWidth().testTag("home_internal_storage"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                    if (rootBrowsingEnabled) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ElevatedCard(
+                                onClick = onOpenInternalStorage,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.elevatedCardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("home_internal_storage"),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(44.dp),
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Smartphone,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(10.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(38.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.Smartphone,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
                                     Text(
                                         stringResource(R.string.mf_internal_storage),
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        if (total > 0L) "${FormatUtils.formatBytes(used)} used of ${FormatUtils.formatBytes(total)}"
-                                        else stringResource(R.string.mf_tap_to_browse),
-                                        style = MaterialTheme.typography.bodySmall,
+                                        if (total > 0L) {
+                                            stringResource(
+                                                R.string.mf_storage_used_short,
+                                                FormatUtils.formatBytes(used),
+                                                FormatUtils.formatBytes(total),
+                                            )
+                                        } else {
+                                            stringResource(R.string.mf_tap_to_browse)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (total > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { ratio },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(4.dp)),
+                                        )
+                                    }
+                                }
+                            }
+                            ElevatedCard(
+                                onClick = onOpenRootStorage,
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.elevatedCardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .testTag("home_root_storage"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        modifier = Modifier.size(38.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.AdminPanelSettings,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "${stringResource(R.string.mf_root_storage)} (/)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        stringResource(R.string.mf_system_files),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Icon(
-                                    Icons.Rounded.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
-                            if (total > 0L) {
-                                LinearProgressIndicator(
-                                    progress = { ratio },
-                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                                )
+                        }
+                    } else {
+                        ElevatedCard(
+                            onClick = onOpenInternalStorage,
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                            modifier = Modifier.fillMaxWidth().testTag("home_internal_storage"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Smartphone,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            stringResource(R.string.mf_internal_storage),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            if (total > 0L) {
+                                                stringResource(
+                                                    R.string.mf_storage_used_of,
+                                                    FormatUtils.formatBytes(used),
+                                                    FormatUtils.formatBytes(total),
+                                                )
+                                            } else {
+                                                stringResource(R.string.mf_tap_to_browse)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (total > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { ratio },
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                    )
+                                }
                             }
                         }
                     }
@@ -384,8 +511,12 @@ fun HomeScreen(
                                 title = stringResource(R.string.mf_other_storage),
                                 subtitle = when {
                                     remotePeerCount == 0 -> stringResource(R.string.mf_paired_devices)
-                                    onlinePeerCount > 0 -> "$onlinePeerCount/$remotePeerCount online"
-                                    else -> "$remotePeerCount paired · offline"
+                                    onlinePeerCount > 0 -> stringResource(
+                                        R.string.mf_peers_online_count,
+                                        onlinePeerCount,
+                                        remotePeerCount,
+                                    )
+                                    else -> stringResource(R.string.mf_peers_paired_offline, remotePeerCount)
                                 },
                                 icon = Icons.Rounded.Hub,
                                 modifier = mod.testTag("home_other_storage"),
@@ -412,6 +543,7 @@ fun HomeScreen(
             if (shortcuts.isNotEmpty()) {
                 val localShortcuts = shortcuts.filter { it.nodeId == "local" }
                 val remoteShortcuts = shortcuts.filter { it.nodeId != "local" }
+                val internalLabel = stringResource(R.string.mf_internal_storage)
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -427,20 +559,12 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                localShortcuts.forEach { sc ->
-                                    AssistChip(
-                                        onClick = { onOpenShortcut(sc) },
-                                        label = { Text(sc.label, maxLines = 1) },
-                                        leadingIcon = {
-                                            Icon(Icons.Rounded.Smartphone, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        },
-                                    )
-                                }
-                            }
+                            HomeShortcutsCard(
+                                shortcuts = localShortcuts,
+                                internalLabel = internalLabel,
+                                isRemote = false,
+                                onOpenShortcut = onOpenShortcut,
+                            )
                         }
                         if (remoteShortcuts.isNotEmpty()) {
                             if (localShortcuts.isNotEmpty()) {
@@ -450,20 +574,12 @@ fun HomeScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                remoteShortcuts.forEach { sc ->
-                                    AssistChip(
-                                        onClick = { onOpenShortcut(sc) },
-                                        label = { Text("${sc.label} · ${sc.nodeAlias}", maxLines = 1) },
-                                        leadingIcon = {
-                                            Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        },
-                                    )
-                                }
-                            }
+                            HomeShortcutsCard(
+                                shortcuts = remoteShortcuts,
+                                internalLabel = internalLabel,
+                                isRemote = true,
+                                onOpenShortcut = onOpenShortcut,
+                            )
                         }
                     }
                 }
@@ -484,7 +600,7 @@ private fun CategoryTile(
     val subtitle = when {
         stat == null -> stringResource(R.string.mf_browse)
         stat.sizeBytes > 0L -> "${FormatUtils.formatBytes(stat.sizeBytes)} · ${stat.count}"
-        else -> FormatUtils.plural(stat.count, "item")
+        else -> "${stat.count} ${stringResource(if (stat.count == 1) R.string.mf_item_singular else R.string.mf_item_plural)}"
     }
     ElevatedCard(
         onClick = onClick,
@@ -554,6 +670,80 @@ private fun StorageMiniCard(
             }
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+
+@Composable
+private fun HomeShortcutsCard(
+    shortcuts: List<PinnedShortcut>,
+    internalLabel: String,
+    isRemote: Boolean,
+    onOpenShortcut: (PinnedShortcut) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            shortcuts.forEachIndexed { index, sc ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenShortcut(sc) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isRemote) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isRemote) Icons.Rounded.Hub else Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = if (isRemote) MaterialTheme.colorScheme.onSecondaryContainer
+                                else MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = sc.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val disp = FormatUtils.formatDisplayPath(sc.path, internalLabel = internalLabel)
+                        Text(
+                            text = if (isRemote) "${sc.nodeAlias} · $disp" else disp,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (index < shortcuts.lastIndex) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(start = 62.dp, end = 14.dp),
+                    )
+                }
+            }
         }
     }
 }

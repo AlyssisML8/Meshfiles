@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.compose.animation.core.animateFloatAsState
@@ -140,19 +147,19 @@ fun StatusPill(
 fun NodeStatusPill(node: MeshNode, modifier: Modifier = Modifier) {
     when {
         node.isLocal -> StatusPill(
-            label = "Local",
+            label = stringResource(R.string.mf_local),
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = modifier,
         )
         node.isOnline -> StatusPill(
-            label = node.latencyMs?.let { "$it ms" } ?: "Online",
+            label = node.latencyMs?.let { "$it ms" } ?: stringResource(R.string.mf_online),
             containerColor = StatusOnline.copy(alpha = 0.16f),
             contentColor = StatusOnline,
             modifier = modifier,
         )
         else -> StatusPill(
-            label = "Offline",
+            label = stringResource(R.string.mf_offline),
             containerColor = StatusOffline.copy(alpha = 0.14f),
             contentColor = StatusOffline,
             modifier = modifier,
@@ -340,11 +347,12 @@ fun SelectionTopAppBar(
 ) {
     val selectedFolders = selectedItems.count { it.isDirectory }
     val selectedFileBytes = selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+    val folderWord = stringResource(if (selectedFolders == 1) R.string.mf_folder_singular else R.string.mf_folder_plural)
     val subtitle = when {
         selectedFolders > 0 && selectedItems.size > selectedFolders ->
-            "${FormatUtils.formatBytes(selectedFileBytes)} · ${FormatUtils.plural(selectedFolders, "folder")}"
+            "${FormatUtils.formatBytes(selectedFileBytes)} · $selectedFolders $folderWord"
         selectedFolders > 0 ->
-            FormatUtils.plural(selectedFolders, "folder")
+            "$selectedFolders $folderWord"
         else -> FormatUtils.formatBytes(selectedFileBytes)
     }
     var menuOpen by remember { mutableStateOf(false) }
@@ -352,12 +360,12 @@ fun SelectionTopAppBar(
     TopAppBar(
         navigationIcon = {
             IconButton(onClick = onClearSelection) {
-                Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_cancel_selection))
             }
         },
         title = {
             Column {
-                Text("$selectedCount selected", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.mf_selected_count, selectedCount), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -371,16 +379,16 @@ fun SelectionTopAppBar(
                 onClick = onSelectAll,
                 modifier = Modifier.testTag(selectAllTestTag),
             ) {
-                Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                Icon(Icons.Rounded.SelectAll, contentDescription = stringResource(R.string.mf_select_all))
             }
             if (onDelete != null) {
                 IconButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Delete selected")
+                    Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.mf_delete_selected))
                 }
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                    Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.mf_more_actions))
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     menuItems { menuOpen = false }
@@ -398,6 +406,7 @@ fun PeerEditorDialog(
     onSave: (MeshNode) -> Unit,
     onDelete: ((String) -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var alias by remember { mutableStateOf(initial.alias) }
     var address by remember { mutableStateOf(initial.address) }
@@ -407,15 +416,17 @@ fun PeerEditorDialog(
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
 
+    var testOk by remember { mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit peer") },
+        title = { Text(stringResource(R.string.mf_edit_peer)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = alias,
                     onValueChange = { alias = it },
-                    label = { Text("Device alias") },
+                    label = { Text(stringResource(R.string.mf_device_alias)) },
                     placeholder = { Text("other-phone") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_alias_input"),
@@ -423,22 +434,22 @@ fun PeerEditorDialog(
                 OutlinedTextField(
                     value = portStr,
                     onValueChange = { portStr = it.filter(Char::isDigit).take(5) },
-                    label = { Text("Port") },
+                    label = { Text(stringResource(R.string.mf_port)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it.trim() },
-                    label = { Text("MagicDNS or Tailscale IP") },
-                    placeholder = { Text("100.x.y.z or other-phone.tail1234.ts.net") },
+                    label = { Text(stringResource(R.string.mf_magicdns_or_ip)) },
+                    placeholder = { Text("100.x.y.z / other-phone.tail1234.ts.net") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_address_input"),
                 )
                 OutlinedTextField(
                     value = token,
                     onValueChange = { token = it.trim() },
-                    label = { Text("Shared auth token") },
+                    label = { Text(stringResource(R.string.mf_shared_auth_token)) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("peer_token_input"),
                 )
@@ -447,7 +458,7 @@ fun PeerEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Rooted Magisk daemon", style = MaterialTheme.typography.bodyMedium)
+                    Text(stringResource(R.string.mf_rooted_magisk_daemon), style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = isRooted, onCheckedChange = { isRooted = it })
                 }
                 OutlinedButton(
@@ -455,15 +466,19 @@ fun PeerEditorDialog(
                         val port = portStr.toIntOrNull() ?: 8440
                         testing = true
                         testResult = null
+                        testOk = false
                         scope.launch {
                             val res = onTest(address, port, token)
                             testing = false
                             testResult = res.fold(
                                 onSuccess = { live ->
+                                    testOk = true
                                     if (alias.isBlank()) alias = live.alias
-                                    "Connected · ${live.latencyMs ?: 0} ms · ${live.indexCount} indexed"
+                                    context.getString(R.string.mf_connected_stats, live.latencyMs ?: 0, live.indexCount)
                                 },
-                                onFailure = { err -> "Failed: ${err.message}" },
+                                onFailure = { err ->
+                                    context.getString(R.string.mf_failed_fmt, err.message.orEmpty())
+                                },
                             )
                         }
                     },
@@ -474,13 +489,13 @@ fun PeerEditorDialog(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("Test connection")
+                    Text(stringResource(R.string.mf_test_connection))
                 }
                 testResult?.let { msg ->
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (msg.startsWith("Connected")) StatusOnline else MaterialTheme.colorScheme.error,
+                        color = if (testOk) StatusOnline else MaterialTheme.colorScheme.error,
                     )
                 }
             }
@@ -489,10 +504,10 @@ fun PeerEditorDialog(
             Row {
                 if (onDelete != null && !initial.isLocal) {
                     TextButton(onClick = { onDelete(initial.id); onDismiss() }) {
-                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.mf_remove), color = MaterialTheme.colorScheme.error)
                     }
                 }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) }
             }
         },
         confirmButton = {
@@ -507,7 +522,7 @@ fun PeerEditorDialog(
                             port = port,
                             authToken = token.trim(),
                             isRooted = isRooted,
-                            isOnline = testResult?.startsWith("Connected") == true || initial.isOnline,
+                            isOnline = testOk || initial.isOnline,
                         )
                     )
                     onDismiss()
@@ -515,7 +530,7 @@ fun PeerEditorDialog(
                 enabled = address.isNotBlank(),
                 modifier = Modifier.testTag("peer_save_button"),
             ) {
-                Text("Save")
+                Text(stringResource(R.string.mf_save))
             }
         },
     )
@@ -523,26 +538,124 @@ fun PeerEditorDialog(
 
 @Composable
 fun FileInfoDialog(item: FileItem, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val internalLabel = stringResource(R.string.mf_internal_storage)
+    val displayPath = remember(item.path, internalLabel) {
+        FormatUtils.formatDisplayPath(item.path, internalLabel = internalLabel)
+    }
+    val copyTarget = remember(item.absoluteLocalPath, displayPath) {
+        item.absoluteLocalPath?.takeIf { it.isNotBlank() } ?: displayPath
+    }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_800L)
+            copied = false
+        }
+    }
+
+    val deviceValue = if (item.isLocal) stringResource(R.string.mf_this_device) else item.nodeAlias
+    val typeValue = if (item.isDirectory) stringResource(R.string.mf_folder_word) else item.mimeType
+    val sizeValue = if (item.isDirectory) {
+        item.childCount?.let { count ->
+            val word = stringResource(if (count == 1) R.string.mf_item_singular else R.string.mf_item_plural)
+            "$count $word"
+        } ?: stringResource(R.string.mf_folder_word)
+    } else {
+        FormatUtils.formatBytesDetailed(item.sizeBytes)
+    }
+    val modifiedValue = remember(item.modifiedEpochMs) { FormatUtils.formatDateTime(item.modifiedEpochMs) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = item.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (item.isDirectory) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                } else {
+                    FileTypeBadge(item = item, modifier = Modifier.size(44.dp))
+                }
+                SelectionContainer(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoRow(stringResource(R.string.mf_info_device), if (item.isLocal) "${item.nodeAlias} (Local)" else item.nodeAlias)
-                InfoRow(stringResource(R.string.mf_info_path), FormatUtils.formatDisplayPath(item.path))
-                InfoRow(stringResource(R.string.mf_info_type), if (item.isDirectory) "Folder" else item.mimeType)
-                InfoRow(
-                    stringResource(R.string.mf_info_size),
-                    if (item.isDirectory) item.childCount?.let { FormatUtils.plural(it, "item") } ?: "Folder"
-                    else FormatUtils.formatBytes(item.sizeBytes),
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                SelectionContainer {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        InfoRow(stringResource(R.string.mf_info_device), deviceValue)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                        InfoRow(stringResource(R.string.mf_info_path), displayPath)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                        InfoRow(stringResource(R.string.mf_info_type), typeValue)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                        InfoRow(stringResource(R.string.mf_info_size), sizeValue)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                        )
+                        InfoRow(stringResource(R.string.mf_info_modified), modifiedValue)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("path", copyTarget))
+                    copied = true
+                },
+            ) {
+                Icon(
+                    imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
                 )
-                InfoRow(stringResource(R.string.mf_info_modified), FormatUtils.formatDate(item.modifiedEpochMs))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(if (copied) R.string.mf_copied else R.string.mf_copy_path))
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.mf_close))
+            }
         },
     )
 }
@@ -564,6 +677,9 @@ fun FolderPickerDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var newFolderOpen by remember { mutableStateOf(false) }
+    val internalLabel = stringResource(R.string.mf_internal_storage)
+    val nodeDisplayName = if (node.isLocal) stringResource(R.string.mf_this_device) else node.alias
+    val loadErrFallback = stringResource(R.string.mf_unable_load_folders)
 
     LaunchedEffect(node.id, currentPath, refreshTick) {
         loading = true
@@ -572,7 +688,7 @@ fun FolderPickerDialog(
             .onSuccess { folders = it }
             .onFailure {
                 folders = emptyList()
-                error = it.message ?: "Unable to load folders"
+                error = it.message ?: loadErrFallback
             }
         loading = false
     }
@@ -592,12 +708,12 @@ fun FolderPickerDialog(
                         enabled = currentPath.isNotEmpty(),
                         modifier = Modifier.size(36.dp),
                     ) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_up))
                     }
                     Text(
-                        text = if (currentPath.isEmpty()) node.alias else {
-                            val disp = FormatUtils.formatDisplayPath(currentPath)
-                            if (disp.startsWith("/")) "${node.alias} $disp" else "${node.alias} / $disp"
+                        text = if (currentPath.isEmpty()) nodeDisplayName else {
+                            val disp = FormatUtils.formatDisplayPath(currentPath, internalLabel = internalLabel)
+                            if (disp.startsWith("/")) "$nodeDisplayName $disp" else "$nodeDisplayName / $disp"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
@@ -609,7 +725,7 @@ fun FolderPickerDialog(
                             onClick = { newFolderOpen = true },
                             modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = stringResource(R.string.mf_new_folder))
                         }
                     }
                 }
@@ -628,7 +744,7 @@ fun FolderPickerDialog(
                             modifier = Modifier.align(Alignment.Center),
                         )
                         folders.isEmpty() -> Text(
-                            text = "No subfolders here",
+                            text = stringResource(R.string.mf_no_subfolders),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.Center),
@@ -669,7 +785,7 @@ fun FolderPickerDialog(
                 }
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
         confirmButton = {
             Button(
                 onClick = { onConfirm(currentPath) },
@@ -683,10 +799,10 @@ fun FolderPickerDialog(
 
     if (newFolderOpen && onCreateFolder != null) {
         TextInputDialog(
-            title = "New folder",
+            title = stringResource(R.string.mf_new_folder),
             initial = "",
-            label = "Folder name",
-            confirmText = "Create",
+            label = stringResource(R.string.mf_folder_name),
+            confirmText = stringResource(R.string.mf_create),
             onDismiss = { newFolderOpen = false },
             onConfirm = { folderName ->
                 newFolderOpen = false
@@ -709,15 +825,19 @@ fun ConfirmDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val itemWord = stringResource(if (count == 1) R.string.mf_item_singular else R.string.mf_item_plural)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete ${FormatUtils.plural(count, "item")}?") },
+        title = { Text(stringResource(R.string.mf_delete_confirm_title, "$count $itemWord")) },
         text = {
             Text(
-                "This will permanently remove the selected ${if (count == 1) "item" else "items"} from storage.",
+                stringResource(
+                    if (count == 1) R.string.mf_delete_confirm_body_one
+                    else R.string.mf_delete_confirm_body_many,
+                ),
             )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
         confirmButton = {
             Button(
                 onClick = onConfirm,
@@ -727,7 +847,7 @@ fun ConfirmDeleteDialog(
                 ),
                 modifier = Modifier.testTag("confirm_delete_button"),
             ) {
-                Text("Delete")
+                Text(stringResource(R.string.mf_delete))
             }
         },
     )
@@ -735,25 +855,21 @@ fun ConfirmDeleteDialog(
 
 @Composable
 private fun InfoRow(label: String, value: String) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(68.dp),
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }

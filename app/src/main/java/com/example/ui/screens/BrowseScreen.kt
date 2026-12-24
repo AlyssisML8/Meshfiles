@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,7 +93,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +132,7 @@ fun BrowseScreen(
     showHiddenFiles: Boolean,
     onSwitchNode: (MeshNode) -> Unit,
     onNavigateBack: () -> Boolean,
+    onGoHome: () -> Unit = {},
     onOpenSearchFolder: () -> Unit,
     onRefreshFolder: () -> Unit,
     onOpenFolder: (String, String) -> Unit,
@@ -162,6 +167,8 @@ fun BrowseScreen(
     onClearPendingScroll: () -> Unit = {},
 ) {
     val isLocal = node?.isLocal == true
+    val haptic = LocalHapticFeedback.current
+    val internalLabel = stringResource(R.string.mf_internal_storage)
     var sortSheetOpen by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
     var deviceMenuOpen by remember { mutableStateOf(false) }
@@ -235,11 +242,11 @@ fun BrowseScreen(
                         val arc = state.archivePath
                         if (arc != null) {
                             DropdownMenuItem(
-                                text = { Text("Extract selected…") },
+                                text = { Text(stringResource(R.string.mf_extract_selected)) },
                                 onClick = { dismiss(); onExtractArchive(arc, selectedItems.map { it.path }) },
                             )
                             DropdownMenuItem(
-                                text = { Text("Extract all…") },
+                                text = { Text(stringResource(R.string.mf_extract_all)) },
                                 onClick = { dismiss(); onExtractArchive(arc, null) },
                             )
                         } else {
@@ -253,11 +260,11 @@ fun BrowseScreen(
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_compress_zip)) }, onClick = { dismiss(); onCompressSelected() })
                             if (singleSelected != null && !singleSelected.isDirectory && isExplorableArchiveName(singleSelected.name)) {
                                 DropdownMenuItem(
-                                    text = { Text("Explore contents") },
+                                    text = { Text(stringResource(R.string.mf_explore_contents)) },
                                     onClick = { dismiss(); onClearSelection(); onOpenArchive(singleSelected, "") },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Extract to…") },
+                                    text = { Text(stringResource(R.string.mf_extract_to)) },
                                     onClick = { dismiss(); onExtractArchive(singleSelected.path, null) },
                                 )
                             }
@@ -283,14 +290,40 @@ fun BrowseScreen(
             } else {
                 TopAppBar(
                     navigationIcon = {
-                        IconButton(onClick = { onNavigateBack() }) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { onNavigateBack() },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onGoHome()
+                                    },
+                                )
+                                .testTag("browse_back_button"),
+                        ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = if (state.currentPath.isEmpty() && !state.isInArchive) "Back to Home" else "Parent folder",
+                                contentDescription = stringResource(
+                                    if (state.currentPath.isEmpty() && !state.isInArchive) {
+                                        R.string.mf_back_to_home
+                                    } else {
+                                        R.string.mf_parent_folder
+                                    },
+                                ),
                             )
                         }
                     },
                     title = {
+                        val thisDeviceLabel = stringResource(R.string.mf_this_device)
+                        val titleLabel = when {
+                            node == null -> stringResource(R.string.mf_browse)
+                            node.isLocal -> thisDeviceLabel
+                            else -> node.alias
+                        }
                         Box {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -301,28 +334,28 @@ fun BrowseScreen(
                                     .testTag("browse_device_switcher"),
                             ) {
                                 Text(
-                                    text = node?.alias ?: "Browse",
+                                    text = titleLabel,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
-                                Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Switch device", modifier = Modifier.size(20.dp))
+                                Icon(
+                                    Icons.Rounded.ArrowDropDown,
+                                    contentDescription = stringResource(R.string.mf_switch_device),
+                                    modifier = Modifier.size(20.dp),
+                                )
                             }
                             DropdownMenu(expanded = deviceMenuOpen, onDismissRequest = { deviceMenuOpen = false }) {
                                 nodes.forEach { target ->
+                                    val label = if (target.isLocal) thisDeviceLabel else target.alias
                                     DropdownMenuItem(
                                         text = {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(
-                                                    target.alias,
-                                                    fontWeight = if (target.id == node?.id) FontWeight.Bold else FontWeight.Normal,
-                                                    maxLines = 1,
-                                                )
-                                                NodeStatusPill(target)
-                                            }
+                                            Text(
+                                                text = label,
+                                                fontWeight = if (target.id == node?.id) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         },
                                         onClick = {
                                             deviceMenuOpen = false
@@ -339,20 +372,25 @@ fun BrowseScreen(
                                 onClick = onOpenSearchFolder,
                                 modifier = Modifier.testTag("browse_search_button"),
                             ) {
-                                Icon(Icons.Rounded.Search, contentDescription = "Search current folder")
+                                Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.mf_search_folder))
                             }
                         }
                         IconButton(
                             onClick = { sortSheetOpen = true },
                             modifier = Modifier.testTag("browse_sort_button"),
                         ) {
-                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort by")
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.mf_sort_by))
                         }
                         Box {
                             IconButton(onClick = { overflowMenuOpen = true }) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
+                                Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.mf_more_options))
                             }
                             DropdownMenu(expanded = overflowMenuOpen, onDismissRequest = { overflowMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.mf_go_home)) },
+                                    leadingIcon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                                    onClick = { overflowMenuOpen = false; onGoHome() },
+                                )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (state.gridView) R.string.mf_list_view else R.string.mf_grid_view)) },
                                     onClick = { overflowMenuOpen = false; onToggleGrid() },
@@ -380,7 +418,7 @@ fun BrowseScreen(
                                 }
                                 state.archivePath?.let { arc ->
                                     DropdownMenuItem(
-                                        text = { Text("Extract all…") },
+                                        text = { Text(stringResource(R.string.mf_extract_all)) },
                                         onClick = { overflowMenuOpen = false; onExtractArchive(arc, null) },
                                     )
                                 }
@@ -419,7 +457,7 @@ fun BrowseScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Jump to files", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.ArrowDownward, contentDescription = stringResource(R.string.mf_jump_to_files), modifier = Modifier.size(16.dp))
                                 Text(stringResource(R.string.mf_files_pill), style = MaterialTheme.typography.labelMedium)
                             }
                         }
@@ -428,7 +466,7 @@ fun BrowseScreen(
                         onClick = { showNewFolder = true },
                         modifier = Modifier.testTag("browse_new_folder_fab"),
                     ) {
-                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder")
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = stringResource(R.string.mf_new_folder))
                     }
                 }
             }
@@ -480,11 +518,16 @@ fun BrowseScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                "Preloading ${preloadState.itemsDone}/${preloadState.itemsTotal} · ${FormatUtils.formatBytes(preloadState.bytesDone)}",
+                                stringResource(
+                                    R.string.mf_preloading_progress,
+                                    preloadState.itemsDone,
+                                    preloadState.itemsTotal,
+                                    FormatUtils.formatBytes(preloadState.bytesDone),
+                                ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
-                            TextButton(onClick = onCancelPreload) { Text("Cancel") }
+                            TextButton(onClick = onCancelPreload) { Text(stringResource(R.string.mf_cancel)) }
                         }
                         LinearProgressIndicator(
                             progress = {
@@ -499,14 +542,13 @@ fun BrowseScreen(
 
             // Folder count bar
             val isRootView = state.currentPath.isEmpty() && !state.isInArchive
+            val storageLabel = "${state.entries.size} ${stringResource(if (state.entries.size == 1) R.string.mf_storage_singular else R.string.mf_storage_plural)}"
+            val shortcutLabel = "${shortcuts.size} ${stringResource(if (shortcuts.size == 1) R.string.mf_shortcut_singular else R.string.mf_shortcut_plural)}"
+            val itemLabel = "${state.entries.size} ${stringResource(if (state.entries.size == 1) R.string.mf_item_singular else R.string.mf_item_plural)}"
             val countText = if (isRootView) {
-                if (shortcuts.isNotEmpty()) {
-                    "${FormatUtils.plural(state.entries.size, "storage")} · ${FormatUtils.plural(shortcuts.size, "shortcut")}"
-                } else {
-                    FormatUtils.plural(state.entries.size, "storage")
-                }
+                if (shortcuts.isNotEmpty()) "$storageLabel · $shortcutLabel" else storageLabel
             } else {
-                FormatUtils.plural(state.entries.size, "item")
+                itemLabel
             }
             Row(
                 modifier = Modifier
@@ -659,7 +701,7 @@ fun BrowseScreen(
                         if (isRootView && state.entries.isNotEmpty()) {
                             item(key = "header_storage", contentType = "section_header") {
                                 BrowseSectionHeader(
-                                    "Storage",
+                                    stringResource(R.string.mf_storage),
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                                 )
                             }
@@ -791,10 +833,10 @@ fun BrowseScreen(
 
     if (showNewFolder) {
         TextInputDialog(
-            title = "New folder",
+            title = stringResource(R.string.mf_new_folder),
             initial = "",
-            label = "Folder name",
-            confirmText = "Create",
+            label = stringResource(R.string.mf_folder_name),
+            confirmText = stringResource(R.string.mf_create),
             onDismiss = { showNewFolder = false },
             onConfirm = {
                 onCreateFolder(it)
@@ -834,7 +876,11 @@ private fun BreadcrumbRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { onSegmentClick("") }, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Home, contentDescription = "Device root", modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Storage,
+                    contentDescription = stringResource(R.string.mf_all_storage),
+                    modifier = Modifier.size(18.dp),
+                )
             }
             segments.forEachIndexed { idx, seg ->
                 Icon(
@@ -846,7 +892,7 @@ private fun BreadcrumbRow(
                 val label = if (idx == 0) {
                     when (seg) {
                         "root" -> "/"
-                        "internal" -> rootLabels[seg] ?: "Internal Storage"
+                        "internal" -> stringResource(R.string.mf_internal_storage)
                         else -> rootLabels[seg] ?: seg
                     }
                 } else seg
@@ -1221,9 +1267,10 @@ private fun ShortcutListRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val internalLabel = stringResource(R.string.mf_internal_storage)
                 Text(
                     text = (if (shortcut.nodeId != "local") "${shortcut.nodeAlias} · " else "") +
-                        FormatUtils.formatDisplayPath(shortcut.path),
+                        FormatUtils.formatDisplayPath(shortcut.path, internalLabel = internalLabel),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1236,7 +1283,7 @@ private fun ShortcutListRow(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.BookmarkRemove,
-                    contentDescription = "Remove ${shortcut.label} shortcut",
+                    contentDescription = stringResource(R.string.mf_remove_shortcut_cd, shortcut.label),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -1310,7 +1357,7 @@ fun TextInputDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
         confirmButton = {
             Button(
                 onClick = { onConfirm(value.trim()) },

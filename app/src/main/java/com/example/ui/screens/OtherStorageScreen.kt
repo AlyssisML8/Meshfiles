@@ -86,7 +86,7 @@ fun OtherStorageScreen(
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                     }
                 },
                 title = {
@@ -105,10 +105,10 @@ fun OtherStorageScreen(
                 },
                 actions = {
                     IconButton(onClick = onRefresh, modifier = Modifier.testTag("other_refresh_button")) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh devices")
+                        Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.mf_refresh_devices))
                     }
                     IconButton(onClick = { showAddDevice = true }, modifier = Modifier.testTag("add_peer_button")) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Pair device")
+                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add_device))
                     }
                 },
             )
@@ -156,7 +156,7 @@ fun OtherStorageScreen(
             } else {
                 item {
                     Text(
-                        "Paired devices (${peers.count { it.isOnline }}/${peers.size} online)",
+                        stringResource(R.string.mf_paired_devices_count, peers.count { it.isOnline }, peers.size),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -204,7 +204,7 @@ fun OtherStorageScreen(
                                 )
                                 if (peer.isRooted) {
                                     StatusPill(
-                                        "Root",
+                                        stringResource(R.string.mf_root_badge),
                                         MaterialTheme.colorScheme.tertiaryContainer,
                                         MaterialTheme.colorScheme.onTertiaryContainer,
                                     )
@@ -212,9 +212,10 @@ fun OtherStorageScreen(
                             }
                             Text(
                                 text = if (peer.isOnline) {
-                                    peer.latencyMs?.let { "${peer.address} · $it ms" } ?: "${peer.address} · Online"
+                                    peer.latencyMs?.let { "${peer.address} · $it ms" }
+                                        ?: "${peer.address} · ${stringResource(R.string.mf_online)}"
                                 } else {
-                                    "${peer.address} · Offline"
+                                    "${peer.address} · ${stringResource(R.string.mf_offline)}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -223,7 +224,7 @@ fun OtherStorageScreen(
                             )
                         }
                         IconButton(onClick = { editingPeer = peer }) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Edit ${peer.alias}", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.mf_edit_item, peer.alias), modifier = Modifier.size(18.dp))
                         }
                     }
                     HorizontalDivider(modifier = Modifier.padding(start = 62.dp, end = 20.dp))
@@ -272,7 +273,7 @@ fun OtherStorageScreen(
                 GoogleCodeScanner.start(
                     context = context,
                     onResult = { raw ->
-                        onStartPairing(raw)?.let { onShowMessage("Not a MeshFiles pairing QR code ($it)") }
+                        onStartPairing(raw)?.let { onShowMessage(context.getString(R.string.mf_invalid_qr_fmt, it)) }
                     },
                     onUnavailable = { showCameraScanner = true },
                 )

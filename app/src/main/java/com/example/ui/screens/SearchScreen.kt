@@ -72,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -147,6 +148,9 @@ fun SearchScreen(
     var compressDialogOpen by remember { mutableStateOf(false) }
     val searchModes = remember { listOf(SearchMode.REGEX, SearchMode.LITERAL, SearchMode.FUZZY) }
 
+    val context = LocalContext.current
+    val internalLabel = stringResource(R.string.mf_internal_storage)
+    val thisDeviceLabel = stringResource(R.string.mf_this_device)
     val selectedItems = remember(state.selectedKeys, state.result.hits) {
         state.result.hits.map { it.item }.filter { it.key in state.selectedKeys }
     }
@@ -175,7 +179,7 @@ fun SearchScreen(
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) pickerMode = SearchPickerAction.COPY
-                                else onShowMessage("Select items from a single device to copy")
+                                else onShowMessage(context.getString(R.string.mf_single_device_copy))
                             },
                         )
                         DropdownMenuItem(
@@ -183,7 +187,7 @@ fun SearchScreen(
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) pickerMode = SearchPickerAction.MOVE
-                                else onShowMessage("Select items from a single device to move")
+                                else onShowMessage(context.getString(R.string.mf_single_device_move))
                             },
                         )
                         DropdownMenuItem(
@@ -191,7 +195,7 @@ fun SearchScreen(
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) compressDialogOpen = true
-                                else onShowMessage("Select items from a single device to compress")
+                                else onShowMessage(context.getString(R.string.mf_single_device_compress))
                             },
                         )
                         if (singleSelected != null && singleSelected.isLocal) {
@@ -212,15 +216,17 @@ fun SearchScreen(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = onClose, modifier = Modifier.testTag("search_back_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close search")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_close_search))
                         }
                     },
                     title = {
-                        val hintTarget = state.locationLabel.substringAfterLast(" / ").ifBlank { "files" }
+                        val hintTarget = state.locationLabel.substringAfterLast(" / ").ifBlank {
+                            stringResource(R.string.mf_files_word)
+                        }
                         TextField(
                             value = state.query,
                             onValueChange = onQueryChange,
-                            placeholder = { Text("Search in $hintTarget…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            placeholder = { Text(stringResource(R.string.mf_search_in_hint, hintTarget), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = Color.Transparent,
@@ -237,7 +243,7 @@ fun SearchScreen(
                     actions = {
                         if (state.query.isNotEmpty()) {
                             IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_clear_search))
                             }
                         }
                     },
@@ -271,7 +277,7 @@ fun SearchScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = "Searching in: ${state.locationLabel}",
+                            text = stringResource(R.string.mf_searching_in, state.locationLabel),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -298,7 +304,13 @@ fun SearchScreen(
                             icon = {},
                             label = {
                                 Text(
-                                    text = mode.label,
+                                    text = stringResource(
+                                        when (mode) {
+                                            SearchMode.FUZZY -> R.string.mf_mode_fuzzy
+                                            SearchMode.REGEX -> R.string.mf_mode_regex
+                                            SearchMode.LITERAL -> R.string.mf_mode_literal
+                                        },
+                                    ),
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -323,15 +335,22 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val resultWord = stringResource(
+                    if (state.result.totalMatches == 1) R.string.mf_result_singular else R.string.mf_result_plural,
+                )
                 StatusPill(
-                    label = "${FormatUtils.plural(state.result.totalMatches, "result")} · ${state.result.durationMs} ms",
+                    label = stringResource(
+                        R.string.mf_results_meta,
+                        "${state.result.totalMatches} $resultWord",
+                        state.result.durationMs,
+                    ),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val filterLabel = if (state.activeFilterCount > 0) {
-                    "Filters (${state.activeFilterCount})"
+                    stringResource(R.string.mf_filters_count, state.activeFilterCount)
                 } else {
-                    "Filters"
+                    stringResource(R.string.mf_filters)
                 }
                 if (state.activeFilterCount > 0) {
                     FilledTonalButton(
@@ -442,7 +461,7 @@ fun SearchScreen(
                                 if (selected) {
                                     Icon(
                                         imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = "Selected",
+                                        contentDescription = stringResource(R.string.mf_selected),
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(26.dp),
                                     )
@@ -490,7 +509,7 @@ fun SearchScreen(
                                     " · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
                                 } else ""
                                 Text(
-                                    text = "${item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels)}$dateSuffix",
+                                    text = "${if (item.isLocal) thisDeviceLabel else item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels, internalLabel)}$dateSuffix",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -501,13 +520,13 @@ fun SearchScreen(
                                 when (tier) {
                                     CacheTier.PINNED -> Icon(
                                         Icons.Rounded.PushPin,
-                                        contentDescription = "Pinned",
+                                        contentDescription = stringResource(R.string.mf_pinned),
                                         tint = StatusPinned,
                                         modifier = Modifier.size(16.dp),
                                     )
                                     CacheTier.TEMP_CACHED -> Icon(
                                         Icons.Rounded.CloudDone,
-                                        contentDescription = "Cached",
+                                        contentDescription = stringResource(R.string.mf_cached),
                                         tint = StatusCached,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -564,7 +583,18 @@ fun SearchScreen(
                                 onClick = { onSelectScope(scope) },
                                 shape = SegmentedButtonDefaults.itemShape(index = idx, count = scopes.size),
                                 icon = {},
-                                label = { Text(scope.label, maxLines = 1) },
+                                label = {
+                                    Text(
+                                        stringResource(
+                                            when (scope) {
+                                                SearchScope.ALL -> R.string.mf_scope_all
+                                                SearchScope.DEVICE -> R.string.mf_scope_device
+                                                SearchScope.FOLDER -> R.string.mf_scope_folder
+                                            },
+                                        ),
+                                        maxLines = 1,
+                                    )
+                                },
                                 modifier = Modifier.testTag("search_scope_${scope.name.lowercase()}"),
                             )
                         }
@@ -573,9 +603,9 @@ fun SearchScreen(
 
                 FilterSection(title = stringResource(R.string.mf_type)) {
                     val kindItems = listOf(
-                        SearchEntryFilter.ALL to "All",
-                        SearchEntryFilter.FOLDERS to "Folders",
-                        SearchEntryFilter.FILES to "Files",
+                        SearchEntryFilter.ALL to stringResource(R.string.mf_all),
+                        SearchEntryFilter.FOLDERS to stringResource(R.string.mf_folders),
+                        SearchEntryFilter.FILES to stringResource(R.string.mf_files_pill),
                     )
                     val isFolderOnly = state.entryFilter == SearchEntryFilter.FOLDERS
                     val selectedKindIdx = when (state.entryFilter) {
@@ -597,18 +627,19 @@ fun SearchScreen(
                     }
 
                     if (!isFolderOnly) {
+                        val anyCatLabel = stringResource(R.string.mf_any_file_category)
                         val categories = listOf(
-                            SearchEntryFilter.FILES to "Any file category",
-                            SearchEntryFilter.IMAGES to "Images",
-                            SearchEntryFilter.VIDEOS to "Videos",
-                            SearchEntryFilter.AUDIO to "Audio",
-                            SearchEntryFilter.DOCS to "Documents",
-                            SearchEntryFilter.CODE to "Code & config",
-                            SearchEntryFilter.ARCHIVES to "Archives",
-                            SearchEntryFilter.APKS to "APKs",
+                            SearchEntryFilter.FILES to anyCatLabel,
+                            SearchEntryFilter.IMAGES to stringResource(R.string.mf_images),
+                            SearchEntryFilter.VIDEOS to stringResource(R.string.mf_videos),
+                            SearchEntryFilter.AUDIO to stringResource(R.string.mf_audio),
+                            SearchEntryFilter.DOCS to stringResource(R.string.mf_docs),
+                            SearchEntryFilter.CODE to stringResource(R.string.mf_code),
+                            SearchEntryFilter.ARCHIVES to stringResource(R.string.mf_archives),
+                            SearchEntryFilter.APKS to stringResource(R.string.mf_apks),
                         )
                         val activeCatLabel = categories.firstOrNull { it.first == state.entryFilter }?.second
-                            ?: "Any file category"
+                            ?: anyCatLabel
                         var catMenuOpen by remember { mutableStateOf(false) }
                         FilterDropdownField(
                             label = stringResource(R.string.mf_category),
@@ -655,11 +686,11 @@ fun SearchScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         if (state.extensionFilter.isNotEmpty()) {
                                             IconButton(onClick = { onExtensionFilterChange("") }) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "Clear extension")
+                                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_clear_ext))
                                             }
                                         }
                                         IconButton(onClick = { extMenuOpen = true }) {
-                                            Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Pick filetype")
+                                            Icon(Icons.Rounded.ArrowDropDown, contentDescription = stringResource(R.string.mf_pick_ext))
                                         }
                                     }
                                 },
@@ -683,15 +714,15 @@ fun SearchScreen(
                 FilterSection(title = stringResource(R.string.mf_depth)) {
                     var depthMenuOpen by remember { mutableStateOf(false) }
                     val depthOptions = listOf(
-                        null to "Any (∞)",
-                        0 to "0 (Direct items only)",
-                        1 to "1 subfolder deep",
-                        2 to "2 subfolders deep",
-                        3 to "3 subfolders deep",
-                        5 to "5 subfolders deep",
+                        null to stringResource(R.string.mf_depth_any),
+                        0 to stringResource(R.string.mf_depth_direct),
+                        1 to stringResource(R.string.mf_depth_one),
+                        2 to stringResource(R.string.mf_depth_many, 2),
+                        3 to stringResource(R.string.mf_depth_many, 3),
+                        5 to stringResource(R.string.mf_depth_many, 5),
                     )
                     val currentDepthLabel = depthOptions.firstOrNull { it.first == state.maxDepth }?.second
-                        ?: "${state.maxDepth} subfolders deep"
+                        ?: stringResource(R.string.mf_depth_many, state.maxDepth ?: 0)
                     FilterDropdownField(
                         label = stringResource(R.string.mf_tree_depth),
                         valueText = currentDepthLabel,
@@ -713,15 +744,31 @@ fun SearchScreen(
 
                 FilterSection(title = stringResource(R.string.mf_modified_date)) {
                     var modMenuOpen by remember { mutableStateOf(false) }
+                    val modLabelOf: @Composable (SearchModifiedFilter) -> String = { f ->
+                        stringResource(
+                            when (f) {
+                                SearchModifiedFilter.ANY -> R.string.mf_mod_any
+                                SearchModifiedFilter.LAST_24_HOURS -> R.string.mf_mod_24h
+                                SearchModifiedFilter.LAST_7_DAYS -> R.string.mf_mod_7d
+                                SearchModifiedFilter.LAST_30_DAYS -> R.string.mf_mod_30d
+                                SearchModifiedFilter.BEFORE_DATE -> R.string.mf_mod_before
+                                SearchModifiedFilter.AFTER_DATE -> R.string.mf_mod_after
+                            },
+                        )
+                    }
                     val currentModLabel = if (
                         (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE ||
                             state.modifiedFilter == SearchModifiedFilter.AFTER_DATE) &&
                         state.modifiedDateEpochMs != null
                     ) {
-                        val op = if (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE) "Before" else "After"
-                        "$op ${formatPickerUtcDate(state.modifiedDateEpochMs)}"
+                        val fmtDate = formatPickerUtcDate(state.modifiedDateEpochMs)
+                        stringResource(
+                            if (state.modifiedFilter == SearchModifiedFilter.BEFORE_DATE) R.string.mf_before_date_fmt
+                            else R.string.mf_after_date_fmt,
+                            fmtDate,
+                        )
                     } else {
-                        state.modifiedFilter.label
+                        modLabelOf(state.modifiedFilter)
                     }
                     FilterDropdownField(
                         label = stringResource(R.string.mf_time_range),
@@ -734,7 +781,7 @@ fun SearchScreen(
                             val isDateChoice = modFilter == SearchModifiedFilter.BEFORE_DATE ||
                                 modFilter == SearchModifiedFilter.AFTER_DATE
                             DropdownMenuItem(
-                                text = { Text(modFilter.label) },
+                                text = { Text(modLabelOf(modFilter)) },
                                 leadingIcon = if (isDateChoice) {
                                     { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) }
                                 } else null,
@@ -767,12 +814,12 @@ fun SearchScreen(
                     },
                     enabled = datePickerState.selectedDateMillis != null,
                 ) {
-                    Text("Apply")
+                    Text(stringResource(R.string.mf_apply))
                 }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDateFilter = null }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.mf_cancel))
                 }
             },
         ) {
@@ -785,8 +832,8 @@ fun SearchScreen(
         if (targetNode != null) {
             val initialFolder = selectedItems.firstOrNull()?.path?.substringBeforeLast('/', "").orEmpty()
             FolderPickerDialog(
-                title = if (mode == SearchPickerAction.MOVE) "Move to..." else "Copy to...",
-                confirmText = if (mode == SearchPickerAction.MOVE) "Move here" else "Copy here",
+                title = stringResource(if (mode == SearchPickerAction.MOVE) R.string.mf_move_to_title else R.string.mf_copy_to_title),
+                confirmText = stringResource(if (mode == SearchPickerAction.MOVE) R.string.mf_move_here else R.string.mf_copy_here),
                 node = targetNode,
                 initialPath = initialFolder,
                 onListFolders = onListFoldersForPicker,
@@ -816,10 +863,10 @@ fun SearchScreen(
 
     renameTarget?.let { target ->
         TextInputDialog(
-            title = "Rename",
+            title = stringResource(R.string.mf_rename),
             initial = target.name,
-            label = "New name",
-            confirmText = "Rename",
+            label = stringResource(R.string.mf_new_name),
+            confirmText = stringResource(R.string.mf_rename),
             onDismiss = { renameTarget = null },
             onConfirm = {
                 onRenameItem(target, it)
@@ -832,10 +879,10 @@ fun SearchScreen(
         val defaultZip = selectedItems.singleOrNull()?.name?.substringBeforeLast('.')
             ?.ifBlank { "archive" } ?: "archive"
         TextInputDialog(
-            title = "Compress to ZIP",
+            title = stringResource(R.string.mf_compress_title),
             initial = "$defaultZip.zip",
-            label = "Archive name",
-            confirmText = "Compress",
+            label = stringResource(R.string.mf_archive_name),
+            confirmText = stringResource(R.string.mf_compress),
             onDismiss = { compressDialogOpen = false },
             onConfirm = {
                 onCompressSelected(it)

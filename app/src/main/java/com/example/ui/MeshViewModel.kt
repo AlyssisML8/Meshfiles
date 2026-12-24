@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
+import com.example.R
 import androidx.compose.runtime.Immutable
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
@@ -192,6 +193,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _rootChecking = MutableStateFlow(false)
     val rootChecking: StateFlow<Boolean> = _rootChecking.asStateFlow()
+
+    private val _rootDeniedDialog = MutableStateFlow(false)
+    val rootDeniedDialog: StateFlow<Boolean> = _rootDeniedDialog.asStateFlow()
+
+    private val categorySorts = container.prefs.loadCategorySorts().toMutableMap()
 
     private val _recentFiles = MutableStateFlow<List<FileItem>>(emptyList())
     val recentFiles: StateFlow<List<FileItem>> = _recentFiles.asStateFlow()
@@ -393,10 +399,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun openCategory(category: HomeCategory) {
+        val (savedField, savedAsc) = categorySorts[category] ?: (SortField.MODIFIED to false)
         _category.value = CategoryUiState(
             open = true,
             category = category,
             gridView = category == HomeCategory.IMAGES || category == HomeCategory.VIDEOS,
+            sortField = savedField,
+            sortAscending = savedAsc,
             currentLimit = 200,
             isLoading = true,
         )
@@ -423,6 +432,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setCategorySort(field: SortField, ascending: Boolean) {
+        val cat = _category.value.category
+        categorySorts[cat] = field to ascending
+        container.prefs.saveCategorySorts(categorySorts)
         _category.update { c ->
             c.copy(
                 sortField = field,
@@ -430,6 +442,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 items = applySort(c.items, field, ascending),
             )
         }
+        reloadCategory()
     }
 
     fun toggleCategorySelection(item: FileItem) {
@@ -589,6 +602,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _activeTab.value = AppTab.BROWSE
         _browse.update { it.copy(selectedKeys = emptySet(), archivePath = null, archiveInnerPath = "") }
         viewModelScope.launch { loadDirectory(nodeId, path) }
+    }
+
+    fun goHome() {
+        _browse.update { it.copy(selectedKeys = emptySet(), archivePath = null, archiveInnerPath = "") }
+        _activeTab.value = AppTab.HOME
     }
 
     fun switchBrowseNode(node: MeshNode) = openFolder(node.id, "")
@@ -1206,24 +1224,25 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     // --- Search ---
+    private fun displayNodeLabel(node: MeshNode?): String =
+        if (node == null || node.isLocal) container.appContext.getString(R.string.mf_this_device)
+        else node.alias
+
     fun formatPathDisplay(node: MeshNode?, path: String): String {
         val clean = path.trim('/')
-        if (clean.isEmpty()) return node?.alias ?: "This device"
+        val nodeName = displayNodeLabel(node)
+        if (clean.isEmpty()) return nodeName
         val labels = if (node?.isLocal == true) buildRootLabels() else emptyMap()
         val formatted = FormatUtils.formatDisplayPath(clean, labels)
-        return if (formatted.startsWith("/")) {
-            "${node?.alias ?: "Device"} $formatted"
-        } else {
-            "${node?.alias ?: "Device"} / $formatted"
-        }
+        return if (formatted.startsWith("/")) "$nodeName $formatted" else "$nodeName / $formatted"
     }
 
     private fun computeSearchLocationLabel(scope: SearchScope): String {
         val node = activeNode()
         val curPath = _browse.value.currentPath
         return when (scope) {
-            SearchScope.ALL -> "All online devices"
-            SearchScope.DEVICE -> node?.alias ?: "This device"
+            SearchScope.ALL -> container.appContext.getString(R.string.mf_all_online_devices)
+            SearchScope.DEVICE -> displayNodeLabel(node)
             SearchScope.FOLDER -> formatPathDisplay(node, curPath)
         }
     }
@@ -1681,9 +1700,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private suspend fun applyAutomaticTailscaleAlias(resolvedHost: String?) {
         if (settings.value.customLocalAlias) return
-        val tsAlias = TailscaleAddress.aliasFromMagicDns(resolvedHost) ?: return
-        if (tsAlias != settings.value.localAlias) {
-            container.updateSettings { it.copy(localAlias = tsAlias) }
+        // Prefer the phone's own model/device name; only fall back to Tailscale if blank.
+        val phoneAlias = TailscaleAddress.rawPhoneAlias(container.appContext)
+        val preferred = phoneAlias ?: TailscaleAddress.aliasFromMagicDns(resolvedHost) ?: return
+        if (preferred != settings.value.localAlias) {
+            container.updateSettings { it.copy(localAlias = preferred) }
             container.nodeDiscovery.refreshAll()
         }
     }
@@ -1837,8 +1858,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun resetDeviceAliasToAuto() {
         val userHost = (MagicDnsName.parseUserInput(settings.value.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
+        val phoneAlias = TailscaleAddress.rawPhoneAlias(container.appContext)
         val tsAlias = TailscaleAddress.aliasFromMagicDns(userHost ?: lastPtr?.second)
-        val fallback = tsAlias ?: TailscaleAddress.defaultAlias(container.appContext)
+        val fallback = phoneAlias ?: tsAlias ?: TailscaleAddress.defaultAlias(container.appContext)
         container.updateSettings {
             it.copy(localAlias = fallback, customLocalAlias = false)
         }
@@ -1849,6 +1871,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setDefaultSearchMode(mode: SearchMode) {
         container.updateSettings { it.copy(defaultSearchMode = mode) }
+    }
+
+    fun dismissRootDeniedDialog() {
+        _rootDeniedDialog.value = false
     }
 
     fun setRootBrowsing(enabled: Boolean) {
@@ -1865,7 +1891,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     reloadCurrentFolder()
                 }
             }
-            showMessage("Root browsing disabled")
+            showMessage(container.appContext.getString(R.string.mf_root_disabled_toast))
             return
         }
         if (_rootChecking.value) return
@@ -1875,7 +1901,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             _rootChecking.value = false
             if (!hasRoot) {
                 container.updateSettings { it.copy(rootBrowsingEnabled = false) }
-                showMessage("Root access is unavailable or was denied on this device")
+                _rootDeniedDialog.value = true
+                showMessage(container.appContext.getString(R.string.mf_root_denied_toast))
                 return@launch
             }
             container.updateSettings { it.copy(rootBrowsingEnabled = true) }
@@ -1883,7 +1910,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             container.searchEngine.rebuildLocalIndex()
             container.nodeDiscovery.refreshAll()
             if (_browse.value.activeNodeId == "local") reloadCurrentFolder()
-            showMessage("Root browsing (/) enabled")
+            showMessage(container.appContext.getString(R.string.mf_root_enabled_toast))
         }
     }
 

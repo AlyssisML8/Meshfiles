@@ -2,34 +2,47 @@ package com.example.ui.util
 
 import java.text.DateFormat
 import java.text.DecimalFormat
-import java.text.SimpleDateFormat
+import java.text.NumberFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 object FormatUtils {
-    private val oneDecimal = DecimalFormat("0.#")
-    private val dateFmt = SimpleDateFormat("MMM d, yyyy", Locale.US)
+    private fun oneDecimal(): DecimalFormat = DecimalFormat("0.#")
 
     fun plural(count: Int, singular: String, plural: String = "${singular}s"): String =
         if (count == 1) "1 $singular" else "$count $plural"
 
     fun formatBytes(bytes: Long): String {
         if (bytes < 1024L) return "$bytes B"
+        val fmt = oneDecimal()
         val kb = bytes / 1024.0
-        if (kb < 1024.0) return "${oneDecimal.format(kb)} KB"
+        if (kb < 1024.0) return "${fmt.format(kb)} KB"
         val mb = kb / 1024.0
-        if (mb < 1024.0) return "${oneDecimal.format(mb)} MB"
+        if (mb < 1024.0) return "${fmt.format(mb)} MB"
         val gb = mb / 1024.0
-        return "${oneDecimal.format(gb)} GB"
+        return "${fmt.format(gb)} GB"
+    }
+
+    fun formatBytesDetailed(bytes: Long): String {
+        val exact = NumberFormat.getIntegerInstance(Locale.getDefault()).format(bytes)
+        if (bytes < 1024L) return "$exact B"
+        return "${formatBytes(bytes)} ($exact B)"
     }
 
     fun formatDate(epochMs: Long): String {
         if (epochMs <= 0L) return "—"
-        return dateFmt.format(Date(epochMs))
+        return DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault())
+            .format(Date(epochMs))
     }
 
-    /** Shows locale short time (e.g. 14:32 / 2:32 PM) for today, date otherwise. */
+    fun formatDateTime(epochMs: Long): String {
+        if (epochMs <= 0L) return "—"
+        return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.getDefault())
+            .format(Date(epochMs))
+    }
+
+    /** Shows locale short time (e.g. 14:32 / 2:32 PM) for today, locale date otherwise. */
     fun formatDateOrTime(epochMs: Long): String {
         if (epochMs <= 0L) return "—"
         val now = Calendar.getInstance()
@@ -39,7 +52,7 @@ object FormatUtils {
         return if (sameDay) {
             DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(epochMs))
         } else {
-            dateFmt.format(Date(epochMs))
+            formatDate(epochMs)
         }
     }
 
@@ -55,7 +68,7 @@ object FormatUtils {
     }
 
     fun formatGb(gb: Float): String =
-        if (gb % 1f == 0f) "${gb.toInt()} GB" else "${oneDecimal.format(gb)} GB"
+        if (gb % 1f == 0f) "${gb.toInt()} GB" else "${oneDecimal().format(gb)} GB"
 
     fun formatDuration(durationMs: Long): String {
         val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
@@ -73,7 +86,11 @@ object FormatUtils {
      * Converts internal virtual paths (`internal/DCIM`, `root/data/local`) into
      * user-friendly display paths (`Internal Storage / DCIM`, `/data/local`).
      */
-    fun formatDisplayPath(rawPath: String, rootLabels: Map<String, String> = emptyMap()): String {
+    fun formatDisplayPath(
+        rawPath: String,
+        rootLabels: Map<String, String> = emptyMap(),
+        internalLabel: String = "Internal Storage",
+    ): String {
         val clean = rawPath.trim('/')
         if (clean.isEmpty()) return ""
         val segments = clean.split('/')
@@ -82,7 +99,7 @@ object FormatUtils {
             return if (segments.size == 1) "/" else "/" + segments.drop(1).joinToString("/")
         }
         val firstLabel = rootLabels[first] ?: when (first) {
-            "internal" -> "Internal Storage"
+            "internal" -> internalLabel
             else -> first
         }
         return if (segments.size == 1) {

@@ -80,13 +80,13 @@ fun OfflineScreen(
             TopAppBar(
                 navigationIcon = {
                     IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                     }
                 },
                 title = { Text(stringResource(R.string.mf_offline_cache), fontWeight = FontWeight.Bold) },
                 actions = {
                     StatusPill(
-                        label = "Window ±$prefetchWindow",
+                        label = stringResource(R.string.mf_window_pill, prefetchWindow),
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(end = 16.dp),
@@ -138,12 +138,16 @@ fun OfflineScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                "Temp LRU: ${FormatUtils.formatBytes(cacheSummary.tempBytes)} (${FormatUtils.plural(cacheSummary.tempCount, "file")})",
+                                stringResource(
+                                    R.string.mf_temp_lru_fmt,
+                                    FormatUtils.formatBytes(cacheSummary.tempBytes),
+                                    "${cacheSummary.tempCount} ${stringResource(if (cacheSummary.tempCount == 1) R.string.mf_file_singular else R.string.mf_file_plural)}",
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                "Pinned: ${FormatUtils.formatBytes(cacheSummary.pinnedBytes)}",
+                                stringResource(R.string.mf_pinned_fmt, FormatUtils.formatBytes(cacheSummary.pinnedBytes)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -190,11 +194,11 @@ fun OfflineScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "Preloading ${preloadState.nodeAlias}",
+                                    stringResource(R.string.mf_preloading_alias, preloadState.nodeAlias),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 )
-                                TextButton(onClick = onCancelPreload) { Text("Cancel") }
+                                TextButton(onClick = onCancelPreload) { Text(stringResource(R.string.mf_cancel)) }
                             }
                             LinearProgressIndicator(
                                 progress = {
@@ -262,16 +266,21 @@ fun OfflineScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(folder.label, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${folder.nodeAlias} · ${FormatUtils.plural(folder.itemCount, "item")} · ${FormatUtils.formatBytes(folder.sizeBytes)}",
+                                    stringResource(
+                                        R.string.mf_folder_meta_fmt,
+                                        folder.nodeAlias,
+                                        "${folder.itemCount} ${stringResource(if (folder.itemCount == 1) R.string.mf_item_singular else R.string.mf_item_plural)}",
+                                        FormatUtils.formatBytes(folder.sizeBytes),
+                                    ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             IconButton(onClick = { onRefreshFolder(folder) }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Sync ${folder.label}")
+                                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.mf_sync_item, folder.label))
                             }
                             IconButton(onClick = { onUnpinFolder(folder) }) {
-                                Icon(Icons.Rounded.BookmarkRemove, contentDescription = "Unpin ${folder.label}")
+                                Icon(Icons.Rounded.BookmarkRemove, contentDescription = stringResource(R.string.mf_unpin_item, folder.label))
                             }
                         }
                     }
@@ -335,8 +344,9 @@ private fun OfflineShortcutCard(
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(sc.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                val internalLabel = stringResource(R.string.mf_internal_storage)
                 Text(
-                    (if (isRemote) "${sc.nodeAlias} · " else "") + FormatUtils.formatDisplayPath(sc.path),
+                    (if (isRemote) "${sc.nodeAlias} · " else "") + FormatUtils.formatDisplayPath(sc.path, internalLabel = internalLabel),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -344,7 +354,7 @@ private fun OfflineShortcutCard(
                 )
             }
             IconButton(onClick = onRemove) {
-                Icon(Icons.Rounded.BookmarkRemove, contentDescription = "Remove shortcut", modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.BookmarkRemove, contentDescription = stringResource(R.string.mf_remove_shortcut_simple), modifier = Modifier.size(18.dp))
             }
         }
     }
