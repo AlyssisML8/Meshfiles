@@ -750,6 +750,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -775,6 +777,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun uniffi_meshfiles_core_fn_constructor_meshfilesengine_new(uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
+    fun uniffi_meshfiles_core_fn_method_meshfilesengine_archive_op(`ptr`: Pointer,`requestJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_configure_indexer(`ptr`: Pointer,`configJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
     fun uniffi_meshfiles_core_fn_method_meshfilesengine_copy_local(`ptr`: Pointer,`from`: RustBuffer.ByValue,`destination`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -921,6 +925,8 @@ internal interface UniffiLib : Library {
     ): Unit
     fun ffi_meshfiles_core_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    fun uniffi_meshfiles_core_checksum_method_meshfilesengine_archive_op(
+    ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer(
     ): Short
     fun uniffi_meshfiles_core_checksum_method_meshfilesengine_copy_local(
@@ -974,6 +980,9 @@ private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
 
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: UniffiLib) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_archive_op() != 30155.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_configure_indexer() != 29397.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1007,7 +1016,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_rename_local() != 43354.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_resolve_local_path() != 22502.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_resolve_local_path() != 35326.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_search_local() != 18860.toShort()) {
@@ -1019,7 +1028,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_stop_local_server() != 27332.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_storage_stats() != 43583.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_storage_stats() != 47535.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_version() != 21347.toShort()) {
@@ -1346,6 +1355,11 @@ private class JavaLangRefCleanable(
 public interface MeshFilesEngineInterface {
     
     /**
+     * Runs an archive operation (`list`, `extract_entry`, `extract`, `compress`) from JSON.
+     */
+    fun `archiveOp`(`requestJson`: kotlin.String): kotlin.String
+    
+    /**
      * Configures the standalone file indexer from a serialized `ServerConfig`
      * (only `shared_roots` and `state_dir` are used) without starting the HTTP
      * server, so local search works while "Share this device" is stopped.
@@ -1412,8 +1426,7 @@ public interface MeshFilesEngineInterface {
     fun `renameLocal`(`from`: kotlin.String, `to`: kotlin.String): kotlin.String
     
     /**
-     * Resolves a virtual path to its confined absolute filesystem path.
-     * Errors when the entry does not exist or escapes the shared roots.
+     * Resolves a virtual path to a readable local filesystem path (staging root-only files safely).
      */
     fun `resolveLocalPath`(`path`: kotlin.String): kotlin.String
     
@@ -1438,8 +1451,7 @@ public interface MeshFilesEngineInterface {
     fun `stopLocalServer`()
     
     /**
-     * `(used, total)` disk bytes for the first shared root, as JSON
-     * `{"used":…,"total":…}` (zeros when no root is configured).
+     * `(used, total)` disk bytes for the primary storage root (excluding `/` when user roots exist).
      */
     fun `storageStats`(): kotlin.String
     
@@ -1538,6 +1550,22 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
             UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_clone_meshfilesengine(pointer!!, status)
         }
     }
+
+    
+    /**
+     * Runs an archive operation (`list`, `extract_entry`, `extract`, `compress`) from JSON.
+     */
+    @Throws(EngineException::class)override fun `archiveOp`(`requestJson`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(EngineException) { _status ->
+    UniffiLib.INSTANCE.uniffi_meshfiles_core_fn_method_meshfilesengine_archive_op(
+        it, FfiConverterString.lower(`requestJson`),_status)
+}
+    }
+    )
+    }
+    
 
     
     /**
@@ -1724,8 +1752,7 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
-     * Resolves a virtual path to its confined absolute filesystem path.
-     * Errors when the entry does not exist or escapes the shared roots.
+     * Resolves a virtual path to a readable local filesystem path (staging root-only files safely).
      */
     @Throws(EngineException::class)override fun `resolveLocalPath`(`path`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
@@ -1792,8 +1819,7 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
-     * `(used, total)` disk bytes for the first shared root, as JSON
-     * `{"used":…,"total":…}` (zeros when no root is configured).
+     * `(used, total)` disk bytes for the primary storage root (excluding `/` when user roots exist).
      */
     @Throws(EngineException::class)override fun `storageStats`(): kotlin.String {
             return FfiConverterString.lift(
