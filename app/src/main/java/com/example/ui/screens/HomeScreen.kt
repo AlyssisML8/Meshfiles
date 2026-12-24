@@ -543,8 +543,8 @@ fun HomeScreen(
             if (shortcuts.isNotEmpty()) {
                 val localShortcuts = shortcuts.filter { it.nodeId == "local" }
                 val remoteShortcuts = shortcuts.filter { it.nodeId != "local" }
-                val internalLabel = stringResource(R.string.mf_internal_storage)
                 item {
+                    val internalLabel = stringResource(R.string.mf_internal_storage)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             stringResource(R.string.mf_shortcuts),
