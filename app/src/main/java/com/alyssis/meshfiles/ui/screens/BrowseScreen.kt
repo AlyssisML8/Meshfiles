@@ -228,8 +228,12 @@ fun BrowseScreen(
     Scaffold(
         topBar = {
             if (state.isSelecting) {
-                val selectedItems = remember(state.selectedKeys, state.entries) {
-                    state.entries.filter { it.key in state.selectedKeys }
+                val selectedItems = remember(state.selectedKeys, state.entries, state.archiveSelection) {
+                    if (state.isInArchive) {
+                        state.selectedKeys.mapNotNull { state.archiveSelection[it] }
+                    } else {
+                        state.entries.filter { it.key in state.selectedKeys }
+                    }
                 }
                 val singleSelected = selectedItems.singleOrNull()
                 SelectionTopAppBar(
@@ -663,6 +667,21 @@ fun BrowseScreen(
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
+                                onOpenArchiveFolder = if (state.isInArchive && state.isSelecting && item.isDirectory && node != null) {
+                                    val arc = state.archivePath
+                                    if (arc != null) ({
+                                        onOpenArchive(
+                                            FileItem(
+                                                nodeId = node.id, nodeAlias = node.alias,
+                                                name = arc.substringAfterLast('/'), path = arc,
+                                                isDirectory = false, sizeBytes = 0L, modifiedEpochMs = 0L,
+                                                mimeType = "application/zip", category = MediaCategory.Archives,
+                                                isHidden = false, isLocal = node.isLocal,
+                                            ),
+                                            item.path,
+                                        )
+                                    }) else null
+                                } else null,
                             )
                         }
                         if (isRootView && shortcuts.isNotEmpty()) {
@@ -751,6 +770,21 @@ fun BrowseScreen(
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
+                                onOpenArchiveFolder = if (state.isInArchive && state.isSelecting && item.isDirectory && node != null) {
+                                    val arc = state.archivePath
+                                    if (arc != null) ({
+                                        onOpenArchive(
+                                            FileItem(
+                                                nodeId = node.id, nodeAlias = node.alias,
+                                                name = arc.substringAfterLast('/'), path = arc,
+                                                isDirectory = false, sizeBytes = 0L, modifiedEpochMs = 0L,
+                                                mimeType = "application/zip", category = MediaCategory.Archives,
+                                                isHidden = false, isLocal = node.isLocal,
+                                            ),
+                                            item.path,
+                                        )
+                                    }) else null
+                                } else null,
                             )
                         }
                         if (isRootView && shortcuts.isNotEmpty()) {
@@ -955,6 +989,7 @@ private fun FileListRow(
     thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onOpenArchiveFolder: (() -> Unit)? = null,
 ) {
     val bg = when {
         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -1052,6 +1087,18 @@ private fun FileListRow(
                     else -> {}
                 }
             }
+            if (onOpenArchiveFolder != null) {
+                IconButton(
+                    onClick = onOpenArchiveFolder,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = stringResource(R.string.mf_open_folder_cd, item.name),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -1068,6 +1115,7 @@ private fun FileGridTile(
     thumbnailHeaders: Map<String, String>,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onOpenArchiveFolder: (() -> Unit)? = null,
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1109,6 +1157,26 @@ private fun FileGridTile(
                         tint = StatusPinned,
                         modifier = Modifier.size(14.dp).align(Alignment.TopEnd),
                     )
+                }
+                if (onOpenArchiveFolder != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onOpenArchiveFolder),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = stringResource(R.string.mf_open_folder_cd, item.name),
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
 

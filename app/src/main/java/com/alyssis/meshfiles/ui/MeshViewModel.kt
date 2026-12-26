@@ -88,6 +88,8 @@ data class BrowseUiState(
     val sortField: SortField = SortField.NAME,
     val sortAscending: Boolean = true,
     val selectedKeys: Set<String> = emptySet(),
+    /** Selected FileItems remembered across subfolders when browsing inside an archive. */
+    val archiveSelection: Map<String, FileItem> = emptyMap(),
     val pendingScrollToKey: String? = null,
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
@@ -583,7 +585,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     container.searchEngine.triggerRemoteIndexRebuild(active)
                 }
             }
-            loadDirectory(current.activeNodeId, current.currentPath)
+            val activeArchive = current.archivePath
+            if (activeArchive != null) {
+                refreshArchiveInPlace(current.activeNodeId, activeArchive, current.archiveInnerPath)
+            } else {
+                loadDirectory(current.activeNodeId, current.currentPath)
+            }
             if (_search.value.open) {
                 runSearch()
                 scheduleSearchFollowUpRefresh()
@@ -613,12 +620,26 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun openFolder(nodeId: String, path: String) {
         _activeTab.value = AppTab.BROWSE
-        _browse.update { it.copy(selectedKeys = emptySet(), archivePath = null, archiveInnerPath = "") }
+        _browse.update {
+            it.copy(
+                selectedKeys = emptySet(),
+                archiveSelection = emptyMap(),
+                archivePath = null,
+                archiveInnerPath = "",
+            )
+        }
         viewModelScope.launch { loadDirectory(nodeId, path) }
     }
 
     fun goHome() {
-        _browse.update { it.copy(selectedKeys = emptySet(), archivePath = null, archiveInnerPath = "") }
+        _browse.update {
+            it.copy(
+                selectedKeys = emptySet(),
+                archiveSelection = emptyMap(),
+                archivePath = null,
+                archiveInnerPath = "",
+            )
+        }
         _activeTab.value = AppTab.HOME
     }
 
@@ -629,11 +650,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val cleanInner = innerPath.trim('/')
         _activeTab.value = AppTab.BROWSE
         _browse.update {
+            val sameArchive = it.activeNodeId == nodeId && it.archivePath == archivePath
             it.copy(
                 activeNodeId = nodeId,
                 archivePath = archivePath,
                 archiveInnerPath = cleanInner,
-                selectedKeys = emptySet(),
+                selectedKeys = if (sameArchive) it.selectedKeys else emptySet(),
+                archiveSelection = if (sameArchive) it.archiveSelection else emptyMap(),
                 isLoading = true,
                 error = null,
             )
@@ -655,6 +678,30 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
         }
+    }
+
+    /** Silently revalidates an open archive view without resetting scroll, selection, or archive state. */
+    private suspend fun refreshArchiveInPlace(nodeId: String, archivePath: String, innerPath: String) {
+        val node = nodeById(nodeId) ?: return
+        val cleanInner = innerPath.trim('/')
+        container.storageEngine.listArchive(node, archivePath, cleanInner, settings.value.showHiddenFiles)
+            .onSuccess { entries ->
+                _browse.update { state ->
+                    if (state.activeNodeId != nodeId || state.archivePath != archivePath || state.archiveInnerPath != cleanInner) {
+                        state
+                    } else {
+                        val sorted = applySort(entries, state.sortField, state.sortAscending)
+                        if (state.entries == sorted) state else state.copy(entries = sorted, error = null)
+                    }
+                }
+            }
+            .onFailure {
+                // Only leave the archive view if it can no longer be read (e.g. deleted externally).
+                val current = _browse.value
+                if (current.activeNodeId == nodeId && current.archivePath == archivePath) {
+                    loadDirectory(nodeId, current.currentPath)
+                }
+            }
     }
 
     fun reloadCurrentFolder() {
@@ -853,10 +900,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun extractArchive(archivePath: String, destinationDir: String, innerPaths: List<String>? = null) {
+    fun extractArchive(
+        archivePath: String,
+        destinationDir: String,
+        innerPaths: List<String>? = null,
+        stripPrefix: String? = null,
+    ) {
         val node = activeNode() ?: return
         viewModelScope.launch {
-            container.storageEngine.extractArchive(node, archivePath, destinationDir, innerPaths)
+            container.storageEngine.extractArchive(node, archivePath, destinationDir, innerPaths, stripPrefix)
                 .onSuccess { count ->
                     invalidateCacheFor(node.id)
                     clearSelection()
@@ -944,17 +996,32 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun toggleSelection(item: FileItem) {
         _browse.update { b ->
-            val next = if (b.selectedKeys.contains(item.key)) b.selectedKeys - item.key else b.selectedKeys + item.key
-            b.copy(selectedKeys = next)
+            val removing = b.selectedKeys.contains(item.key)
+            val nextKeys = if (removing) b.selectedKeys - item.key else b.selectedKeys + item.key
+            val nextArchiveMap = if (b.isInArchive) {
+                if (removing) b.archiveSelection - item.key else b.archiveSelection + (item.key to item)
+            } else {
+                emptyMap()
+            }
+            b.copy(selectedKeys = nextKeys, archiveSelection = nextArchiveMap)
         }
     }
 
     fun selectAll() {
-        _browse.update { b -> b.copy(selectedKeys = b.entries.map { it.key }.toSet()) }
+        _browse.update { b ->
+            if (b.isInArchive) {
+                b.copy(
+                    selectedKeys = b.selectedKeys + b.entries.map { it.key },
+                    archiveSelection = b.archiveSelection + b.entries.associateBy { it.key },
+                )
+            } else {
+                b.copy(selectedKeys = b.entries.map { it.key }.toSet())
+            }
+        }
     }
 
     fun clearSelection() {
-        _browse.update { it.copy(selectedKeys = emptySet()) }
+        _browse.update { it.copy(selectedKeys = emptySet(), archiveSelection = emptyMap()) }
     }
 
     fun clearPendingScroll() {
@@ -969,6 +1036,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _browse.update {
             it.copy(
                 selectedKeys = emptySet(),
+                archiveSelection = emptyMap(),
                 archivePath = null,
                 archiveInnerPath = "",
                 pendingScrollToKey = item.key,
@@ -977,8 +1045,14 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { loadDirectory(item.nodeId, parent) }
     }
 
-    fun selectedItems(): List<FileItem> =
-        _browse.value.entries.filter { _browse.value.selectedKeys.contains(it.key) }
+    fun selectedItems(): List<FileItem> {
+        val b = _browse.value
+        return if (b.isInArchive) {
+            b.selectedKeys.mapNotNull { b.archiveSelection[it] }
+        } else {
+            b.entries.filter { b.selectedKeys.contains(it.key) }
+        }
+    }
 
     private fun invalidateCacheFor(nodeId: String) {
         synchronized(directoryCache) {

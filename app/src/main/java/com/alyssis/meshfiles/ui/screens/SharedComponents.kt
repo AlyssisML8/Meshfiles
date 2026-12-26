@@ -772,6 +772,7 @@ fun FolderPickerDialog(
     initialPath: String,
     onListFolders: suspend (MeshNode, String) -> Result<List<FileItem>>,
     onCreateFolder: ((MeshNode, String, String, (Result<FileItem>) -> Unit) -> Unit)? = null,
+    extraContent: (@Composable () -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -886,6 +887,10 @@ fun FolderPickerDialog(
                             }
                         }
                     }
+                }
+                if (extraContent != null) {
+                    HorizontalDivider()
+                    extraContent()
                 }
             }
         },

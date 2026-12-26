@@ -36,6 +36,10 @@ pub enum ArchiveRequest {
         destination_dir: String,
         #[serde(default)]
         inner_paths: Option<Vec<String>>,
+        /// Optional archive folder prefix to strip from extracted paths
+        /// (used by "Extract selected" while browsing inside a subfolder).
+        #[serde(default)]
+        strip_prefix: Option<String>,
     },
     Compress {
         sources: Vec<String>,
@@ -72,14 +76,19 @@ pub fn archive_op_with_su(
                 path: out.to_string_lossy().to_string(),
             })?)
         }
-        ArchiveRequest::Extract { archive_path, destination_dir, inner_paths } => {
+        ArchiveRequest::Extract { archive_path, destination_dir, inner_paths, strip_prefix } => {
             let file_fs = openable_archive_path(roots, &archive_path, su)?;
             let (_, dest_fs, dest_v) = resolve_confined_path_with_su(roots, &destination_dir, false, su)?;
             if is_virtual_kernel_path(&dest_fs) || is_protected_os_root_path(&dest_v) {
                 return Err(MeshError::InvalidPath("cannot extract into protected system path".into()));
             }
             fs::create_dir_all(&dest_fs)?;
-            let count = extract_archive(&file_fs, &dest_fs, inner_paths.as_deref())?;
+            let count = extract_archive(
+                &file_fs,
+                &dest_fs,
+                inner_paths.as_deref(),
+                strip_prefix.as_deref(),
+            )?;
             Ok(serde_json::to_string(&ExtractResult { extracted: count })?)
         }
         ArchiveRequest::Compress { sources, destination_zip } => {
@@ -262,6 +271,7 @@ pub fn extract_archive(
     archive_file: &Path,
     dest_dir: &Path,
     filter_prefixes: Option<&[String]>,
+    strip_prefix: Option<&str>,
 ) -> Result<usize> {
     let file = File::open(archive_file)?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
@@ -271,6 +281,10 @@ pub fn extract_archive(
         .filter_map(|p| sanitize_virtual_path(p).ok())
         .filter(|p| !p.is_empty())
         .collect();
+    let clean_strip: Option<String> = strip_prefix
+        .and_then(|p| sanitize_virtual_path(p).ok())
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("{p}/"));
 
     let mut count = 0usize;
     for i in 0..zip.len() {
@@ -284,7 +298,16 @@ pub fn extract_archive(
             });
             if !matched { continue; }
         }
-        let out_path = dest_dir.join(&rel);
+        let out_path = if let Some(prefix) = clean_strip.as_deref() {
+            if let Some(stripped) = rel_clean.strip_prefix(prefix) {
+                if stripped.is_empty() { continue; }
+                dest_dir.join(stripped)
+            } else {
+                dest_dir.join(&rel)
+            }
+        } else {
+            dest_dir.join(&rel)
+        };
         if entry.is_dir() {
             fs::create_dir_all(&out_path)?;
         } else {
@@ -444,8 +467,36 @@ mod tests {
 
         let ext_dir = dir.path().join("extracted");
         fs::create_dir_all(&ext_dir).unwrap();
-        let n = extract_archive(&zip_path, &ext_dir, None).unwrap();
+        let n = extract_archive(&zip_path, &ext_dir, None, None).unwrap();
         assert_eq!(n, 1);
         assert_eq!(fs::read(ext_dir.join("folder/nested/hello.txt")).unwrap(), b"hello mesh");
+
+        // Selected file extracted from inside folder/nested/ lands flat in flat_dir/.
+        let flat_dir = dir.path().join("flat");
+        fs::create_dir_all(&flat_dir).unwrap();
+        let n_flat = extract_archive(
+            &zip_path,
+            &flat_dir,
+            Some(&["folder/nested/hello.txt".into()]),
+            Some("folder/nested"),
+        )
+        .unwrap();
+        assert_eq!(n_flat, 1);
+        assert_eq!(fs::read(flat_dir.join("hello.txt")).unwrap(), b"hello mesh");
+        assert!(!flat_dir.join("folder").exists());
+
+        // Selected subfolder extracted from inside folder/ keeps only the subfolder itself.
+        let sub_dir = dir.path().join("sub_only");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let n_sub = extract_archive(
+            &zip_path,
+            &sub_dir,
+            Some(&["folder/nested".into()]),
+            Some("folder"),
+        )
+        .unwrap();
+        assert_eq!(n_sub, 1);
+        assert_eq!(fs::read(sub_dir.join("nested/hello.txt")).unwrap(), b"hello mesh");
+        assert!(!sub_dir.join("folder").exists());
     }
 }

@@ -355,4 +355,6 @@
     <string name="mf_qr_not_meshfiles">Not a MeshFiles pairing code (%1$s)</string>
     <string name="mf_copy_path">Copy path</string>
     <string name="mf_copied">Copied</string>
+    <string name="mf_extract_keep_path">Keep archive folder path (%1$s/…)</string>
+    <string name="mf_open_folder_cd">Open folder %1$s</string>
 </resources>

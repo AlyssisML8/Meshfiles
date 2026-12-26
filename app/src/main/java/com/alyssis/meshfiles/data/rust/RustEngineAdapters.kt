@@ -393,6 +393,7 @@ class RealStorageEngine(
         archivePath: String,
         destinationDir: String,
         innerPaths: List<String>?,
+        stripPrefix: String?,
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject()
@@ -402,6 +403,9 @@ class RealStorageEngine(
                 .apply {
                     if (!innerPaths.isNullOrEmpty()) {
                         put("inner_paths", JSONArray().apply { innerPaths.forEach { put(it) } })
+                    }
+                    if (!stripPrefix.isNullOrBlank()) {
+                        put("strip_prefix", stripPrefix)
                     }
                 }
                 .toString()

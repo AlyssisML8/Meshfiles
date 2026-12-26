@@ -9,7 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Alignment
@@ -525,6 +532,11 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     extractDialogTarget?.let { (arcPath, innerList) ->
         if (activeNode != null) {
             val defaultDest = browseState.currentPath.ifBlank { arcPath.substringBeforeLast('/', "") }
+            val commonPrefix = remember(innerList) {
+                if (innerList != null) commonArchiveParent(innerList) else ""
+            }
+            val showKeepPath = innerList != null && commonPrefix.isNotEmpty()
+            var keepArchivePath by remember(arcPath, innerList, commonPrefix) { mutableStateOf(false) }
             FolderPickerDialog(
                 title = stringResource(R.string.mf_extract_to),
                 confirmText = stringResource(R.string.mf_extract_here),
@@ -532,9 +544,30 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 initialPath = defaultDest,
                 onListFolders = vm::listFoldersForPicker,
                 onCreateFolder = vm::createFolderForPicker,
+                extraContent = if (showKeepPath) {
+                    {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { keepArchivePath = !keepArchivePath },
+                        ) {
+                            Checkbox(
+                                checked = keepArchivePath,
+                                onCheckedChange = { keepArchivePath = it },
+                            )
+                            Text(
+                                text = stringResource(R.string.mf_extract_keep_path, commonPrefix),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                } else null,
                 onDismiss = { extractDialogTarget = null },
                 onConfirm = { dest ->
-                    vm.extractArchive(arcPath, dest, innerList)
+                    val strip = if (showKeepPath && !keepArchivePath) commonPrefix else null
+                    vm.extractArchive(arcPath, dest, innerList, strip)
                     extractDialogTarget = null
                 },
             )
@@ -675,4 +708,18 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             rootLabels = rootLabels,
         )
     }
+}
+
+private fun commonArchiveParent(paths: List<String>): String {
+    val parents = paths.map { it.trim('/').substringBeforeLast('/', "") }
+    if (parents.isEmpty()) return ""
+    var common = parents.first().split('/').filter { it.isNotEmpty() }
+    for (parent in parents.drop(1)) {
+        val parts = parent.split('/').filter { it.isNotEmpty() }
+        var i = 0
+        while (i < common.size && i < parts.size && common[i] == parts[i]) i++
+        common = common.take(i)
+        if (common.isEmpty()) return ""
+    }
+    return common.joinToString("/")
 }

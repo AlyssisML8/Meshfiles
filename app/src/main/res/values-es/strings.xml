@@ -350,4 +350,6 @@
     <string name="mf_qr_not_meshfiles">No es un código de MeshFiles (%1$s)</string>
     <string name="mf_copy_path">Copiar ruta</string>
     <string name="mf_copied">Copiado</string>
+    <string name="mf_extract_keep_path">Conservar ruta de carpeta (%1$s/…)</string>
+    <string name="mf_open_folder_cd">Abrir carpeta %1$s</string>
 </resources>
