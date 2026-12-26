@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back folder tab -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M27,37 Q27,32 32,32 L45,32 C48,32 49.5,34 51.5,36.5 C53,38.2 54.5,39 57,39 L76,39 Q81,39 81,40.2 L27,40.2 Z" />
+
+    <!-- Front folder card with a clean triangular negative-space window -->
+    <path
+        android:fillColor="#FF000000"
+        android:fillType="evenOdd"
+        android:pathData="M33,42.5 L75,42.5 Q81,42.5 81,48.5 L81,70 Q81,76 75,76 L33,76 Q27,76 27,70 L27,48.5 Q27,42.5 33,42.5 Z M54,46.2 L36.8,71.2 L71.2,71.2 Z" />
+
+    <!-- Connected 3-node mesh inside the window -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,53.5 L44.2,66.8 L63.8,66.8 Z"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M54,53.5 m-3.0,0 a3.0,3.0 0 1,0 6.0,0 a3.0,3.0 0 1,0 -6.0,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M44.2,66.8 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M63.8,66.8 m-2.8,0 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" />
+
+</vector>

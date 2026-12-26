@@ -442,12 +442,16 @@ impl RootSu {
     }
 
     pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        self.run_script(&format!(
-            "mv {} {}",
-            shell_quote(&from.to_string_lossy()),
-            shell_quote(&to.to_string_lossy())
-        ))
-        .map(|_| ())
+        let qf = shell_quote(&from.to_string_lossy());
+        let qt = shell_quote(&to.to_string_lossy());
+        let script = format!(
+            "if [ -e {qt} ] || [ -L {qt} ]; then a=$(stat -c '%d:%i' {qf} 2>/dev/null); b=$(stat -c '%d:%i' {qt} 2>/dev/null); if [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]; then printf 'same\\n'; else printf 'exists\\n'; fi; else printf 'free\\n'; fi"
+        );
+        let conflict = self.run_script(&script)?;
+        if conflict.first().map(|s| s.as_str()) == Some("exists") {
+            return Err(MeshError::AlreadyExists("an item with that name already exists".into()));
+        }
+        self.run_script(&format!("mv -n {qf} {qt}")).map(|_| ())
     }
 
     pub fn copy(&self, from: &Path, to: &Path) -> Result<()> {

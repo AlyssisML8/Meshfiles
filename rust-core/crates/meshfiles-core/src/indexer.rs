@@ -69,6 +69,9 @@ struct Index {
     etags: HashMap<String, (u64, u64)>,
     /// Recursive byte sum of indexed files under each directory virtual path.
     dir_sizes: HashMap<String, u64>,
+    /// Deterministic FNV-1a fingerprint of the sorted entry metadata (used to skip
+    /// redundant index swaps and zstd snapshot rewrites on idle rebuilds).
+    fingerprint: u64,
 }
 
 impl Index {
@@ -132,7 +135,8 @@ impl Index {
                 (dir.clone(), (all, visible))
             })
             .collect();
-        Self { entries, lower, children, child_counts, etags, dir_sizes }
+        let fingerprint = entries_fingerprint(&entries);
+        Self { entries, lower, children, child_counts, etags, dir_sizes, fingerprint }
     }
 
     /// O(1) ETag for a directory listing; identical to the ETag `list` would return.
@@ -171,6 +175,29 @@ impl Index {
     fn child_counts(&self, path: &str) -> (u64, u64) {
         self.child_counts.get(path).copied().unwrap_or((0, 0))
     }
+}
+
+fn entries_fingerprint(entries: &[FileEntry]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in (entries.len() as u64).to_le_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    for entry in entries {
+        for byte in entry
+            .path
+            .as_bytes()
+            .iter()
+            .copied()
+            .chain(entry.size_bytes.to_le_bytes())
+            .chain(entry.modified_epoch_ms.to_le_bytes())
+            .chain([entry.kind as u8, entry.hidden as u8])
+        {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    hash
 }
 
 pub(crate) fn directory_etag(entries: &[FileEntry]) -> String {
@@ -512,6 +539,16 @@ impl FileIndexer {
             .map_err(|e| MeshError::Server(e.to_string()))?;
 
         let count = built.entries.len();
+        {
+            let current = self.index.read().await;
+            if current.fingerprint == built.fingerprint
+                && current.entries.len() == count
+                && self.is_truncated() == scanned_truncated
+                && self.snapshot_path.exists()
+            {
+                return Ok(count);
+            }
+        }
         let next_ver = self.version.fetch_add(1, Ordering::Relaxed) + 1;
         *self.index.write().await = built.clone();
         self.truncated.store(scanned_truncated, Ordering::Relaxed);
@@ -1248,6 +1285,7 @@ mod tests {
             id: "main".into(),
             label: "Main".into(),
             path: root.to_string_lossy().to_string(),
+            read_only: false,
         }];
 
         let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES, false);
@@ -1278,6 +1316,7 @@ mod tests {
             id: "main".into(),
             label: "Main".into(),
             path: root.to_string_lossy().to_string(),
+            read_only: false,
         }];
         let indexer = FileIndexer::with_max_entries(roots, &state, 2);
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1325,12 +1364,12 @@ mod tests {
         fs::write(similar_prefix.join("extra.txt"), b"txt").unwrap();
 
         let roots = vec![
-            SharedRoot { id: "dcim".into(), label: "DCIM".into(), path: dcim.to_string_lossy().to_string() },
-            SharedRoot { id: "downloads".into(), label: "Downloads".into(), path: downloads.to_string_lossy().to_string() },
-            SharedRoot { id: "internal".into(), label: "Internal Storage".into(), path: internal.to_string_lossy().to_string() },
-            SharedRoot { id: "internal_dup".into(), label: "Internal Dup".into(), path: internal.to_string_lossy().to_string() },
-            SharedRoot { id: "sd".into(), label: "SD Card".into(), path: sd.to_string_lossy().to_string() },
-            SharedRoot { id: "extra".into(), label: "Extra".into(), path: similar_prefix.to_string_lossy().to_string() },
+            SharedRoot { id: "dcim".into(), label: "DCIM".into(), path: dcim.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "downloads".into(), label: "Downloads".into(), path: downloads.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "internal".into(), label: "Internal Storage".into(), path: internal.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "internal_dup".into(), label: "Internal Dup".into(), path: internal.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "sd".into(), label: "SD Card".into(), path: sd.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "extra".into(), label: "Extra".into(), path: similar_prefix.to_string_lossy().to_string(), read_only: false },
         ];
 
         let indexer = FileIndexer::new(roots, &state);
@@ -1457,6 +1496,43 @@ mod tests {
         assert_eq!(diff.removed, vec!["main/b.txt"]);
         assert_eq!(diff.changed, vec!["main/a.txt"]);
         assert_eq!(diff.added.len() + diff.removed.len() + diff.changed.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn rebuild_skips_version_bump_and_snapshot_write_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let state = dir.path().join("state");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(root.join("alpha.txt"), b"hello").unwrap();
+
+        let indexer = FileIndexer::new(
+            vec![SharedRoot {
+                id: "main".into(),
+                label: "Main".into(),
+                path: root.to_string_lossy().to_string(),
+                read_only: false,
+            }],
+            &state,
+        );
+        assert_eq!(indexer.rebuild().await.unwrap(), 1);
+        let ver1 = indexer.version();
+        let snap = state.join("index.snapshot.zst");
+        let mtime1 = fs::metadata(&snap).unwrap().modified().unwrap();
+
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert_eq!(indexer.rebuild().await.unwrap(), 1);
+        assert_eq!(indexer.version(), ver1, "unchanged rebuild must not bump version");
+        assert_eq!(
+            fs::metadata(&snap).unwrap().modified().unwrap(),
+            mtime1,
+            "unchanged rebuild must not rewrite snapshot"
+        );
+
+        fs::write(root.join("beta.txt"), b"world").unwrap();
+        assert_eq!(indexer.rebuild().await.unwrap(), 2);
+        assert!(indexer.version() > ver1);
     }
 }
 

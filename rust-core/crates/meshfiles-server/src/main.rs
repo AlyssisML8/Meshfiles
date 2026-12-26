@@ -48,6 +48,10 @@ struct Args {
 
     #[arg(long, default_value_t = false)]
     rooted: bool,
+
+    /// Allow connections from non-Tailscale LAN addresses (default: Tailscale + loopback only)
+    #[arg(long, default_value_t = false)]
+    allow_lan: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +64,7 @@ struct FileConfig {
     shared_roots: Option<Vec<SharedRoot>>,
     state_dir: Option<String>,
     is_rooted: Option<bool>,
+    allow_non_tailscale_lan: Option<bool>,
 }
 
 fn parse_root(spec: &str, idx: usize) -> SharedRoot {
@@ -69,6 +74,7 @@ fn parse_root(spec: &str, idx: usize) -> SharedRoot {
             id: parts[0].to_string(),
             label: parts[1].to_string(),
             path: parts[2].to_string(),
+            read_only: false,
         }
     } else {
         let p = PathBuf::from(spec);
@@ -80,6 +86,7 @@ fn parse_root(spec: &str, idx: usize) -> SharedRoot {
             id: format!("root{idx}"),
             label,
             path: spec.to_string(),
+            read_only: false,
         }
     }
 }
@@ -170,6 +177,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .and_then(|c| c.is_rooted)
         .unwrap_or(args.rooted);
+    let allow_non_tailscale_lan = file_cfg
+        .as_ref()
+        .and_then(|c| c.allow_non_tailscale_lan)
+        .unwrap_or(args.allow_lan);
 
     let shared_roots = if !args.roots.is_empty() {
         args.roots
@@ -195,6 +206,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state_dir,
         is_rooted,
         allow_root_su: false,
+        share_root_with_peers: false,
+        allow_non_tailscale_lan,
     };
 
     let mut running = start_server(cfg).await?;

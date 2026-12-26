@@ -14,6 +14,12 @@ pub enum MeshError {
     #[error("not found: {0}")]
     NotFound(String),
 
+    #[error("already exists: {0}")]
+    AlreadyExists(String),
+
+    #[error("read-only shared folder: {0}")]
+    ReadOnly(String),
+
     #[error("invalid regex: {0}")]
     InvalidRegex(String),
 

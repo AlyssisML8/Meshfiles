@@ -190,7 +190,8 @@ pub fn load_virtual_mount_points() -> Vec<PathBuf> {
         .collect()
 }
 
-/// Blocks destructive mutations on virtual kernel paths and top-level OS partitions under `root`.
+/// Blocks destructive mutations on virtual kernel paths, OS partitions (recursively),
+/// and top-level Android storage mount roots under `root`.
 pub fn is_protected_os_root_path(virtual_path: &str) -> bool {
     let clean = virtual_path.trim_matches('/');
     if clean == "root" {
@@ -202,21 +203,16 @@ pub fn is_protected_os_root_path(virtual_path: &str) -> bool {
     if rel.is_empty() {
         return true;
     }
-    if rel == "proc" || rel.starts_with("proc/")
-        || rel == "sys" || rel.starts_with("sys/")
-        || rel == "dev" || rel.starts_with("dev/")
-        || rel == "acct" || rel.starts_with("acct/")
-        || rel == "config" || rel.starts_with("config/")
-    {
+    let first = rel.split('/').next().unwrap_or(rel);
+    if matches!(
+        first,
+        "proc" | "sys" | "dev" | "acct" | "config" | "d"
+            | "system" | "vendor" | "product" | "system_ext" | "odm" | "apex"
+            | "etc" | "bin" | "lib" | "lib64" | "linkerconfig"
+    ) {
         return true;
     }
-    !rel.contains('/')
-        && matches!(
-            rel,
-            "system" | "vendor" | "product" | "system_ext" | "odm" | "apex" | "data"
-                | "storage" | "mnt" | "etc" | "bin" | "lib" | "lib64" | "linkerconfig"
-                | "sdcard" | "d"
-        )
+    !rel.contains('/') && matches!(rel, "data" | "storage" | "mnt" | "sdcard")
 }
 
 /// Like `resolve_confined_path`, falling back to `RootSu::canonicalize` on `PermissionDenied`
@@ -264,6 +260,147 @@ pub fn resolve_confined_path_with_su(
             }
             let norm = if rel.is_empty() { root.id.clone() } else { format!("{}/{rel}", root.id) };
             Ok((root, verified, norm))
+        }
+    }
+}
+
+/// Resolves a virtual path while preserving confinement on all *parent* directories,
+/// WITHOUT following a final symbolic link component. Use for delete, rename, move,
+/// and copy sources so operations act on the symlink itself rather than its target.
+pub fn resolve_confined_link_path(
+    roots: &[SharedRoot],
+    virtual_path: &str,
+    must_exist: bool,
+) -> Result<(SharedRoot, PathBuf, String)> {
+    let cleaned = sanitize_virtual_path(virtual_path)?;
+    if cleaned.is_empty() {
+        return Err(MeshError::InvalidPath("root id required".into()));
+    }
+    let (root_id, rel) = match cleaned.split_once('/') {
+        Some((id, rest)) => (id, rest),
+        None => (cleaned.as_str(), ""),
+    };
+    let root = roots
+        .iter()
+        .find(|r| r.id == root_id)
+        .cloned()
+        .ok_or_else(|| MeshError::NotFound(format!("unknown shared root: {root_id}")))?;
+    let root_canon = std::fs::canonicalize(&root.path)
+        .map_err(|e| MeshError::NotFound(format!("shared root unavailable: {e}")))?;
+
+    if rel.is_empty() {
+        return Ok((root.clone(), root_canon, root.id));
+    }
+
+    let (parent_rel, leaf) = match rel.rsplit_once('/') {
+        Some((p, l)) => (p, l),
+        None => ("", rel),
+    };
+    if leaf.is_empty() || leaf == "." || leaf == ".." {
+        return Err(MeshError::PathEscape);
+    }
+
+    let parent_canon = if parent_rel.is_empty() {
+        root_canon.clone()
+    } else {
+        let mut candidate = root_canon.clone();
+        for comp in Path::new(parent_rel).components() {
+            match comp {
+                Component::Normal(seg) => candidate.push(seg),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(MeshError::PathEscape);
+                }
+            }
+        }
+        let canon = std::fs::canonicalize(&candidate).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MeshError::NotFound(cleaned.clone())
+            } else {
+                MeshError::Io(e)
+            }
+        })?;
+        if !canon.starts_with(&root_canon) {
+            return Err(MeshError::PathEscape);
+        }
+        canon
+    };
+
+    let target = parent_canon.join(leaf);
+    if !target.starts_with(&root_canon) {
+        return Err(MeshError::PathEscape);
+    }
+    if must_exist {
+        std::fs::symlink_metadata(&target).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MeshError::NotFound(cleaned.clone())
+            } else {
+                MeshError::Io(e)
+            }
+        })?;
+    }
+    let normalized_virtual = format!("{}/{rel}", root.id);
+    Ok((root, target, normalized_virtual))
+}
+
+/// Like `resolve_confined_link_path`, falling back to `RootSu::canonicalize` on the
+/// parent directory when `root` hits `PermissionDenied`, without following the final leaf.
+pub fn resolve_confined_link_path_with_su(
+    roots: &[SharedRoot],
+    virtual_path: &str,
+    must_exist: bool,
+    root_su: Option<&RootSu>,
+) -> Result<(SharedRoot, PathBuf, String)> {
+    match resolve_confined_link_path(roots, virtual_path, must_exist) {
+        Ok(ok) => Ok(ok),
+        Err(orig_err) => {
+            if matches!(orig_err, MeshError::PathEscape) {
+                return Err(orig_err);
+            }
+            let Some(su) = root_su else {
+                return Err(orig_err);
+            };
+            let cleaned = sanitize_virtual_path(virtual_path)?;
+            if cleaned.is_empty() {
+                return Err(MeshError::InvalidPath("root id required".into()));
+            }
+            let (root_id, rel) = cleaned.split_once('/').unwrap_or((cleaned.as_str(), ""));
+            let root = roots
+                .iter()
+                .find(|r| r.id == root_id)
+                .cloned()
+                .ok_or_else(|| MeshError::NotFound(format!("unknown shared root: {root_id}")))?;
+            if root.path != "/" && root.id != "root" {
+                return Err(orig_err);
+            }
+            let root_canon = std::fs::canonicalize(&root.path)
+                .map_err(|e| MeshError::NotFound(format!("shared root unavailable: {e}")))?;
+            if rel.is_empty() {
+                return Ok((root.clone(), root_canon, root.id));
+            }
+            let (parent_rel, leaf) = rel.rsplit_once('/').unwrap_or(("", rel));
+            if leaf.is_empty() || leaf == "." || leaf == ".." {
+                return Err(MeshError::PathEscape);
+            }
+            let parent_canon = if parent_rel.is_empty() {
+                root_canon.clone()
+            } else {
+                let mut candidate = root_canon.clone();
+                for comp in Path::new(parent_rel).components() {
+                    match comp {
+                        Component::Normal(seg) => candidate.push(seg),
+                        Component::CurDir => {}
+                        _ => return Err(MeshError::PathEscape),
+                    }
+                }
+                su.canonicalize(&candidate, true)?
+            };
+            if !parent_canon.starts_with(&root_canon) {
+                return Err(MeshError::PathEscape);
+            }
+            let target = parent_canon.join(leaf);
+            let norm = format!("{}/{rel}", root.id);
+            Ok((root, target, norm))
         }
     }
 }

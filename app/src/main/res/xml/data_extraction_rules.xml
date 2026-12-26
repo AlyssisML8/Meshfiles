@@ -9,11 +9,13 @@
         <include .../>
         <exclude .../>
         -->
+            <exclude domain="sharedpref" path="meshfiles_prefs.xml" />
     </cloud-backup>
     <!--
     <device-transfer>
         <include .../>
         <exclude .../>
+            <exclude domain="sharedpref" path="meshfiles_prefs.xml" />
     </device-transfer>
     -->
 </data-extraction-rules>

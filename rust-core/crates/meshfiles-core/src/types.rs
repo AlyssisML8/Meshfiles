@@ -198,6 +198,9 @@ pub struct SharedRoot {
     pub id: String,
     pub label: String,
     pub path: String,
+    /// When true, paired HTTP peers may read/list/search this root but cannot mutate it.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,4 +238,12 @@ pub struct ServerConfig {
     /// When true (Android app with root enabled), root paths fall back to a persistent `su` bridge.
     #[serde(default)]
     pub allow_root_su: bool,
+    /// When true, explicitly allows the HTTP server to expose `/` and `su` to paired peers.
+    /// Defaults to false so local root browsing never shares `/` over the network.
+    #[serde(default)]
+    pub share_root_with_peers: bool,
+    /// When false (default), the HTTP server accepts only Tailscale (100.64.0.0/10,
+    /// fd7a:115c:a1e0::/48) and loopback clients, rejecting other Wi-Fi/LAN hosts.
+    #[serde(default)]
+    pub allow_non_tailscale_lan: bool,
 }

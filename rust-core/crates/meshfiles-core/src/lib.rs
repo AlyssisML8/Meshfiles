@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod client;
 pub mod error;
+pub mod fs_ops;
 pub mod indexer;
 pub mod pairing;
 pub mod archive;
@@ -22,12 +23,10 @@ use crate::error::MeshError;
 use crate::indexer::{directory_etag, FileIndexer};
 use crate::root_su::RootSu;
 use crate::security::{
-    is_protected_os_root_path, is_virtual_kernel_path, resolve_confined_path,
-    resolve_confined_path_with_su, sanitize_virtual_path,
+    is_virtual_kernel_path, resolve_confined_path, resolve_confined_path_with_su,
+    sanitize_virtual_path,
 };
-use crate::server::{
-    build_entry, build_router, copy_entry, disk_usage, is_root_virtual_path, remove_entry, AppState,
-};
+use crate::server::{build_router, disk_usage, AppState};
 use crate::types::{FileEntry, FileKind, ListResponse, MediaCategory, ServerConfig, SharedRoot};
 
 uniffi::setup_scaffolding!();
@@ -97,23 +96,12 @@ async fn start_server_with_indexer(
         started_at: Instant::now(),
     };
     let app = build_router(state);
-    let (tx, mut rx) = oneshot::channel::<()>();
-    let periodic_indexer = indexer.clone();
+    let (tx, rx) = oneshot::channel::<()>();
 
     let task = tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(30));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        let _ = axum::serve(listener, app)
+        let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(async move {
-                loop {
-                    tokio::select! {
-                        _ = &mut rx => break,
-                        _ = interval.tick() => {
-                            periodic_indexer.rebuild_in_background();
-                        }
-                    }
-                }
+                let _ = rx.await;
             })
             .await;
     });
@@ -201,13 +189,33 @@ impl MeshFilesEngine {
     pub fn start_local_server(&self, config_json: String) -> Result<String, EngineError> {
         let cfg: ServerConfig = serde_json::from_str(&config_json)
             .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
+        let mut server_cfg = cfg;
+        if !server_cfg.share_root_with_peers {
+            server_cfg.shared_roots.retain(|r| r.id != "root" && r.path != "/");
+            server_cfg.allow_root_su = false;
+            server_cfg.is_rooted = false;
+        }
         let mut guard = self.server.lock().map_err(|e| EngineError::Failed { reason: e.to_string() })?;
         if let Some(mut old) = guard.take() {
             self.runtime.block_on(old.stop_and_wait());
         }
-        let indexer = self.ensure_shared_indexer(&cfg)?;
-        let su = self.current_root_su();
-        let srv = self.runtime.block_on(start_server_with_indexer(cfg, (*indexer).clone(), su))?;
+        // Keep an already-configured local indexer (and its local `su` bridge) intact so
+        // starting the server with a restricted config never breaks local root browsing.
+        let existing_indexer = self
+            .shared_indexer
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        let indexer = match existing_indexer {
+            Some(idx) => idx,
+            None => self.ensure_shared_indexer(&server_cfg)?,
+        };
+        let server_su = if server_cfg.share_root_with_peers && server_cfg.allow_root_su {
+            self.current_root_su()
+        } else {
+            None
+        };
+        let srv = self.runtime.block_on(start_server_with_indexer(server_cfg, (*indexer).clone(), server_su))?;
         let addr = srv.local_addr().to_string();
         *guard = Some(srv);
         Ok(addr)
@@ -323,60 +331,11 @@ impl MeshFilesEngine {
     /// `FileEntry`. An already-existing directory is returned as-is.
     pub fn create_local_folder(&self, parent_path: String, name: String) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
-        let name = name.trim();
-        if name.is_empty()
-            || name.contains('/')
-            || name.contains('\\')
-            || name.contains('\0')
-            || name == "."
-            || name == ".."
-        {
-            return Err(EngineError::InvalidInput { reason: "invalid folder name".into() });
-        }
-        let clean_parent = sanitize_virtual_path(&parent_path)?;
-        if clean_parent.is_empty() {
-            return Err(EngineError::InvalidInput {
-                reason: "choose a shared folder first".into(),
-            });
-        }
         let su = self.current_root_su();
-        let (_, parent_fs, parent_virtual) =
-            resolve_confined_path_with_su(&roots, &clean_parent, true, su.as_deref())?;
-        let target = parent_fs.join(name);
-        let target_virtual = format!("{parent_virtual}/{name}");
-        if is_virtual_kernel_path(&target) || is_protected_os_root_path(&target_virtual) {
-            return Err(EngineError::InvalidInput {
-                reason: "protected system directory cannot be modified".into(),
-            });
-        }
-        let entry = if parent_fs.is_dir() {
-            if target.exists() {
-                if target.is_dir() {
-                    return stat_entry_json(&target, &target_virtual);
-                }
-                return Err(EngineError::Failed {
-                    reason: format!("a file with that name already exists: {name}"),
-                });
-            }
-            match std::fs::create_dir(&target) {
-                Ok(()) => stat_entry(&target, &target_virtual)?,
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
-                    let su = su.as_ref().unwrap();
-                    su.create_dir(&target)?;
-                    su.stat_entry(&target, &target_virtual)?
-                }
-                Err(e) => return Err(MeshError::Io(e).into()),
-            }
-        } else if let Some(su) = su.as_ref() {
-            su.create_dir(&target)?;
-            su.stat_entry(&target, &target_virtual)?
-        } else {
-            return Err(EngineError::InvalidInput { reason: format!("not a folder: {clean_parent}") });
-        };
+        let entry = crate::fs_ops::create_dir_op(&roots, su.as_deref(), &parent_path, &name)?;
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.upsert_entry(entry.clone()));
         }
-        self.trigger_rebuild();
         serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
@@ -384,35 +343,11 @@ impl MeshFilesEngine {
     pub fn rename_local(&self, from: String, to: String) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
         let su = self.current_root_su();
-        let (_, from_fs, from_virtual) = resolve_confined_path_with_su(&roots, &from, true, su.as_deref())?;
-        let (_, to_fs, to_virtual) = resolve_confined_path_with_su(&roots, &to, false, su.as_deref())?;
-        if is_root_virtual_path(&from_virtual)
-            || is_root_virtual_path(&to_virtual)
-            || is_protected_os_root_path(&from_virtual)
-            || is_protected_os_root_path(&to_virtual)
-            || is_virtual_kernel_path(&from_fs)
-            || is_virtual_kernel_path(&to_fs)
-        {
-            return Err(EngineError::InvalidInput {
-                reason: "a shared root or protected system folder cannot be modified".into(),
-            });
-        }
-        if from_fs == to_fs {
-            return Err(EngineError::InvalidInput { reason: "source and destination are the same".into() });
-        }
-        let renamed_entry = match std::fs::rename(&from_fs, &to_fs) {
-            Ok(()) => stat_entry(&to_fs, &to_virtual)?,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
-                let su = su.as_ref().unwrap();
-                su.rename(&from_fs, &to_fs)?;
-                su.stat_entry(&to_fs, &to_virtual)?
-            }
-            Err(e) => return Err(MeshError::Io(e).into()),
-        };
+        let (renamed_entry, from_virtual, to_virtual) =
+            crate::fs_ops::rename_op(&roots, su.as_deref(), &from, &to)?;
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.move_prefix(&from_virtual, &to_virtual));
         }
-        self.trigger_rebuild();
         serde_json::to_string(&renamed_entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
@@ -426,27 +361,14 @@ impl MeshFilesEngine {
         self.transfer_local(&from, &destination, true)
     }
 
-    /// Deletes `path` (recursively for folders). Shared roots are rejected.
+    /// Deletes `path` (recursively for folders; symlinks are unlinked without touching targets).
     pub fn delete_local(&self, path: String) -> Result<(), EngineError> {
         let roots = self.shared_indexer()?.roots();
         let su = self.current_root_su();
-        let (_, fs_path, virtual_path) = resolve_confined_path_with_su(&roots, &path, true, su.as_deref())?;
-        if is_root_virtual_path(&virtual_path) || is_protected_os_root_path(&virtual_path) || is_virtual_kernel_path(&fs_path) {
-            return Err(EngineError::InvalidInput {
-                reason: "a shared root or protected system folder cannot be modified".into(),
-            });
-        }
-        match remove_entry(&fs_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
-                su.as_ref().unwrap().remove(&fs_path)?;
-            }
-            Err(e) => return Err(MeshError::Io(e).into()),
-        }
+        let virtual_path = crate::fs_ops::delete_op(&roots, su.as_deref(), &path)?;
         if let Ok(indexer) = self.shared_indexer() {
             self.runtime.block_on(indexer.remove_prefix(&virtual_path));
         }
-        self.trigger_rebuild();
         Ok(())
     }
 
@@ -586,8 +508,7 @@ impl MeshFilesEngine {
         live_child_counts_fs(roots, virtual_path)
     }
 
-    /// Single-entry copy/move into a destination folder, mirroring the HTTP
-    /// `/copy` and `/move` handlers (conflict, into-itself and root checks).
+    /// Single-entry copy/move into a destination folder, sharing `fs_ops::transfer_op`.
     fn transfer_local(
         &self,
         from: &str,
@@ -596,59 +517,18 @@ impl MeshFilesEngine {
     ) -> Result<String, EngineError> {
         let roots = self.shared_indexer()?.roots();
         let su = self.current_root_su();
-        let (_, source, source_virtual) = resolve_confined_path_with_su(&roots, from, true, su.as_deref())?;
-        if is_root_virtual_path(&source_virtual)
-            || (move_entry && is_protected_os_root_path(&source_virtual))
-            || is_virtual_kernel_path(&source)
-        {
-            return Err(EngineError::InvalidInput {
-                reason: "a shared root or protected system folder cannot be modified".into(),
-            });
-        }
-        let (_, dest_fs, _) = resolve_confined_path_with_su(&roots, destination, true, su.as_deref())?;
-        if is_virtual_kernel_path(&dest_fs) {
-            return Err(EngineError::InvalidInput { reason: "cannot transfer into a virtual kernel path".into() });
-        }
-        let Some(name) = source.file_name() else {
-            return Err(EngineError::InvalidInput { reason: "source has no file name".into() });
-        };
-        let target = dest_fs.join(name);
-        if source == target || target.starts_with(&source) {
-            return Err(EngineError::InvalidInput { reason: "cannot transfer an item into itself".into() });
-        }
-        let dest_virtual = sanitize_virtual_path(destination).unwrap_or_default();
-        let target_virtual = format!("{dest_virtual}/{name}", name = name.to_string_lossy());
-
-        let direct = if !dest_fs.is_dir() {
-            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "needs root"))
-        } else if target.exists() {
-            return Err(EngineError::Failed { reason: "an item with that name already exists in the destination".into() });
-        } else if move_entry {
-            std::fs::rename(&source, &target)
-        } else {
-            copy_entry(&source, &target)
-        };
-
-        let entry = match direct {
-            Ok(()) => stat_entry(&target, &target_virtual)?,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && su.is_some() => {
-                let su = su.as_ref().unwrap();
-                if move_entry { su.rename(&source, &target)?; } else { su.copy(&source, &target)?; }
-                su.stat_entry(&target, &target_virtual)?
-            }
-            Err(e) => {
-                if !move_entry { let _ = remove_entry(&target); }
-                return Err(MeshError::Io(e).into());
-            }
-        };
+        let (entry, source_virtual, target_virtual) =
+            crate::fs_ops::transfer_op(&roots, su.as_deref(), from, destination, move_entry)?;
         if let Ok(indexer) = self.shared_indexer() {
             if move_entry {
                 self.runtime.block_on(indexer.move_prefix(&source_virtual, &target_virtual));
             } else if entry.kind == FileKind::File {
                 self.runtime.block_on(indexer.upsert_entry(entry.clone()));
+            } else {
+                // Recursive folder copy created unknown nested entries; rescan asynchronously.
+                self.trigger_rebuild();
             }
         }
-        self.trigger_rebuild();
         serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 }
@@ -860,23 +740,6 @@ fn modified_ms(meta: &std::fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Stats `fs_path` into a `FileEntry` for `virtual_path`.
-fn stat_entry(fs_path: &Path, virtual_path: &str) -> Result<FileEntry, EngineError> {
-    let meta = std::fs::metadata(fs_path).map_err(MeshError::Io)?;
-    let name = fs_path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| virtual_path.rsplit('/').next().unwrap_or(virtual_path).to_string());
-    let hidden = virtual_path.split('/').any(|s| s.starts_with('.'));
-    Ok(build_entry(fs_path, &meta, name, virtual_path.to_string(), hidden))
-}
-
-/// Stats `fs_path` into a serialized `FileEntry` for `virtual_path`.
-fn stat_entry_json(fs_path: &Path, virtual_path: &str) -> Result<String, EngineError> {
-    let entry = stat_entry(fs_path, virtual_path)?;
-    serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,6 +763,7 @@ mod tests {
             id: "main".into(),
             label: "Main".into(),
             path: root_dir.to_string_lossy().to_string(),
+            read_only: false,
         }];
         AppState {
             config: Arc::new(ServerConfig {
@@ -912,6 +776,8 @@ mod tests {
                 state_dir: state_dir.to_string_lossy().to_string(),
                 is_rooted: false,
                 allow_root_su: false,
+                share_root_with_peers: false,
+                allow_non_tailscale_lan: false,
             }),
             indexer: FileIndexer::new(roots, state_dir),
             root_su: None,
@@ -928,6 +794,7 @@ mod tests {
             id: "main".into(),
             label: "Main".into(),
             path: root.to_string_lossy().to_string(),
+            read_only: false,
         }];
 
         assert!(resolve_confined_path(&roots, "main/../secret", false).is_err());
@@ -952,6 +819,7 @@ mod tests {
             id: "main".into(),
             label: "Main".into(),
             path: root.to_string_lossy().to_string(),
+            read_only: false,
         }];
         let res = resolve_confined_path(&roots, "main/escape_link", true);
         assert!(matches!(res, Err(MeshError::PathEscape)));
@@ -1050,6 +918,7 @@ mod tests {
                 id: "main".into(),
                 label: "Main".into(),
                 path: root.to_string_lossy().to_string(),
+                read_only: false,
             }],
             &state_dir,
         );
@@ -1456,7 +1325,7 @@ mod tests {
         fs::write(root.join("Report.txt"), b"x").unwrap();
         fs::write(root.join("unrelated.png"), b"x").unwrap();
         let indexer = FileIndexer::new(
-            vec![SharedRoot { id: "main".into(), label: "Main".into(), path: root.to_string_lossy().to_string() }],
+            vec![SharedRoot { id: "main".into(), label: "Main".into(), path: root.to_string_lossy().to_string(), read_only: false }],
             &state_dir,
         );
         indexer.rebuild().await.unwrap();
@@ -1878,5 +1747,235 @@ mod tests {
         let after_del: serde_json::Value =
             serde_json::from_str(&engine.search_local(moved_q).unwrap()).unwrap();
         assert_eq!(after_del["total_matches"], 0);
+    }
+
+    #[test]
+    fn protected_os_paths_block_subfolders_recursively() {
+        use crate::security::is_protected_os_root_path;
+        assert!(is_protected_os_root_path("root"));
+        assert!(is_protected_os_root_path("root/system"));
+        assert!(is_protected_os_root_path("root/system/bin"));
+        assert!(is_protected_os_root_path("root/system/build.prop"));
+        assert!(is_protected_os_root_path("root/vendor/lib/libfoo.so"));
+        assert!(is_protected_os_root_path("root/etc/hosts"));
+        assert!(is_protected_os_root_path("root/proc/1/mem"));
+        assert!(is_protected_os_root_path("root/data"));
+        assert!(is_protected_os_root_path("root/sdcard"));
+        assert!(!is_protected_os_root_path("root/data/local/tmp/test.txt"));
+        assert!(!is_protected_os_root_path("internal/Download/test.txt"));
+    }
+
+    #[test]
+    fn start_local_server_strips_root_and_su_without_explicit_opt_in() {
+        let dir = tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let state = dir.path().join("state");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        fs::write(shared.join("ok.txt"), b"hello").unwrap();
+
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let cfg = serde_json::json!({
+            "bind_addr": "127.0.0.1", "port": port, "auth_token": "tok",
+            "device_alias": "phone", "advertised_address": "100.64.0.1",
+            "shared_roots": [
+                {"id": "main", "label": "Main", "path": shared},
+                {"id": "root", "label": "/", "path": "/"}
+            ],
+            "state_dir": state, "is_rooted": true, "allow_root_su": true
+        })
+        .to_string();
+
+        let engine = MeshFilesEngine::new();
+        let addr = engine.start_local_server(cfg).unwrap();
+        engine.runtime.block_on(async {
+            let client = reqwest::Client::new();
+            let list_root = client
+                .get(format!("http://{addr}/list?path=root"))
+                .header("X-MeshFiles-Token", "tok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(list_root.status(), StatusCode::NOT_FOUND);
+            let list_top: serde_json::Value = client
+                .get(format!("http://{addr}/list"))
+                .header("X-MeshFiles-Token", "tok")
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let ids: Vec<&str> = list_top["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, vec!["main"]);
+        });
+        engine.stop_local_server();
+    }
+
+    #[tokio::test]
+    async fn server_search_filters_out_unshared_roots() {
+        let dir = tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let secret = dir.path().join("secret");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&secret).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(shared.join("findme_ok.txt"), b"ok").unwrap();
+        fs::write(secret.join("findme_no.txt"), b"no").unwrap();
+
+        let all_roots = vec![
+            SharedRoot { id: "main".into(), label: "Main".into(), path: shared.to_string_lossy().to_string(), read_only: false },
+            SharedRoot { id: "private".into(), label: "Private".into(), path: secret.to_string_lossy().to_string(), read_only: false },
+        ];
+        let indexer = FileIndexer::new(all_roots, &state_dir);
+        indexer.rebuild().await.unwrap();
+
+        let public_roots = vec![
+            SharedRoot { id: "main".into(), label: "Main".into(), path: shared.to_string_lossy().to_string(), read_only: false },
+        ];
+        let state = AppState {
+            config: Arc::new(ServerConfig {
+                bind_addr: "127.0.0.1".into(),
+                port: 0,
+                auth_token: "tok".into(),
+                device_alias: "phone".into(),
+                advertised_address: "100.64.0.1".into(),
+                shared_roots: public_roots,
+                state_dir: state_dir.to_string_lossy().to_string(),
+                is_rooted: false,
+                allow_root_su: false,
+                share_root_with_peers: false,
+                allow_non_tailscale_lan: false,
+            }),
+            indexer,
+            root_su: None,
+            started_at: Instant::now(),
+        };
+        let app = build_router(state);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/search?q=findme&mode=literal")
+                    .header("X-MeshFiles-Token", "tok")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(body["total_matches"], 1);
+        assert_eq!(body["hits"][0]["entry"]["path"], "main/findme_ok.txt");
+    }
+
+    #[tokio::test]
+    async fn tailscale_middleware_rejects_lan_clients_and_allows_tailscale_and_loopback() {
+        use axum::extract::ConnectInfo;
+        use std::net::IpAddr;
+        use crate::server::is_allowed_client_ip;
+
+        for ok in ["127.0.0.1", "100.64.0.1", "100.127.255.254", "::1", "fd7a:115c:a1e0::1", "::ffff:100.100.100.100"] {
+            assert!(is_allowed_client_ip(ok.parse::<IpAddr>().unwrap()), "expected allowed: {ok}");
+        }
+        for bad in ["192.168.1.50", "10.0.0.5", "100.63.255.255", "100.128.0.1", "8.8.8.8", "::ffff:192.168.1.5"] {
+            assert!(!is_allowed_client_ip(bad.parse::<IpAddr>().unwrap()), "expected rejected: {bad}");
+        }
+
+        let dir = tempdir().unwrap();
+        let app = build_router(test_state(dir.path(), dir.path()));
+
+        let mut lan_req = Request::builder().uri("/ping").body(Body::empty()).unwrap();
+        lan_req.extensions_mut().insert(ConnectInfo("192.168.1.50:55555".parse::<SocketAddr>().unwrap()));
+        let lan_resp = app.clone().oneshot(lan_req).await.unwrap();
+        assert_eq!(lan_resp.status(), StatusCode::FORBIDDEN);
+
+        let mut ts_req = Request::builder().uri("/ping").body(Body::empty()).unwrap();
+        ts_req.extensions_mut().insert(ConnectInfo("100.101.102.103:55555".parse::<SocketAddr>().unwrap()));
+        let ts_resp = app.oneshot(ts_req).await.unwrap();
+        assert_eq!(ts_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn read_only_root_allows_reads_and_blocks_remote_mutations() {
+        let dir = tempdir().unwrap();
+        let ro_dir = dir.path().join("ro");
+        let rw_dir = dir.path().join("rw");
+        let state_dir = dir.path().join("state");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::create_dir_all(&rw_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(ro_dir.join("note.txt"), b"immutable").unwrap();
+
+        let roots = vec![
+            SharedRoot { id: "ro".into(), label: "Archive".into(), path: ro_dir.to_string_lossy().to_string(), read_only: true },
+            SharedRoot { id: "rw".into(), label: "Work".into(), path: rw_dir.to_string_lossy().to_string(), read_only: false },
+        ];
+        let state = AppState {
+            config: Arc::new(ServerConfig {
+                bind_addr: "127.0.0.1".into(),
+                port: 0,
+                auth_token: "tok".into(),
+                device_alias: "node".into(),
+                advertised_address: "100.64.0.1".into(),
+                shared_roots: roots.clone(),
+                state_dir: state_dir.to_string_lossy().to_string(),
+                is_rooted: false,
+                allow_root_su: false,
+                share_root_with_peers: false,
+                allow_non_tailscale_lan: false,
+            }),
+            indexer: FileIndexer::new(roots, &state_dir),
+            root_su: None,
+            started_at: Instant::now(),
+        };
+        let app = build_router(state);
+
+        // Reads succeed.
+        let read = app
+            .clone()
+            .oneshot(Request::builder().uri("/file?path=ro/note.txt").header("X-MeshFiles-Token", "tok").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+
+        // Copying FROM read-only INTO writable succeeds.
+        let copy_out = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/copy")
+                    .header("X-MeshFiles-Token", "tok")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"from":"ro/note.txt","to":"rw"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(copy_out.status(), StatusCode::OK);
+        assert_eq!(fs::read(rw_dir.join("note.txt")).unwrap(), b"immutable");
+
+        // All mutations targeting the read-only root return 403.
+        for req in [
+            Request::builder().method("POST").uri("/mkdir?path=ro/new").header("X-MeshFiles-Token", "tok").body(Body::empty()).unwrap(),
+            Request::builder().method("DELETE").uri("/delete?path=ro/note.txt").header("X-MeshFiles-Token", "tok").body(Body::empty()).unwrap(),
+            Request::builder().method("PUT").uri("/upload?path=ro/up.txt").header("X-MeshFiles-Token", "tok").body(Body::from("x")).unwrap(),
+            Request::builder().method("POST").uri("/rename").header("X-MeshFiles-Token", "tok").header("content-type", "application/json").body(Body::from(r#"{"from":"ro/note.txt","to":"ro/renamed.txt"}"#)).unwrap(),
+            Request::builder().method("POST").uri("/move").header("X-MeshFiles-Token", "tok").header("content-type", "application/json").body(Body::from(r#"{"from":"ro/note.txt","to":"rw"}"#)).unwrap(),
+        ] {
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        }
+        assert!(ro_dir.join("note.txt").exists());
     }
 }
