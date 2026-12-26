@@ -83,6 +83,7 @@ class TransferQueue(
         val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!dlDir.exists()) dlDir.mkdirs()
         startTask(TransferKind.DOWNLOAD, "Saving to Downloads") { batchPolicy ->
+            val jobCtx = coroutineContext
             val tasks = expandRemoteItems(srcNode, items, includeHidden)
             var done = 0
             var skipped = 0
@@ -118,7 +119,7 @@ class TransferQueue(
                         onProgress = { written, _ ->
                             emitBytes(task.name, base + written)
                         },
-                        isCancelled = { !coroutineContext.isActive },
+                        isCancelled = { !jobCtx.isActive },
                         onCallCreated = { activeCall.set(it) },
                     ).getOrThrow()
                     bytesDone += task.sizeBytes.coerceAtLeast(0L)
@@ -150,6 +151,7 @@ class TransferQueue(
         onFinished: (TransferSummary) -> Unit = {},
     ) {
         startTask(TransferKind.UPLOAD, "Sending to ${destNode.alias}") { batchPolicy ->
+            val jobCtx = coroutineContext
             val cleanDest = destFolder.trim('/')
             var done = 0
             var skipped = 0
@@ -184,7 +186,7 @@ class TransferQueue(
                                 ?: error("Unable to open $name")
                         },
                         onProgress = { written, _ -> emitBytes(targetName, base + written) },
-                        isCancelled = { !coroutineContext.isActive },
+                        isCancelled = { !jobCtx.isActive },
                         onCallCreated = { activeCall.set(it) },
                     ).getOrThrow()
                     bytesDone += size.coerceAtLeast(0L)
@@ -224,6 +226,7 @@ class TransferQueue(
         }
         val title = if (dstNode.isLocal) "Copying to This device" else "Sending to ${dstNode.alias}"
         startTask(kind, title) { batchPolicy ->
+            val jobCtx = coroutineContext
             val cleanDest = destFolder.trim('/')
             val expanded = if (srcNode.isLocal) {
                 expandLocalItems(items, includeHidden)
@@ -276,7 +279,7 @@ class TransferQueue(
                                 path = task.remotePath,
                                 destFile = finalDest,
                                 onProgress = { w, _ -> emitBytes(task.name, base + w) },
-                                isCancelled = { !coroutineContext.isActive },
+                                isCancelled = { !jobCtx.isActive },
                                 onCallCreated = { activeCall.set(it) },
                             ).getOrThrow()
                         }
@@ -300,7 +303,7 @@ class TransferQueue(
                                 remotePath = dstPath,
                                 localFile = srcFile,
                                 onProgress = { w, _ -> emitBytes(targetName, base + w) },
-                                isCancelled = { !coroutineContext.isActive },
+                                isCancelled = { !jobCtx.isActive },
                                 onCallCreated = { activeCall.set(it) },
                             ).getOrThrow()
                         } else {
@@ -315,7 +318,7 @@ class TransferQueue(
                                     contentLength = len,
                                     openStream = { body.byteStream() },
                                     onProgress = { w, _ -> emitBytes(targetName, base + w) },
-                                    isCancelled = { !coroutineContext.isActive },
+                                    isCancelled = { !jobCtx.isActive },
                                     onCallCreated = { activeCall.set(it) },
                                 ).getOrThrow()
                             }
