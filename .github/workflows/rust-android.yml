@@ -7,6 +7,10 @@ on:
     paths: ["rust-core/**"]
   workflow_dispatch:
 
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Test (host)
@@ -37,6 +41,7 @@ jobs:
         with:
           name: jniLibs
           path: app/src/main/jniLibs
+          retention-days: 7
       - name: Build standalone arm64 daemon
         run: cargo ndk -t arm64-v8a --platform 24 build --release -p meshfiles-server
         working-directory: rust-core
@@ -44,9 +49,11 @@ jobs:
         with:
           name: meshfiles-server-android-arm64
           path: rust-core/target/aarch64-linux-android/release/meshfiles-server
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         with:
           name: uniffi-kotlin-bindings
           path: app/src/main/java/uniffi
-      - name: Warn if committed Kotlin bindings are stale
+          retention-days: 7
+      - name: Check committed Kotlin bindings are up to date
         run: git diff --exit-code app/src/main/java/uniffi
