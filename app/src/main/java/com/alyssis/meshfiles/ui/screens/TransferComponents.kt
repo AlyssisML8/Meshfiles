@@ -76,8 +76,10 @@ fun TransferProgressBanner(
                     val detail = when {
                         progress.active && progress.bytesTotal > 0L ->
                             "${progress.itemsDone}/${progress.itemsTotal} · ${FormatUtils.formatBytes(progress.bytesDone)} / ${FormatUtils.formatBytes(progress.bytesTotal)}"
-                        progress.active ->
+                        progress.active && progress.itemsTotal > 0 ->
                             "${progress.itemsDone}/${progress.itemsTotal} · ${progress.currentItem}"
+                        progress.active ->
+                            progress.currentItem
                         progress.cancelled ->
                             "Cancelled (${progress.succeeded} completed)"
                         progress.failed > 0 ->

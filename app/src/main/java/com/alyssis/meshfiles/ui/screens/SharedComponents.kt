@@ -933,30 +933,49 @@ fun ConfirmDeleteDialog(
     count: Int,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    canTrash: Boolean = false,
+    onDeletePermanently: (() -> Unit)? = null,
 ) {
     val itemWord = stringResource(if (count == 1) R.string.mf_item_singular else R.string.mf_item_plural)
+    val offerTrash = canTrash && onDeletePermanently != null
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.mf_delete_confirm_title, "$count $itemWord")) },
-        text = {
+        title = {
             Text(
-                stringResource(
-                    if (count == 1) R.string.mf_delete_confirm_body_one
-                    else R.string.mf_delete_confirm_body_many,
-                ),
+                if (offerTrash) "Move $count $itemWord to Trash?"
+                else "Delete $count $itemWord permanently?",
             )
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
+        text = {
+            Text(
+                if (offerTrash) "You can restore items from Trash later, or delete them permanently."
+                else "This will permanently remove the selected ${if (count == 1) "item" else "items"} and cannot be undone.",
+            )
+        },
+        dismissButton = {
+            Row {
+                if (offerTrash) {
+                    TextButton(onClick = onDeletePermanently!!) {
+                        Text("Delete permanently", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) }
+            }
+        },
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = MaterialTheme.colorScheme.onError,
-                ),
+                colors = if (offerTrash) {
+                    ButtonDefaults.buttonColors()
+                } else {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    )
+                },
                 modifier = Modifier.testTag("confirm_delete_button"),
             ) {
-                Text(stringResource(R.string.mf_delete))
+                Text(if (offerTrash) "Move to Trash" else "Delete")
             }
         },
     )

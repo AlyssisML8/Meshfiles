@@ -61,6 +61,7 @@ import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.ui.screens.SendToDeviceDialog
 import com.alyssis.meshfiles.ui.screens.TextInputDialog
 import com.alyssis.meshfiles.ui.screens.TransferConflictDialog
+import com.alyssis.meshfiles.ui.screens.TrashScreen
 import com.alyssis.meshfiles.ui.screens.TransferProgressBanner
 import com.alyssis.meshfiles.ui.theme.MeshFilesTheme
 
@@ -157,6 +158,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val settingsInitialTailscale by vm.settingsInitialTailscale.collectAsStateWithLifecycle()
     val otherStorageOpen by vm.otherStorageOpen.collectAsStateWithLifecycle()
     val offlineOpen by vm.offlineOpen.collectAsStateWithLifecycle()
+    val trashOpen by vm.trashOpen.collectAsStateWithLifecycle()
+    val trashItems by vm.trashItems.collectAsStateWithLifecycle()
+    val trashSelectedKeys by vm.trashSelectedKeys.collectAsStateWithLifecycle()
     val removableVolumes by vm.removableVolumes.collectAsStateWithLifecycle()
     val categoryStats by vm.categoryStats.collectAsStateWithLifecycle()
     val rootChecking by vm.rootChecking.collectAsStateWithLifecycle()
@@ -179,6 +183,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     var copyDestinationOpen by remember { mutableStateOf(false) }
     var moveDestinationOpen by remember { mutableStateOf(false) }
     var confirmBrowseDeleteOpen by remember { mutableStateOf(false) }
+    var confirmPermanentBrowseDeleteOpen by remember { mutableStateOf(false) }
     var compressDialogOpen by remember { mutableStateOf(false) }
     var extractDialogTarget by remember { mutableStateOf<Pair<String, List<String>?>?>(null) }
 
@@ -226,6 +231,9 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             onOpenRootStorage = { vm.openFolder("local", "root") },
                             onOpenRemovableVolume = { vol -> vm.openFolder("local", vol.id) },
                             onOpenOtherStorage = { vm.setOtherStorageOpen(true) },
+                            trashCount = trashItems.size,
+                            trashSizeBytes = trashItems.filter { !it.isDirectory }.sumOf { it.sizeBytes },
+                            onOpenTrash = { vm.setTrashOpen(true) },
                             onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
                             onOpenRecentFile = { item ->
                                 val lower = item.name.lowercase()
@@ -281,6 +289,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onClearSelection = vm::clearSelection,
                         onCreateFolder = vm::createFolder,
                         onDeleteSelected = { confirmBrowseDeleteOpen = true },
+                        onDeleteSelectedPermanently = { confirmPermanentBrowseDeleteOpen = true },
                         onSaveSelected = vm::saveSelectedToDownloads,
                         onSendSelected = { activeNode?.let { vm.openSendToDevice(it, vm.selectedItems()) } },
                         onPreloadFolder = vm::preloadCurrentFolder,
@@ -348,7 +357,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onToggleSelect = vm::toggleCategorySelection,
                 onSelectAll = vm::selectAllCategory,
                 onClearSelection = vm::clearCategorySelection,
-                onDeleteSelected = vm::deleteCategorySelected,
+                onDeleteSelected = { vm.deleteCategorySelected(permanent = false) },
+                onDeleteSelectedPermanently = { vm.deleteCategorySelected(permanent = true) },
                 onGoToPath = vm::goToItemPath,
                 onShareItem = { vm.shareItemExternally(context, it) },
                 onInfoItem = { infoTarget = it },
@@ -385,7 +395,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onPreloadSelected = vm::preloadSearchSelected,
                 onCopySelected = vm::copySearchSelectedTo,
                 onMoveSelected = vm::moveSearchSelectedTo,
-                onDeleteSelected = vm::deleteSearchSelected,
+                onDeleteSelected = { vm.deleteSearchSelected(permanent = false) },
+                onDeleteSelectedPermanently = { vm.deleteSearchSelected(permanent = true) },
                 onCompressSelected = vm::compressSearchSelectedToZip,
                 onRenameItem = vm::renameItem,
                 onShareItem = { vm.shareItemExternally(context, it) },
@@ -463,6 +474,21 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onRefreshLocalPairing = vm::refreshLocalPairing,
                 onCopyPairingLink = { vm.copyPairingLink(context) },
                 onSetMagicDnsHost = vm::setMagicDnsHost,
+            )
+        }
+
+        if (trashOpen) {
+            TrashScreen(
+                items = trashItems,
+                selectedKeys = trashSelectedKeys,
+                rootLabels = rootLabels,
+                onClose = { vm.setTrashOpen(false) },
+                onToggleSelect = vm::toggleTrashSelection,
+                onSelectAll = vm::selectAllTrash,
+                onClearSelection = vm::clearTrashSelection,
+                onRestoreItems = vm::restoreTrashItems,
+                onDeletePermanently = vm::deleteTrashItemsPermanently,
+                onEmptyTrash = vm::emptyTrash,
             )
         }
 
@@ -610,12 +636,31 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     }
 
     if (confirmBrowseDeleteOpen) {
+        val sel = vm.selectedItems()
+        val canTrash = sel.isNotEmpty() && sel.all { vm.canMoveToTrash(it) }
         ConfirmDeleteDialog(
             count = browseState.selectedKeys.size,
+            canTrash = canTrash,
             onDismiss = { confirmBrowseDeleteOpen = false },
             onConfirm = {
                 confirmBrowseDeleteOpen = false
-                vm.deleteSelected()
+                vm.deleteSelected(permanent = false)
+            },
+            onDeletePermanently = {
+                confirmBrowseDeleteOpen = false
+                vm.deleteSelected(permanent = true)
+            },
+        )
+    }
+
+    if (confirmPermanentBrowseDeleteOpen) {
+        ConfirmDeleteDialog(
+            count = browseState.selectedKeys.size,
+            canTrash = false,
+            onDismiss = { confirmPermanentBrowseDeleteOpen = false },
+            onConfirm = {
+                confirmPermanentBrowseDeleteOpen = false
+                vm.deleteSelected(permanent = true)
             },
         )
     }

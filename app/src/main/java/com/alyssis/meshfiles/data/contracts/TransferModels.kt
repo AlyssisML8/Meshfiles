@@ -13,6 +13,13 @@ enum class TransferKind {
     DOWNLOAD,
     UPLOAD,
     COPY_DEVICE,
+    COPY,
+    MOVE,
+    DELETE,
+    TRASH,
+    RESTORE,
+    COMPRESS,
+    EXTRACT,
 }
 
 @Immutable

@@ -37,8 +37,11 @@ import com.alyssis.meshfiles.data.contracts.SortField
 import com.alyssis.meshfiles.data.contracts.ConflictPolicy
 import com.alyssis.meshfiles.data.contracts.StartupMode
 import com.alyssis.meshfiles.data.contracts.TransferConflict
+import com.alyssis.meshfiles.data.contracts.TransferKind
 import com.alyssis.meshfiles.data.contracts.TransferProgress
 import com.alyssis.meshfiles.data.contracts.TransferSummary
+import com.alyssis.meshfiles.data.contracts.TrashItem
+import java.util.UUID
 import com.alyssis.meshfiles.data.pairing.LocalPairing
 import com.alyssis.meshfiles.data.pairing.LocalPairingBuilder
 import com.alyssis.meshfiles.data.pairing.LocalPairingResult
@@ -188,6 +191,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _otherStorageOpen = MutableStateFlow(false)
     val otherStorageOpen: StateFlow<Boolean> = _otherStorageOpen.asStateFlow()
+
+    private val _trashOpen = MutableStateFlow(false)
+    val trashOpen: StateFlow<Boolean> = _trashOpen.asStateFlow()
+
+    private val _trashItems = MutableStateFlow(container.prefs.loadTrashItems())
+    val trashItems: StateFlow<List<TrashItem>> = _trashItems.asStateFlow()
+
+    private val _trashSelectedKeys = MutableStateFlow<Set<String>>(emptySet())
+    val trashSelectedKeys: StateFlow<Set<String>> = _trashSelectedKeys.asStateFlow()
 
     private val _settingsInitialTailscale = MutableStateFlow(false)
     val settingsInitialTailscale: StateFlow<Boolean> = _settingsInitialTailscale.asStateFlow()
@@ -347,6 +359,161 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _offlineOpen.value = open
     }
 
+    fun setTrashOpen(open: Boolean) {
+        _trashOpen.value = open
+        if (!open) _trashSelectedKeys.value = emptySet()
+    }
+
+    fun toggleTrashSelection(item: TrashItem) {
+        _trashSelectedKeys.update { keys ->
+            if (item.key in keys) keys - item.key else keys + item.key
+        }
+    }
+
+    fun selectAllTrash() {
+        _trashSelectedKeys.value = _trashItems.value.map { it.key }.toSet()
+    }
+
+    fun clearTrashSelection() {
+        _trashSelectedKeys.value = emptySet()
+    }
+
+    fun canMoveToTrash(item: FileItem): Boolean {
+        if (!item.isLocal) return false
+        val clean = item.path.trim('/')
+        if (!clean.contains('/')) return false
+        if (clean == "root" || clean.startsWith("root/")) return false
+        if (clean.split('/').any { it == TRASH_DIR_NAME }) return false
+        return true
+    }
+
+    private fun saveTrashList(next: List<TrashItem>) {
+        _trashItems.value = next
+        container.prefs.saveTrashItems(next)
+    }
+
+    private fun moveOneToTrash(item: FileItem) {
+        val clean = item.path.trim('/')
+        val rootId = clean.substringBefore('/')
+        val parentPath = clean.substringBeforeLast('/', "")
+        val trashRootPath = "$rootId/$TRASH_DIR_NAME"
+        val entryId = "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}"
+        val trashDirPath = "$trashRootPath/$entryId"
+        val trashPath = "$trashDirPath/${item.name}"
+
+        container.rustLocalServer.createLocalFolder(rootId, TRASH_DIR_NAME)
+        container.rustLocalServer.resolveLocalFile(trashRootPath)?.let { absDir ->
+            runCatching { File(absDir, ".nomedia").createNewFile() }
+        }
+        container.rustLocalServer.createLocalFolder(trashRootPath, entryId)
+        container.rustLocalServer.renameLocal(clean, trashPath)
+
+        val record = TrashItem(
+            id = entryId,
+            rootId = rootId,
+            originalPath = clean,
+            originalParentPath = parentPath,
+            trashPath = trashPath,
+            trashDirPath = trashDirPath,
+            name = item.name,
+            isDirectory = item.isDirectory,
+            sizeBytes = item.sizeBytes,
+            mimeType = item.mimeType,
+            category = item.category,
+            deletedAtEpochMs = System.currentTimeMillis(),
+            modifiedEpochMs = item.modifiedEpochMs,
+        )
+        saveTrashList(listOf(record) + _trashItems.value)
+    }
+
+    private fun ensureLocalFolderPath(virtualPath: String) {
+        val parts = virtualPath.trim('/').split('/').filter { it.isNotEmpty() }
+        if (parts.size < 2) return
+        var cur = parts[0]
+        for (i in 1 until parts.size) {
+            container.rustLocalServer.createLocalFolder(cur, parts[i])
+            cur = "$cur/${parts[i]}"
+        }
+    }
+
+    private fun uniqueRestorePath(parentPath: String, rawName: String): String {
+        val existingNames = runCatching {
+            val raw = org.json.JSONObject(container.rustLocalServer.listLocal(parentPath, true, false))
+            val arr = raw.optJSONArray("entries") ?: org.json.JSONArray()
+            buildSet {
+                for (i in 0 until arr.length()) add(arr.getJSONObject(i).getString("name"))
+            }
+        }.getOrDefault(emptySet())
+        if (rawName !in existingNames) return "$parentPath/$rawName"
+        val dot = rawName.lastIndexOf('.')
+        val stem = if (dot > 0) rawName.substring(0, dot) else rawName
+        val ext = if (dot > 0) rawName.substring(dot) else ""
+        var n = 1
+        while (n <= 500) {
+            val candidate = "$stem ($n)$ext"
+            if (candidate !in existingNames) return "$parentPath/$candidate"
+            n++
+        }
+        return "$parentPath/${stem}_${System.currentTimeMillis()}$ext"
+    }
+
+    fun restoreTrashItems(items: List<TrashItem>) {
+        if (items.isEmpty()) return
+        clearTrashSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.RESTORE,
+            title = "Restoring ${FormatUtils.plural(items.size, "item")}",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { t ->
+                ensureLocalFolderPath(t.originalParentPath)
+                val targetPath = uniqueRestorePath(t.originalParentPath, t.name)
+                container.rustLocalServer.renameLocal(t.trashPath, targetPath)
+                runCatching { container.rustLocalServer.deleteLocal(t.trashDirPath) }
+                saveTrashList(_trashItems.value.filterNot { it.id == t.id })
+            },
+            onFinished = { summary ->
+                invalidateCacheFor("local")
+                reloadCurrentFolder()
+                refreshHomeInsights()
+                showMessage(formatTransferSummary("Restored", summary))
+            },
+        )
+    }
+
+    fun deleteTrashItemsPermanently(items: List<TrashItem>) {
+        if (items.isEmpty()) return
+        clearTrashSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.DELETE,
+            title = "Deleting ${FormatUtils.plural(items.size, "item")} permanently",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { t ->
+                runCatching { container.rustLocalServer.deleteLocal(t.trashDirPath) }
+                    .onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (!msg.contains("not found", ignoreCase = true) && !msg.contains("No such file", ignoreCase = true)) {
+                            throw err
+                        }
+                    }
+                saveTrashList(_trashItems.value.filterNot { it.id == t.id })
+            },
+            onFinished = { summary ->
+                invalidateCacheFor("local")
+                showMessage(formatTransferSummary("Deleted permanently", summary))
+            },
+        )
+    }
+
+    fun emptyTrash() {
+        val all = _trashItems.value
+        if (all.isEmpty()) return
+        deleteTrashItemsPermanently(all)
+    }
+
     fun refreshRemovableStorage() {
         viewModelScope.launch {
             val vols = withContext(Dispatchers.IO) {
@@ -503,22 +670,31 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _category.update { it.copy(selectedKeys = emptySet()) }
     }
 
-    fun deleteCategorySelected() {
+    fun deleteCategorySelected(permanent: Boolean = false) {
         val c = _category.value
         val items = c.items.filter { it.key in c.selectedKeys }
         val local = nodeById("local") ?: return
         if (items.isEmpty()) return
-        viewModelScope.launch {
-            container.storageEngine.deleteEntries(local, items)
-                .onSuccess {
-                    invalidateCacheFor(local.id)
-                    clearCategorySelection()
-                    showMessage("Deleted ${FormatUtils.plural(items.size, "item")}")
-                    reloadCategory()
-                    refreshHomeInsights()
-                }
-                .onFailure { showMessage(it.message ?: "Delete failed") }
-        }
+        clearCategorySelection()
+        val useTrash = !permanent && items.all { canMoveToTrash(it) }
+        container.transferQueue.runBatchOperation(
+            kind = if (useTrash) TransferKind.TRASH else TransferKind.DELETE,
+            title = if (useTrash) "Moving ${FormatUtils.plural(items.size, "item")} to Trash"
+            else "Deleting ${FormatUtils.plural(items.size, "item")} permanently",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                if (useTrash) moveOneToTrash(item)
+                else container.storageEngine.deleteEntries(local, listOf(item)).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(local.id)
+                reloadCategory()
+                refreshHomeInsights()
+                showMessage(formatTransferSummary(if (useTrash) "Moved to Trash" else "Deleted", summary))
+            },
+        )
     }
 
     fun reloadCategory(limitOverride: Int? = null, appendMode: Boolean = false) {
@@ -936,16 +1112,27 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         stripPrefix: String? = null,
     ) {
         val node = activeNode() ?: return
-        viewModelScope.launch {
-            container.storageEngine.extractArchive(node, archivePath, destinationDir, innerPaths, stripPrefix)
-                .onSuccess { count ->
-                    invalidateCacheFor(node.id)
-                    clearSelection()
-                    showMessage("Extracted ${FormatUtils.plural(count, "file")}")
-                    if (_browse.value.archivePath == null) reloadCurrentFolder()
-                }
-                .onFailure { showMessage(it.message ?: "Extract failed") }
+        val arcName = archivePath.substringAfterLast('/')
+        val detail = if (!innerPaths.isNullOrEmpty()) {
+            "Extracting ${FormatUtils.plural(innerPaths.size, "item")} from $arcName…"
+        } else {
+            "Extracting $arcName…"
         }
+        clearSelection()
+        container.transferQueue.runSingleOperation(
+            kind = TransferKind.EXTRACT,
+            title = "Extracting $arcName",
+            detail = detail,
+            work = {
+                container.storageEngine.extractArchive(node, archivePath, destinationDir, innerPaths, stripPrefix)
+                    .getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                if (_browse.value.archivePath == null) reloadCurrentFolder()
+                showMessage(formatTransferSummary("Extracted", summary))
+            },
+        )
     }
 
     fun compressSelectedToZip(archiveName: String) {
@@ -959,16 +1146,24 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         val destZip = "$parent/$cleanName"
-        viewModelScope.launch {
-            container.storageEngine.compressToZip(node, items, destZip)
-                .onSuccess {
-                    invalidateCacheFor(node.id)
-                    clearSelection()
-                    showMessage("Created $cleanName")
-                    reloadCurrentFolder()
-                }
-                .onFailure { showMessage(it.message ?: "Compression failed") }
-        }
+        clearSelection()
+        container.transferQueue.runSingleOperation(
+            kind = TransferKind.COMPRESS,
+            title = "Compressing to $cleanName",
+            detail = "${FormatUtils.plural(items.size, "item")}…",
+            work = {
+                container.storageEngine.compressToZip(node, items, destZip).getOrThrow()
+                items.size
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                showMessage(
+                    if (summary.failed > 0) summary.firstError ?: "Compression failed"
+                    else "Created $cleanName",
+                )
+            },
+        )
     }
 
     fun compressSearchSelectedToZip(archiveName: String) {
@@ -980,16 +1175,24 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
-        viewModelScope.launch {
-            container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName")
-                .onSuccess {
-                    invalidateCacheFor(node.id)
-                    clearSearchSelection()
-                    showMessage("Created $cleanName")
-                    runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Compression failed") }
-        }
+        clearSearchSelection()
+        container.transferQueue.runSingleOperation(
+            kind = TransferKind.COMPRESS,
+            title = "Compressing to $cleanName",
+            detail = "${FormatUtils.plural(items.size, "item")}…",
+            work = {
+                container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName").getOrThrow()
+                items.size
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                runSearch()
+                showMessage(
+                    if (summary.failed > 0) summary.firstError ?: "Compression failed"
+                    else "Created $cleanName",
+                )
+            },
+        )
     }
 
     fun openArchiveEntry(context: Context, item: FileItem, fromList: List<FileItem>) {
@@ -1123,7 +1326,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun deleteSelected() {
+    fun deleteSelected(permanent: Boolean = false) {
         val items = selectedItems()
         if (items.isEmpty()) return
         val node = activeNode() ?: return
@@ -1131,59 +1334,85 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            container.storageEngine.deleteEntries(node, items)
-                .onSuccess {
-                    invalidateCacheFor(node.id)
-                    clearSelection()
-                    showMessage("Deleted ${FormatUtils.plural(items.size, "item")}")
-                    reloadCurrentFolder()
-                    if (_search.value.open) runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Delete failed") }
-        }
+        val useTrash = !permanent && items.all { canMoveToTrash(it) }
+        clearSelection()
+        container.transferQueue.runBatchOperation(
+            kind = if (useTrash) TransferKind.TRASH else TransferKind.DELETE,
+            title = if (useTrash) "Moving ${FormatUtils.plural(items.size, "item")} to Trash"
+            else "Deleting ${FormatUtils.plural(items.size, "item")} permanently",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                if (useTrash) moveOneToTrash(item)
+                else container.storageEngine.deleteEntries(node, listOf(item)).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                if (_search.value.open) runSearch()
+                if (node.isLocal) refreshHomeInsights()
+                showMessage(formatTransferSummary(if (useTrash) "Moved to Trash" else "Deleted", summary))
+            },
+        )
     }
 
     fun copySelectedTo(destination: String) {
         val items = selectedItems()
         val node = activeNode() ?: return
-        if (items.isEmpty() || destination.isBlank()) return
+        val dest = destination.trim('/')
+        if (items.isEmpty() || dest.isBlank()) return
         if (node.id.startsWith("demo_")) {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            container.storageEngine.copyEntries(node, items, destination.trim('/'))
-                .onSuccess { count ->
-                    invalidateCacheFor(node.id)
-                    clearSelection()
-                    showMessage("Copied ${FormatUtils.plural(count, "item")}")
-                    reloadCurrentFolder()
-                    if (_search.value.open) runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Copy failed") }
-        }
+        clearSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.COPY,
+            title = "Copying ${FormatUtils.plural(items.size, "item")}",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                container.storageEngine.copyEntries(node, listOf(item), dest).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                if (_search.value.open) runSearch()
+                if (node.isLocal) refreshHomeInsights()
+                showMessage(formatTransferSummary("Copied", summary))
+            },
+        )
     }
 
     fun moveSelectedTo(destination: String) {
         val items = selectedItems()
         val node = activeNode() ?: return
-        if (items.isEmpty() || destination.isBlank()) return
+        val dest = destination.trim('/')
+        if (items.isEmpty() || dest.isBlank()) return
         if (node.id.startsWith("demo_")) {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            container.storageEngine.moveEntries(node, items, destination.trim('/'))
-                .onSuccess { count ->
-                    invalidateCacheFor(node.id)
-                    clearSelection()
-                    showMessage("Moved ${FormatUtils.plural(count, "item")}")
-                    reloadCurrentFolder()
-                    if (_search.value.open) runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Move failed") }
-        }
+        clearSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.MOVE,
+            title = "Moving ${FormatUtils.plural(items.size, "item")}",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                container.storageEngine.moveEntries(node, listOf(item), dest).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                if (_search.value.open) runSearch()
+                if (node.isLocal) refreshHomeInsights()
+                showMessage(formatTransferSummary("Moved", summary))
+            },
+        )
     }
 
     fun saveSelectedToDownloads() {
@@ -1593,39 +1822,45 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun deleteSearchSelected() {
+    fun deleteSearchSelected(permanent: Boolean = false) {
         val items = selectedSearchItems()
         if (items.isEmpty()) return
         if (items.any { it.nodeId.startsWith("demo_") }) {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            var deletedCount = 0
-            var firstError: Throwable? = null
-            items.groupBy { it.nodeId }.forEach { (nodeId, group) ->
-                val node = nodeById(nodeId) ?: return@forEach
-                container.storageEngine.deleteEntries(node, group)
-                    .onSuccess {
-                        deletedCount += group.size
-                        invalidateCacheFor(node.id)
-                    }
-                    .onFailure { if (firstError == null) firstError = it }
-            }
-            clearSearchSelection()
-            if (deletedCount > 0) {
-                showMessage("Deleted ${FormatUtils.plural(deletedCount, "item")}")
+        val allTrashable = !permanent && items.all { canMoveToTrash(it) }
+        val affectedNodeIds = items.map { it.nodeId }.distinct()
+        clearSearchSelection()
+        container.transferQueue.runBatchOperation(
+            kind = if (allTrashable) TransferKind.TRASH else TransferKind.DELETE,
+            title = if (allTrashable) "Moving ${FormatUtils.plural(items.size, "item")} to Trash"
+            else "Deleting ${FormatUtils.plural(items.size, "item")} permanently",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                if (!permanent && canMoveToTrash(item)) {
+                    moveOneToTrash(item)
+                } else {
+                    val node = nodeById(item.nodeId) ?: error("Device not found")
+                    container.storageEngine.deleteEntries(node, listOf(item)).getOrThrow()
+                }
+            },
+            onFinished = { summary ->
+                affectedNodeIds.forEach { invalidateCacheFor(it) }
                 reloadCurrentFolder()
                 runSearch()
-            } else {
-                showMessage(firstError?.message ?: "Delete failed")
-            }
-        }
+                if (affectedNodeIds.contains("local")) refreshHomeInsights()
+                showMessage(formatTransferSummary(if (allTrashable) "Moved to Trash" else "Deleted", summary))
+            },
+        )
     }
 
     fun copySearchSelectedTo(destination: String) {
         val items = selectedSearchItems()
-        if (items.isEmpty() || destination.isBlank()) return
+        val dest = destination.trim('/')
+        if (items.isEmpty() || dest.isBlank()) return
         val nodeIds = items.map { it.nodeId }.distinct()
         if (nodeIds.size != 1) {
             showMessage("Select items from a single device to copy")
@@ -1636,22 +1871,30 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            container.storageEngine.copyEntries(node, items, destination.trim('/'))
-                .onSuccess { count ->
-                    invalidateCacheFor(node.id)
-                    clearSearchSelection()
-                    showMessage("Copied ${FormatUtils.plural(count, "item")}")
-                    reloadCurrentFolder()
-                    runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Copy failed") }
-        }
+        clearSearchSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.COPY,
+            title = "Copying ${FormatUtils.plural(items.size, "item")}",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                container.storageEngine.copyEntries(node, listOf(item), dest).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                runSearch()
+                if (node.isLocal) refreshHomeInsights()
+                showMessage(formatTransferSummary("Copied", summary))
+            },
+        )
     }
 
     fun moveSearchSelectedTo(destination: String) {
         val items = selectedSearchItems()
-        if (items.isEmpty() || destination.isBlank()) return
+        val dest = destination.trim('/')
+        if (items.isEmpty() || dest.isBlank()) return
         val nodeIds = items.map { it.nodeId }.distinct()
         if (nodeIds.size != 1) {
             showMessage("Select items from a single device to move")
@@ -1662,17 +1905,24 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             showMessage("Demo peer is read-only")
             return
         }
-        viewModelScope.launch {
-            container.storageEngine.moveEntries(node, items, destination.trim('/'))
-                .onSuccess { count ->
-                    invalidateCacheFor(node.id)
-                    clearSearchSelection()
-                    showMessage("Moved ${FormatUtils.plural(count, "item")}")
-                    reloadCurrentFolder()
-                    runSearch()
-                }
-                .onFailure { showMessage(it.message ?: "Move failed") }
-        }
+        clearSearchSelection()
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.MOVE,
+            title = "Moving ${FormatUtils.plural(items.size, "item")}",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { if (it.isDirectory) 0L else it.sizeBytes },
+            work = { item ->
+                container.storageEngine.moveEntries(node, listOf(item), dest).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor(node.id)
+                reloadCurrentFolder()
+                runSearch()
+                if (node.isLocal) refreshHomeInsights()
+                showMessage(formatTransferSummary("Moved", summary))
+            },
+        )
     }
 
     fun saveSearchSelectedToDownloads() {
@@ -2163,6 +2413,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         reverseDns.close()
+    }
+
+    companion object {
+        const val TRASH_DIR_NAME = ".MeshFilesTrash"
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {

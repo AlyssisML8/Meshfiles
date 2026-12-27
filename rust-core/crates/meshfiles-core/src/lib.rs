@@ -346,7 +346,19 @@ impl MeshFilesEngine {
         let (renamed_entry, from_virtual, to_virtual) =
             crate::fs_ops::rename_op(&roots, su.as_deref(), &from, &to)?;
         if let Ok(indexer) = self.shared_indexer() {
-            self.runtime.block_on(indexer.move_prefix(&from_virtual, &to_virtual));
+            let from_trash = from_virtual.split('/').any(|s| s == ".MeshFilesTrash");
+            let to_trash = to_virtual.split('/').any(|s| s == ".MeshFilesTrash");
+            if to_trash {
+                self.runtime.block_on(indexer.remove_prefix(&from_virtual));
+            } else if from_trash {
+                if renamed_entry.kind == FileKind::File {
+                    self.runtime.block_on(indexer.upsert_entry(renamed_entry.clone()));
+                } else {
+                    self.trigger_rebuild();
+                }
+            } else {
+                self.runtime.block_on(indexer.move_prefix(&from_virtual, &to_virtual));
+            }
         }
         serde_json::to_string(&renamed_entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
@@ -663,6 +675,9 @@ pub(crate) async fn list_live_directory(
     let mut dir_paths: Vec<String> = Vec::new();
     for child in read_dir.flatten() {
         let name = child.file_name().to_string_lossy().to_string();
+        if name == ".MeshFilesTrash" {
+            continue;
+        }
         if !include_hidden && name.starts_with('.') {
             continue;
         }

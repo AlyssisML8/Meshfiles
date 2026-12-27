@@ -32,7 +32,7 @@ pub const MAX_INDEX_ENTRIES: usize = 200_000;
 
 /// Directory names never descended into or indexed, at any depth: generated
 /// thumbnail caches and package/VCS internals only add stale, noisy entries.
-const JUNK_DIR_NAMES: [&str; 3] = [".thumbnails", "node_modules", ".git"];
+const JUNK_DIR_NAMES: [&str; 4] = [".thumbnails", "node_modules", ".git", ".MeshFilesTrash"];
 
 fn is_junk_dir_name(name: &str) -> bool {
     JUNK_DIR_NAMES.contains(&name)

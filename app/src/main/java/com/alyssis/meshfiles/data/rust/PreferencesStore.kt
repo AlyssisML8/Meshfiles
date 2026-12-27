@@ -4,7 +4,9 @@ import android.content.Context
 import android.os.Environment
 import com.alyssis.meshfiles.data.contracts.AppSettings
 import com.alyssis.meshfiles.data.contracts.HomeCategory
+import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
+import com.alyssis.meshfiles.data.contracts.TrashItem
 import com.alyssis.meshfiles.data.contracts.SearchMode
 import com.alyssis.meshfiles.data.contracts.SortField
 import com.alyssis.meshfiles.data.contracts.PinnedFolder
@@ -319,6 +321,60 @@ class PreferencesStore(private val context: Context) {
         prefs.edit().putString(KEY_CATEGORY_SORTS, root.toString()).apply()
     }
 
+    fun loadTrashItems(): List<TrashItem> {
+        val raw = prefs.getString(KEY_TRASH, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val cat = runCatching {
+                        MediaCategory.valueOf(o.optString("category", MediaCategory.Other.name))
+                    }.getOrDefault(MediaCategory.Other)
+                    add(
+                        TrashItem(
+                            id = o.getString("id"),
+                            rootId = o.getString("rootId"),
+                            originalPath = o.getString("originalPath"),
+                            originalParentPath = o.getString("originalParentPath"),
+                            trashPath = o.getString("trashPath"),
+                            trashDirPath = o.getString("trashDirPath"),
+                            name = o.getString("name"),
+                            isDirectory = o.optBoolean("isDirectory", false),
+                            sizeBytes = o.optLong("sizeBytes", 0L),
+                            mimeType = o.optString("mimeType", "application/octet-stream"),
+                            category = cat,
+                            deletedAtEpochMs = o.optLong("deletedAtEpochMs", 0L),
+                            modifiedEpochMs = o.optLong("modifiedEpochMs", 0L),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTrashItems(items: List<TrashItem>) {
+        val arr = JSONArray()
+        items.forEach { t ->
+            arr.put(JSONObject().apply {
+                put("id", t.id)
+                put("rootId", t.rootId)
+                put("originalPath", t.originalPath)
+                put("originalParentPath", t.originalParentPath)
+                put("trashPath", t.trashPath)
+                put("trashDirPath", t.trashDirPath)
+                put("name", t.name)
+                put("isDirectory", t.isDirectory)
+                put("sizeBytes", t.sizeBytes)
+                put("mimeType", t.mimeType)
+                put("category", t.category.name)
+                put("deletedAtEpochMs", t.deletedAtEpochMs)
+                put("modifiedEpochMs", t.modifiedEpochMs)
+            })
+        }
+        prefs.edit().putString(KEY_TRASH, arr.toString()).apply()
+    }
+
     companion object {
         private const val KEY_SETTINGS = "settings_json"
         private const val KEY_PEERS = "peers_json"
@@ -326,6 +382,7 @@ class PreferencesStore(private val context: Context) {
         private const val KEY_SHORTCUTS = "shortcuts_json"
         private const val KEY_PINNED_FOLDERS = "pinned_folders_json"
         private const val KEY_CATEGORY_SORTS = "category_sorts_json"
+        private const val KEY_TRASH = "trash_items_json"
 
         fun generateToken(): String {
             val chars = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"

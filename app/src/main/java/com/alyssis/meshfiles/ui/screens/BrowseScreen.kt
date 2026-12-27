@@ -150,6 +150,7 @@ fun BrowseScreen(
     onClearSelection: () -> Unit,
     onCreateFolder: (String) -> Unit,
     onDeleteSelected: () -> Unit,
+    onDeleteSelectedPermanently: () -> Unit = {},
     onSaveSelected: () -> Unit,
     onSendSelected: () -> Unit = {},
     onPreloadFolder: () -> Unit,
@@ -281,6 +282,12 @@ fun BrowseScreen(
                                         onToggleShortcut(node.id, node.alias, singleSelected.path)
                                         onClearSelection()
                                     },
+                                )
+                            }
+                            if (isLocal && state.currentPath != "root" && !state.currentPath.startsWith("root/")) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                                    onClick = { dismiss(); onDeleteSelectedPermanently() },
                                 )
                             }
                             if (singleSelected != null) {

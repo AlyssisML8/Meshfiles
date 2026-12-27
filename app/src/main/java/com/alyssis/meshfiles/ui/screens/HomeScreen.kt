@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
@@ -106,6 +107,9 @@ fun HomeScreen(
     onOpenRootStorage: () -> Unit = {},
     onOpenRemovableVolume: (RemovableVolume) -> Unit,
     onOpenOtherStorage: () -> Unit,
+    trashCount: Int = 0,
+    trashSizeBytes: Long = 0L,
+    onOpenTrash: () -> Unit = {},
     onOpenShortcut: (PinnedShortcut) -> Unit,
     onOpenRecentFile: (FileItem) -> Unit,
 ) {
@@ -521,6 +525,19 @@ fun HomeScreen(
                                 icon = Icons.Rounded.Hub,
                                 modifier = mod.testTag("home_other_storage"),
                                 onClick = onOpenOtherStorage,
+                            )
+                        }
+                        add { mod ->
+                            StorageMiniCard(
+                                title = "Trash",
+                                subtitle = when {
+                                    trashCount == 0 -> "Empty"
+                                    trashSizeBytes > 0L -> "${FormatUtils.formatBytes(trashSizeBytes)} · $trashCount"
+                                    else -> FormatUtils.plural(trashCount, "item")
+                                },
+                                icon = Icons.Rounded.DeleteOutline,
+                                modifier = mod.testTag("home_trash"),
+                                onClick = onOpenTrash,
                             )
                         }
                     }

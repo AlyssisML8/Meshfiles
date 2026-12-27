@@ -124,6 +124,7 @@ fun SearchScreen(
     onCopySelected: (String) -> Unit,
     onMoveSelected: (String) -> Unit,
     onDeleteSelected: () -> Unit,
+    onDeleteSelectedPermanently: () -> Unit = {},
     onCompressSelected: (String) -> Unit,
     onRenameItem: (FileItem, String) -> Unit,
     onShareItem: (FileItem) -> Unit,
@@ -145,6 +146,7 @@ fun SearchScreen(
     var pendingDateFilter by remember { mutableStateOf<SearchModifiedFilter?>(null) }
     var pickerMode by remember { mutableStateOf<SearchPickerAction?>(null) }
     var confirmDeleteOpen by remember { mutableStateOf(false) }
+    var confirmPermanentDeleteOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileItem?>(null) }
     var infoTarget by remember { mutableStateOf<FileItem?>(null) }
     var compressDialogOpen by remember { mutableStateOf(false) }
@@ -208,6 +210,12 @@ fun SearchScreen(
                                 else onShowMessage(context.getString(R.string.mf_single_device_compress))
                             },
                         )
+                        if (selectedItems.any { it.isLocal && it.path.contains('/') && !it.path.startsWith("root/") && it.path != "root" }) {
+                            DropdownMenuItem(
+                                text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                                onClick = { dismiss(); confirmPermanentDeleteOpen = true },
+                            )
+                        }
                         if (singleSelected != null && singleSelected.isLocal) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_rename)) }, onClick = { dismiss(); renameTarget = singleSelected })
                         }
@@ -861,12 +869,32 @@ fun SearchScreen(
     }
 
     if (confirmDeleteOpen && selectedItems.isNotEmpty()) {
+        val canTrash = selectedItems.all {
+            it.isLocal && it.path.contains('/') && it.path != "root" && !it.path.startsWith("root/")
+        }
         ConfirmDeleteDialog(
             count = selectedItems.size,
+            canTrash = canTrash,
             onDismiss = { confirmDeleteOpen = false },
             onConfirm = {
                 confirmDeleteOpen = false
                 onDeleteSelected()
+            },
+            onDeletePermanently = {
+                confirmDeleteOpen = false
+                onDeleteSelectedPermanently()
+            },
+        )
+    }
+
+    if (confirmPermanentDeleteOpen && selectedItems.isNotEmpty()) {
+        ConfirmDeleteDialog(
+            count = selectedItems.size,
+            canTrash = false,
+            onDismiss = { confirmPermanentDeleteOpen = false },
+            onConfirm = {
+                confirmPermanentDeleteOpen = false
+                onDeleteSelectedPermanently()
             },
         )
     }

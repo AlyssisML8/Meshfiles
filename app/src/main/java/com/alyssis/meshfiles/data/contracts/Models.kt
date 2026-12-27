@@ -313,3 +313,22 @@ data class AppSettings(
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)
+
+@Immutable
+data class TrashItem(
+    val id: String,
+    val rootId: String,
+    val originalPath: String,
+    val originalParentPath: String,
+    val trashPath: String,
+    val trashDirPath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val category: MediaCategory,
+    val deletedAtEpochMs: Long,
+    val modifiedEpochMs: Long,
+) {
+    val key: String get() = "trash::$id"
+}

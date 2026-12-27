@@ -78,6 +78,7 @@ fun CategoryScreen(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onDeleteSelected: () -> Unit,
+    onDeleteSelectedPermanently: () -> Unit = {},
     onGoToPath: (FileItem) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onInfoItem: (FileItem) -> Unit,
@@ -88,6 +89,7 @@ fun CategoryScreen(
     }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmPermanentDelete by remember { mutableStateOf(false) }
     val selectedItems = remember(state.selectedKeys, state.items) {
         state.items.filter { it.key in state.selectedKeys }
     }
@@ -134,6 +136,10 @@ fun CategoryScreen(
                     selectAllTestTag = "category_select_all",
                     onDelete = { confirmDelete = true },
                     menuItems = { dismiss ->
+                        DropdownMenuItem(
+                            text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                            onClick = { dismiss(); confirmPermanentDelete = true },
+                        )
                         if (singleSelected != null) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.mf_go_to_path)) },
@@ -341,10 +347,27 @@ fun CategoryScreen(
     if (confirmDelete) {
         ConfirmDeleteDialog(
             count = state.selectedKeys.size,
+            canTrash = true,
             onDismiss = { confirmDelete = false },
             onConfirm = {
                 confirmDelete = false
                 onDeleteSelected()
+            },
+            onDeletePermanently = {
+                confirmDelete = false
+                onDeleteSelectedPermanently()
+            },
+        )
+    }
+
+    if (confirmPermanentDelete) {
+        ConfirmDeleteDialog(
+            count = state.selectedKeys.size,
+            canTrash = false,
+            onDismiss = { confirmPermanentDelete = false },
+            onConfirm = {
+                confirmPermanentDelete = false
+                onDeleteSelectedPermanently()
             },
         )
     }

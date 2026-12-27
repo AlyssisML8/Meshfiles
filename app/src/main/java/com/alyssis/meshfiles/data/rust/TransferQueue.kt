@@ -74,6 +74,89 @@ class TransferQueue(
         }
     }
 
+    fun <T> runBatchOperation(
+        kind: TransferKind,
+        title: String,
+        items: List<T>,
+        labelOf: (T) -> String,
+        sizeOf: (T) -> Long,
+        work: suspend (T) -> Unit,
+        onFinished: (TransferSummary) -> Unit = {},
+    ) {
+        val bytesTotal = items.sumOf { sizeOf(it).coerceAtLeast(0L) }
+        val trackBytes = bytesTotal > 0L && items.all { sizeOf(it) > 0L }
+        startTask(kind, title) {
+            var succeeded = 0
+            var failed = 0
+            var firstErr: String? = null
+            var bytesDone = 0L
+            updateCounts(items.size, if (trackBytes) bytesTotal else 0L)
+            for (item in items) {
+                if (!coroutineContext.isActive) break
+                val label = labelOf(item)
+                emitBytes(label, bytesDone)
+                runCatching {
+                    work(item)
+                    if (trackBytes) bytesDone += sizeOf(item).coerceAtLeast(0L)
+                    succeeded++
+                }.onFailure { err ->
+                    if (err is CancellationException || !coroutineContext.isActive) throw CancellationException()
+                    failed++
+                    if (firstErr == null) firstErr = err.message ?: "Operation failed"
+                }
+                val processed = succeeded + failed
+                _progress.update {
+                    it?.copy(
+                        currentItem = label,
+                        itemsDone = processed,
+                        succeeded = succeeded,
+                        skipped = 0,
+                        failed = failed,
+                        bytesDone = bytesDone,
+                    )
+                }
+            }
+            val summary = TransferSummary(
+                succeeded = succeeded,
+                skipped = 0,
+                failed = failed,
+                cancelled = !coroutineContext.isActive,
+                firstError = firstErr,
+            )
+            onFinished(summary)
+            summary
+        }
+    }
+
+    fun runSingleOperation(
+        kind: TransferKind,
+        title: String,
+        detail: String,
+        work: suspend () -> Int,
+        onFinished: (TransferSummary) -> Unit = {},
+    ) {
+        startTask(kind, title) {
+            updateCounts(0, 0L)
+            emitItem(detail, 0, 0, 0, 0L)
+            val summary = try {
+                val count = work()
+                TransferSummary(succeeded = count, skipped = 0, failed = 0, cancelled = false)
+            } catch (_: CancellationException) {
+                TransferSummary(succeeded = 0, skipped = 0, failed = 0, cancelled = true)
+            } catch (t: Throwable) {
+                TransferSummary(
+                    succeeded = 0,
+                    skipped = 0,
+                    failed = 1,
+                    cancelled = false,
+                    firstError = t.message ?: "Operation failed",
+                )
+            }
+            onFinished(summary)
+            summary
+        }
+    }
+
     fun downloadToDownloads(
         srcNode: MeshNode,
         items: List<FileItem>,
