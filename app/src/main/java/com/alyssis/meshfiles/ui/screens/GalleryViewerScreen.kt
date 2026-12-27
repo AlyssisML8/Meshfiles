@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -114,6 +115,7 @@ fun GalleryViewerScreen(
     slotStates: Map<String, CacheTier>,
     resolveUrl: (FileItem) -> String,
     resolveHeaders: (FileItem) -> Map<String, String>,
+    resolveArchiveUrl: (suspend (FileItem) -> Result<String>)? = null,
     onPageChanged: (Int) -> Unit,
     onClose: () -> Unit,
     onPreloadFolder: () -> Unit,
@@ -173,9 +175,78 @@ fun GalleryViewerScreen(
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val item = state.items[page]
-                val url = remember(item.key) { resolveUrl(item) }
+                val isArchiveItem = state.archivePath != null && resolveArchiveUrl != null
+                val urlState by produceState<Pair<String?, String?>>(
+                    initialValue = if (isArchiveItem) null to null else resolveUrl(item) to null,
+                    item.key,
+                    state.archivePath,
+                ) {
+                    if (isArchiveItem) {
+                        val res = resolveArchiveUrl!!.invoke(item)
+                        value = res.fold(
+                            onSuccess = { u ->
+                                if (u.isNotBlank()) u to null
+                                else null to "Unable to extract archive entry"
+                            },
+                            onFailure = { e ->
+                                null to (e.message ?: "Unable to extract archive entry")
+                            },
+                        )
+                    }
+                }
+                val url = urlState.first
+                val resolveError = urlState.second
                 val headers = remember(item.key) { resolveHeaders(item) }
-                if (item.category == MediaCategory.Videos) {
+                if (url == null) {
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.65f),
+                            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                IconButton(onClick = onClose, modifier = Modifier.testTag("gallery_close_button")) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = stringResource(R.string.mf_back),
+                                        tint = Color.White,
+                                    )
+                                }
+                                Text(
+                                    text = item.name,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        if (resolveError != null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                            ) {
+                                Text(resolveError, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                Button(onClick = { onOpenExternally(item) }) {
+                                    Text(stringResource(R.string.mf_open_externally))
+                                }
+                            }
+                        } else {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.align(Alignment.Center).size(44.dp),
+                            )
+                        }
+                    }
+                } else if (item.category == MediaCategory.Videos) {
                     VideoGalleryPage(
                         item = item,
                         pageIndex = page,

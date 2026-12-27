@@ -992,7 +992,7 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_create_local_folder() != 44721.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_delete_local() != 38356.toShort()) {
+    if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_delete_local() != 2812.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_meshfiles_core_checksum_method_meshfilesengine_folder_child_counts() != 32023.toShort()) {
@@ -1381,7 +1381,7 @@ public interface MeshFilesEngineInterface {
     fun `createLocalFolder`(`parentPath`: kotlin.String, `name`: kotlin.String): kotlin.String
     
     /**
-     * Deletes `path` (recursively for folders). Shared roots are rejected.
+     * Deletes `path` (recursively for folders; symlinks are unlinked without touching targets).
      */
     fun `deleteLocal`(`path`: kotlin.String)
     
@@ -1622,7 +1622,7 @@ open class MeshFilesEngine: Disposable, AutoCloseable, MeshFilesEngineInterface 
 
     
     /**
-     * Deletes `path` (recursively for folders). Shared roots are rejected.
+     * Deletes `path` (recursively for folders; symlinks are unlinked without touching targets).
      */
     @Throws(EngineException::class)override fun `deleteLocal`(`path`: kotlin.String)
         = 

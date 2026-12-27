@@ -37,6 +37,11 @@ interface StorageEngine {
     suspend fun extractArchiveEntryLocal(node: MeshNode, archivePath: String, innerPath: String): Result<File>
     suspend fun compressToZip(node: MeshNode, items: List<FileItem>, destinationZip: String): Result<FileItem>
     fun resolveArchiveMediaUrl(node: MeshNode, archivePath: String, innerPath: String): String
+    suspend fun resolveArchiveMediaUrlAsync(
+        node: MeshNode,
+        archivePath: String,
+        innerPath: String,
+    ): Result<String> = runCatching { resolveArchiveMediaUrl(node, archivePath, innerPath) }
 }
 
 interface SearchEngine {

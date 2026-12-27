@@ -1,6 +1,7 @@
 package com.alyssis.meshfiles.data.rust
 
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.util.Log
 import org.json.JSONArray
@@ -463,10 +464,36 @@ class RealStorageEngine(
                 .put("inner_path", innerPath)
                 .toString()
             return runCatching {
-                File(JSONObject(rustLocalServer.archiveOp(payload)).getString("path")).toURI().toString()
+                Uri.fromFile(File(JSONObject(rustLocalServer.archiveOp(payload)).getString("path"))).toString()
+            }.onFailure {
+                Log.w(TAG, "Failed to extract archive entry $archivePath::$innerPath", it)
             }.getOrDefault("")
         }
         return httpClient.archiveEntryUrl(node, archivePath, innerPath)
+    }
+
+    override suspend fun resolveArchiveMediaUrlAsync(
+        node: MeshNode,
+        archivePath: String,
+        innerPath: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (node.isLocal) {
+            runCatching {
+                val payload = JSONObject()
+                    .put("op", "extract_entry")
+                    .put("archive_path", archivePath)
+                    .put("inner_path", innerPath)
+                    .toString()
+                val path = JSONObject(rustLocalServer.archiveOp(payload)).getString("path")
+                val file = File(path)
+                check(file.isFile) { "Extracted file missing: $path" }
+                Uri.fromFile(file).toString()
+            }.onFailure {
+                Log.w(TAG, "Failed to extract archive entry $archivePath::$innerPath", it)
+            }
+        } else {
+            runCatching { httpClient.archiveEntryUrl(node, archivePath, innerPath) }
+        }
     }
 }
 

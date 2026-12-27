@@ -507,8 +507,29 @@ impl FileIndexer {
         let over_cap = decoded.entries.len() > self.max_entries;
         decoded.entries.truncate(self.max_entries);
         let truncated = decoded.truncated || over_cap;
-        self.install(decoded.entries, decoded.version, truncated).await;
+        self.install_if_empty(decoded.entries, decoded.version, truncated).await;
         Ok(true)
+    }
+
+    async fn install_if_empty(&self, mut entries: Vec<FileEntry>, version: u64, truncated: bool) {
+        if self.version() > 0 {
+            return;
+        }
+        for entry in &mut entries {
+            if entry.kind == FileKind::File {
+                entry.category = MediaCategory::from_name_and_mime(&entry.name, &entry.mime_type);
+            }
+        }
+        let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(entries)))
+            .await
+            .unwrap_or_else(|_| Arc::new(Index::new(Vec::new())));
+        let mut guard = self.index.write().await;
+        if self.version() > 0 {
+            return;
+        }
+        *guard = built;
+        self.truncated.store(truncated, Ordering::Relaxed);
+        self.version.store(version, Ordering::Relaxed);
     }
 
     async fn install(&self, mut entries: Vec<FileEntry>, version: u64, truncated: bool) {

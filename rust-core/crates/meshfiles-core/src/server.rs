@@ -366,6 +366,15 @@ async fn file_handler(
     let content_type = HeaderValue::from_str(&mime)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
 
+    stream_file_with_range(&fs_path, total_len, content_type, &headers).await
+}
+
+async fn stream_file_with_range(
+    fs_path: &Path,
+    total_len: u64,
+    content_type: HeaderValue,
+    headers: &HeaderMap,
+) -> Response {
     let range = match headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         Some(h) => match parse_byte_range(h, total_len) {
             Some(r) => Some(r),
@@ -384,7 +393,7 @@ async fn file_handler(
         None => None,
     };
 
-    let Ok(mut file) = tokio::fs::File::open(&fs_path).await else {
+    let Ok(mut file) = tokio::fs::File::open(fs_path).await else {
         return api_err(StatusCode::INTERNAL_SERVER_ERROR, "open_error", "cannot open file");
     };
     let (start, len) = match range {
@@ -919,16 +928,9 @@ async fn archive_entry_handler(
     let Ok(meta) = fs::metadata(&extracted) else {
         return api_err(StatusCode::NOT_FOUND, "not_found", "extracted entry missing");
     };
-    let Ok(file) = tokio::fs::File::open(&extracted).await else {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, "open_error", "cannot open entry");
-    };
     let mime = mime_guess::from_path(&q.inner).first_or_octet_stream().to_string();
     let ct = HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
-    let body = Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024));
-    let mut resp = Response::new(body);
-    resp.headers_mut().insert(header::CONTENT_TYPE, ct);
-    resp.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
-    resp
+    stream_file_with_range(&extracted, meta.len(), ct, &headers).await
 }
 
 fn reject_root_mutation(virtual_path: &str) -> Option<Response> {

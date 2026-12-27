@@ -419,6 +419,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 slotStates = slotStates,
                 resolveUrl = vm::resolveMediaUrl,
                 resolveHeaders = vm::resolveAuthHeaders,
+                resolveArchiveUrl = vm::resolveArchiveMediaUrlAsync,
                 onPageChanged = vm::onGalleryPageChanged,
                 onClose = vm::closeGallery,
                 onPreloadFolder = vm::preloadCurrentFolder,

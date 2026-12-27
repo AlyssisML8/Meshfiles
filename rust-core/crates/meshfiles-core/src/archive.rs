@@ -171,7 +171,8 @@ pub fn list_archive(archive_file: &Path, inner_path: &str, include_hidden: bool)
             }
         }
         let mtime = entry.last_modified().map(zip_dt_to_epoch_ms).unwrap_or(0);
-        let size = if is_dir { 0 } else { entry.size() };
+        let entry_bytes = if entry.is_dir() { 0 } else { entry.size() };
+        let size = if is_dir { entry_bytes } else { entry.size() };
 
         items
             .entry(child_vpath.clone())
@@ -179,7 +180,14 @@ pub fn list_archive(archive_file: &Path, inner_path: &str, include_hidden: bool)
                 if is_dir {
                     existing.kind = FileKind::Directory;
                     existing.mime_type = "inode/directory".into();
-                    existing.size_bytes = 0;
+                    if is_nested {
+                        existing.size_bytes = existing.size_bytes.saturating_add(entry_bytes);
+                    }
+                } else {
+                    existing.size_bytes = size;
+                }
+                if mtime > existing.modified_epoch_ms {
+                    existing.modified_epoch_ms = mtime;
                 }
             })
             .or_insert_with(|| {
@@ -234,10 +242,18 @@ pub fn extract_single_entry(
         return Err(MeshError::InvalidPath("inner entry path required".into()));
     }
     let meta = fs::metadata(archive_file)?;
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let mut hasher = Sha256::new();
+    hasher.update(b"v2");
     hasher.update(archive_key.as_bytes());
     hasher.update(target.as_bytes());
     hasher.update(meta.len().to_le_bytes());
+    hasher.update(mtime_nanos.to_le_bytes());
     let key = hex::encode(hasher.finalize());
 
     let dir = state_dir.join("archive_cache");
@@ -253,16 +269,39 @@ pub fn extract_single_entry(
 
     let file = File::open(archive_file)?;
     let mut zip = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
-    let mut zf = zip.by_name(&target).map_err(zip_err)?;
+    let resolved_name: Option<String> = {
+        let direct_ok = zip.by_name(&target).is_ok();
+        if direct_ok {
+            Some(target.to_string())
+        } else {
+            let mut found = None;
+            for i in 0..zip.len() {
+                let Ok(entry) = zip.by_index(i) else { continue };
+                let Some(rel) = entry.enclosed_name() else { continue };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                if rel_str.trim_matches('/') == target {
+                    found = entry.name().ok().map(|n| n.into_owned());
+                    break;
+                }
+            }
+            found
+        }
+    };
+    let Some(zip_name) = resolved_name else {
+        return Err(MeshError::NotFound(target));
+    };
+    let mut zf = zip.by_name(&zip_name).map_err(zip_err)?;
     if zf.is_dir() {
         return Err(MeshError::InvalidPath("cannot open directory entry as file".into()));
     }
-    let tmp = dir.join(format!("{}.tmp", &key[..16]));
+    let unique_tmp = tempfile::NamedTempFile::new_in(&dir)?;
     {
-        let mut w = BufWriter::new(File::create(&tmp)?);
+        let mut w = BufWriter::new(unique_tmp.as_file());
         io::copy(&mut zf, &mut w)?;
+        io::Write::flush(&mut w)?;
     }
-    fs::rename(&tmp, &out)?;
+    unique_tmp.as_file().sync_all()?;
+    unique_tmp.persist(&out).map_err(|e| MeshError::Io(e.error))?;
     trim_cache(&dir, 128 * 1024 * 1024);
     Ok(out)
 }
@@ -461,6 +500,10 @@ mod tests {
         assert_eq!(top.entries.len(), 1);
         assert_eq!(top.entries[0].name, "folder");
         assert_eq!(top.entries[0].kind, FileKind::Directory);
+        assert_eq!(top.entries[0].size_bytes, b"hello mesh".len() as u64);
+
+        let single = extract_single_entry(&zip_path, "main/out.zip", "folder/nested/hello.txt", dir.path()).unwrap();
+        assert_eq!(fs::read(single).unwrap(), b"hello mesh");
 
         let sub = list_archive(&zip_path, "folder/nested", false).unwrap();
         assert_eq!(sub.entries[0].name, "hello.txt");

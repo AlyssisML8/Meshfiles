@@ -228,11 +228,9 @@ fun BrowseScreen(
     Scaffold(
         topBar = {
             if (state.isSelecting) {
-                val selectedItems = remember(state.selectedKeys, state.entries, state.archiveSelection) {
-                    if (state.isInArchive) {
-                        state.selectedKeys.mapNotNull { state.archiveSelection[it] }
-                    } else {
-                        state.entries.filter { it.key in state.selectedKeys }
+                val selectedItems = remember(state.selectedKeys, state.entries, state.selectedItemsByKey) {
+                    state.selectedKeys.mapNotNull { key ->
+                        state.selectedItemsByKey[key] ?: state.entries.firstOrNull { it.key == key }
                     }
                 }
                 val singleSelected = selectedItems.singleOrNull()
@@ -648,6 +646,7 @@ fun BrowseScreen(
                                 highlighted = !selected && highlightedKey == item.key,
                                 thumbnailUrl = when {
                                     item.isDirectory -> ""
+                                    state.isInArchive && item.category == MediaCategory.Videos -> ""
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                     item.category == MediaCategory.Videos ||
                                         item.category == MediaCategory.Audio ||
@@ -667,9 +666,9 @@ fun BrowseScreen(
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
-                                onOpenArchiveFolder = if (state.isInArchive && state.isSelecting && item.isDirectory && node != null) {
+                                onOpenArchiveFolder = if (state.isSelecting && item.isDirectory && node != null) {
                                     val arc = state.archivePath
-                                    if (arc != null) ({
+                                    if (state.isInArchive && arc != null) ({
                                         onOpenArchive(
                                             FileItem(
                                                 nodeId = node.id, nodeAlias = node.alias,
@@ -680,7 +679,7 @@ fun BrowseScreen(
                                             ),
                                             item.path,
                                         )
-                                    }) else null
+                                    }) else ({ onOpenFolder(item.nodeId, item.path) })
                                 } else null,
                             )
                         }
@@ -751,6 +750,7 @@ fun BrowseScreen(
                                 sortField = state.sortField,
                                 thumbnailUrl = when {
                                     item.isDirectory -> ""
+                                    state.isInArchive && item.category == MediaCategory.Videos -> ""
                                     item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                     item.category == MediaCategory.Videos ||
                                         item.category == MediaCategory.Audio ||
@@ -770,9 +770,9 @@ fun BrowseScreen(
                                     else onOpenMedia(item)
                                 },
                                 onLongClick = { onToggleSelect(item) },
-                                onOpenArchiveFolder = if (state.isInArchive && state.isSelecting && item.isDirectory && node != null) {
+                                onOpenArchiveFolder = if (state.isSelecting && item.isDirectory && node != null) {
                                     val arc = state.archivePath
-                                    if (arc != null) ({
+                                    if (state.isInArchive && arc != null) ({
                                         onOpenArchive(
                                             FileItem(
                                                 nodeId = node.id, nodeAlias = node.alias,
@@ -783,7 +783,7 @@ fun BrowseScreen(
                                             ),
                                             item.path,
                                         )
-                                    }) else null
+                                    }) else ({ onOpenFolder(item.nodeId, item.path) })
                                 } else null,
                             )
                         }
