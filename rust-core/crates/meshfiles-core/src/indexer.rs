@@ -60,15 +60,17 @@ struct IndexSnapshotRef<'a> {
 /// Immutable index generation. `lower[i]` is the pre-lowercased name of `entries[i]`
 /// so case-insensitive literal search and tie-break sorting never allocate per query.
 struct Index {
-    entries: Vec<FileEntry>,
-    lower: Vec<String>,
-    children: HashMap<String, Vec<usize>>,
+    entries: Arc<Vec<FileEntry>>,
+    lower: Arc<Vec<String>>,
+    children: Arc<HashMap<String, Vec<usize>>>,
     child_counts: HashMap<String, (u64, u64)>,
     /// Precomputed `(etag with hidden entries, etag without)` per directory, so a
     /// conditional `/list` can answer `304` without cloning or hashing anything.
     etags: HashMap<String, (u64, u64)>,
     /// Recursive byte sum of indexed files under each directory virtual path.
     dir_sizes: HashMap<String, u64>,
+    /// Tombstoned entry indices from fast O(subtree) removals (compacted on rebuild).
+    removed: HashSet<usize>,
     /// Deterministic FNV-1a fingerprint of the sorted entry metadata (used to skip
     /// redundant index swaps and zstd snapshot rewrites on idle rebuilds).
     fingerprint: u64,
@@ -93,16 +95,30 @@ impl Index {
                 }
             }
         }
-        entries.sort_by(|a, b| {
+        // Precompute lowercase names once and sort by index so the comparator does zero heap allocations.
+        let lower_tmp: Vec<String> = entries.iter().map(|e| e.name.to_lowercase()).collect();
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_unstable_by(|&ia, &ib| {
+            let a = &entries[ia];
+            let b = &entries[ib];
             let parent_a = a.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             let parent_b = b.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             parent_a.cmp(parent_b).then_with(|| match (a.kind, b.kind) {
                 (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
                 (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
-                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                _ => lower_tmp[ia].cmp(&lower_tmp[ib]),
             })
         });
-        let lower = entries.iter().map(|e| e.name.to_lowercase()).collect();
+        let mut entry_slots: Vec<Option<FileEntry>> = entries.into_iter().map(Some).collect();
+        let mut lower_slots: Vec<Option<String>> = lower_tmp.into_iter().map(Some).collect();
+        let mut sorted_entries = Vec::with_capacity(order.len());
+        let mut sorted_lower = Vec::with_capacity(order.len());
+        for idx in order {
+            sorted_entries.push(entry_slots[idx].take().expect("unique index"));
+            sorted_lower.push(lower_slots[idx].take().expect("unique index"));
+        }
+        let entries = sorted_entries;
+        let lower = sorted_lower;
         let mut children: HashMap<String, Vec<usize>> = HashMap::new();
         for (entry_id, entry) in entries.iter().enumerate() {
             let parent = entry.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
@@ -136,7 +152,126 @@ impl Index {
             })
             .collect();
         let fingerprint = entries_fingerprint(&entries);
-        Self { entries, lower, children, child_counts, etags, dir_sizes, fingerprint }
+        Self {
+            entries: Arc::new(entries),
+            lower: Arc::new(lower),
+            children: Arc::new(children),
+            child_counts,
+            etags,
+            dir_sizes,
+            removed: HashSet::new(),
+            fingerprint,
+        }
+    }
+
+    fn alive_entries(&self) -> Vec<FileEntry> {
+        if self.removed.is_empty() {
+            (*self.entries).clone()
+        } else {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.removed.contains(i))
+                .map(|(_, e)| e.clone())
+                .collect()
+        }
+    }
+
+    fn find_alive_id(&self, virtual_path: &str) -> Option<usize> {
+        let parent = virtual_path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        self.children.get(parent)?.iter().copied().find(|&id| {
+            !self.removed.contains(&id) && self.entries[id].path == virtual_path
+        })
+    }
+
+    /// O(subtree) removal that shares `entries`, `lower`, and `children` via `Arc`
+    /// without cloning or re-sorting the whole index.
+    fn without_prefix(&self, virtual_path: &str) -> Option<Self> {
+        let target = virtual_path.trim_matches('/');
+        if target.is_empty() {
+            return None;
+        }
+        let root_id = self.find_alive_id(target)?;
+        let mut to_remove: Vec<usize> = Vec::new();
+        let mut stack: Vec<usize> = vec![root_id];
+        while let Some(id) = stack.pop() {
+            to_remove.push(id);
+            if self.entries[id].kind == FileKind::Directory {
+                if let Some(sub_ids) = self.children.get(&self.entries[id].path) {
+                    for &sub_id in sub_ids {
+                        if !self.removed.contains(&sub_id) {
+                            stack.push(sub_id);
+                        }
+                    }
+                }
+            }
+        }
+        let mut removed = self.removed.clone();
+        let mut dir_sizes = self.dir_sizes.clone();
+        let mut child_counts = self.child_counts.clone();
+        let mut etags = self.etags.clone();
+        for &id in &to_remove {
+            removed.insert(id);
+        }
+        let mut dirty_etags: HashSet<&str> = HashSet::new();
+        for &id in &to_remove {
+            let entry = &self.entries[id];
+            let p = entry.path.rsplit_once('/').map(|(par, _)| par).unwrap_or("");
+            dirty_etags.insert(p);
+            if entry.kind == FileKind::File && entry.size_bytes > 0 {
+                let mut cur = entry.path.as_str();
+                while let Some((anc, _)) = cur.rsplit_once('/') {
+                    dirty_etags.insert(anc);
+                    if let Some(sz) = dir_sizes.get_mut(anc) {
+                        *sz = sz.saturating_sub(entry.size_bytes);
+                    }
+                    cur = anc;
+                }
+            }
+            if let Some(counts) = child_counts.get_mut(p) {
+                if !entry.hidden {
+                    counts.0 = counts.0.saturating_sub(1);
+                }
+                counts.1 = counts.1.saturating_sub(1);
+            }
+        }
+        for dir in dirty_etags {
+            if let Some(ids) = self.children.get(dir) {
+                let count_of = |e: &FileEntry, include_hidden: bool| {
+                    if e.kind == FileKind::Directory {
+                        child_counts.get(&e.path).map_or(0, |counts| {
+                            if include_hidden { counts.1 } else { counts.0 }
+                        })
+                    } else {
+                        0
+                    }
+                };
+                let all = etag_of(
+                    ids.iter()
+                        .filter(|id| !removed.contains(id))
+                        .map(|&i| &self.entries[i])
+                        .map(|e| (e, count_of(e, true))),
+                );
+                let visible = etag_of(
+                    ids.iter()
+                        .filter(|id| !removed.contains(id))
+                        .map(|&i| &self.entries[i])
+                        .filter(|e| !e.hidden)
+                        .map(|e| (e, count_of(e, false))),
+                );
+                etags.insert(dir.to_owned(), (all, visible));
+            }
+        }
+        Some(Self {
+            entries: Arc::clone(&self.entries),
+            lower: Arc::clone(&self.lower),
+            children: Arc::clone(&self.children),
+            child_counts,
+            etags,
+            dir_sizes,
+            removed,
+            fingerprint: 0,
+        })
     }
 
     /// O(1) ETag for a directory listing; identical to the ETag `list` would return.
@@ -149,6 +284,7 @@ impl Index {
         let child_ids = self.children.get(path)?;
         let entries = child_ids
             .iter()
+            .filter(|id| !self.removed.contains(id))
             .map(|&id| &self.entries[id])
             .filter(|entry| include_hidden || !entry.hidden)
             .cloned()
@@ -343,7 +479,8 @@ impl FileIndexer {
     }
 
     pub async fn count(&self) -> usize {
-        self.index.read().await.entries.len()
+        let idx = self.index.read().await;
+        idx.entries.len().saturating_sub(idx.removed.len())
     }
 
     /// Returns one directory's indexed children and a metadata-only ETag.
@@ -389,22 +526,15 @@ impl FileIndexer {
     }
 
     /// Immediately removes `virtual_path` (and all descendants) from the live in-memory index
-    /// so subsequent searches never return stale deleted entries while background rebuild runs.
+    /// using O(subtree) tombstones instead of cloning/re-sorting the entire index.
     pub async fn remove_prefix(&self, virtual_path: &str) {
         let target = virtual_path.trim_matches('/');
         if target.is_empty() {
             return;
         }
-        let prefix_slash = format!("{target}/");
-        let current = self.index.read().await.clone();
-        let mut next_entries = current.entries.clone();
-        let before = next_entries.len();
-        next_entries.retain(|e| e.path != target && !e.path.starts_with(&prefix_slash));
-        if next_entries.len() == before {
-            return;
-        }
-        if let Ok(built) = tokio::task::spawn_blocking(move || Arc::new(Index::new(next_entries))).await {
-            *self.index.write().await = built;
+        let mut guard = self.index.write().await;
+        if let Some(next) = guard.without_prefix(target) {
+            *guard = Arc::new(next);
             self.version.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -422,7 +552,7 @@ impl FileIndexer {
         let to_hidden = to_clean.split('/').any(|seg| seg.starts_with('.'));
 
         let current = self.index.read().await.clone();
-        let mut next_entries = current.entries.clone();
+        let mut next_entries = current.alive_entries();
         let mut changed = false;
         for entry in &mut next_entries {
             if entry.path == from_clean {
@@ -448,10 +578,19 @@ impl FileIndexer {
         }
     }
 
-    /// Immediately inserts or updates a single entry in memory.
+    /// Immediately inserts or updates a single entry in memory (no-op if unchanged).
     pub async fn upsert_entry(&self, entry: FileEntry) {
         let current = self.index.read().await.clone();
-        let mut next_entries = current.entries.clone();
+        if let Some(id) = current.find_alive_id(&entry.path) {
+            let ex = &current.entries[id];
+            if ex.kind == entry.kind
+                && ex.size_bytes == entry.size_bytes
+                && ex.modified_epoch_ms == entry.modified_epoch_ms
+            {
+                return;
+            }
+        }
+        let mut next_entries = current.alive_entries();
         if let Some(existing) = next_entries.iter_mut().find(|e| e.path == entry.path) {
             *existing = entry;
         } else {
@@ -562,7 +701,8 @@ impl FileIndexer {
         let count = built.entries.len();
         {
             let current = self.index.read().await;
-            if current.fingerprint == built.fingerprint
+            if current.removed.is_empty()
+                && current.fingerprint == built.fingerprint
                 && current.entries.len() == count
                 && self.is_truncated() == scanned_truncated
                 && self.snapshot_path.exists()
@@ -617,10 +757,12 @@ impl FileIndexer {
         let version = self.version();
         let truncated = self.is_truncated();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+            let alive = if index.removed.is_empty() { None } else { Some(index.alive_entries()) };
+            let slice = alive.as_deref().unwrap_or(&index.entries);
             let json = serde_json::to_vec(&IndexSnapshotRef {
                 version,
                 built_at_epoch_ms: now_epoch_ms(),
-                entries: &index.entries,
+                entries: slice,
                 truncated,
             })?;
             let mut out = Vec::new();
@@ -662,7 +804,13 @@ impl FileIndexer {
         let query = query.clone();
         let (q, total_matches, total_size_bytes, hits) =
             tokio::task::spawn_blocking(move || {
-                search_entries_with_size(&index.entries, &index.lower, Some(&index.child_counts), &query)
+                search_entries_with_removed(
+                    &index.entries,
+                    &index.lower,
+                    Some(&index.child_counts),
+                    if index.removed.is_empty() { None } else { Some(&index.removed) },
+                    &query,
+                )
             })
             .await
             .map_err(|e| MeshError::Server(e.to_string()))??;
@@ -698,6 +846,16 @@ pub(crate) fn search_entries_with_size(
     entries: &[FileEntry],
     lower: &[String],
     child_counts: Option<&HashMap<String, (u64, u64)>>,
+    query: &SearchQuery,
+) -> Result<(String, usize, u64, Vec<SearchHit>)> {
+    search_entries_with_removed(entries, lower, child_counts, None, query)
+}
+
+pub(crate) fn search_entries_with_removed(
+    entries: &[FileEntry],
+    lower: &[String],
+    child_counts: Option<&HashMap<String, (u64, u64)>>,
+    removed: Option<&HashSet<usize>>,
     query: &SearchQuery,
 ) -> Result<(String, usize, u64, Vec<SearchHit>)> {
     let q = query.q.trim().to_string();
@@ -756,6 +914,9 @@ pub(crate) fn search_entries_with_size(
         .collect();
 
     let passes = |i: usize| -> bool {
+        if removed.is_some_and(|r| r.contains(&i)) {
+            return false;
+        }
         let e = &entries[i];
         if !query.include_hidden && e.hidden {
             return false;

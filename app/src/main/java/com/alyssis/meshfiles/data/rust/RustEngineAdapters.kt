@@ -109,7 +109,18 @@ class RealNodeDiscoveryEngine(
         }
 
     override suspend fun upsertPeer(node: MeshNode) = withContext(Dispatchers.IO) {
-        val peers = prefs.loadPeers().toMutableList()
+        val liveById = _nodes.value.filter { !it.isLocal }.associateBy { it.id }
+        val peers = prefs.loadPeers().map { saved ->
+            liveById[saved.id]?.let { live ->
+                saved.copy(
+                    isOnline = live.isOnline,
+                    latencyMs = live.latencyMs,
+                    storageUsedBytes = live.storageUsedBytes,
+                    storageTotalBytes = live.storageTotalBytes,
+                    indexCount = live.indexCount,
+                )
+            } ?: saved
+        }.toMutableList()
         val idx = peers.indexOfFirst { it.id == node.id }
         if (idx >= 0) peers[idx] = node else peers.add(node)
         prefs.savePeers(peers)
@@ -117,7 +128,20 @@ class RealNodeDiscoveryEngine(
     }
 
     override suspend fun removePeer(nodeId: String) = withContext(Dispatchers.IO) {
-        val peers = prefs.loadPeers().filterNot { it.id == nodeId }
+        val liveById = _nodes.value.filter { !it.isLocal }.associateBy { it.id }
+        val peers = prefs.loadPeers()
+            .filterNot { it.id == nodeId }
+            .map { saved ->
+                liveById[saved.id]?.let { live ->
+                    saved.copy(
+                        isOnline = live.isOnline,
+                        latencyMs = live.latencyMs,
+                        storageUsedBytes = live.storageUsedBytes,
+                        storageTotalBytes = live.storageTotalBytes,
+                        indexCount = live.indexCount,
+                    )
+                } ?: saved
+            }
         prefs.savePeers(peers)
         _nodes.value = listOf(buildLocalNode()) + peers
     }

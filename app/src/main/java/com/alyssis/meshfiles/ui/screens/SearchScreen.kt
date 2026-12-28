@@ -19,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -445,9 +446,12 @@ fun SearchScreen(
 
             val allItems = remember(state.result.hits) { state.result.hits.map { it.item } }
 
-            // Fresh state per query/filter set: typing or changing a filter
-            // restarts the results at the top.
-            val resultsListState = remember(
+            // Single list state + post-result scroll reset so Compose's item-key
+            // anchoring never jumps back down when reordering matching search hits.
+            val resultsListState = rememberLazyListState()
+            var pendingScrollTop by remember { mutableStateOf(false) }
+            var lastSeenHits by remember { mutableStateOf(state.result.hits) }
+            LaunchedEffect(
                 state.query,
                 state.mode,
                 state.caseSensitive,
@@ -457,7 +461,20 @@ fun SearchScreen(
                 state.modifiedDateEpochMs,
                 state.extensionFilter,
                 state.sort,
-            ) { LazyListState() }
+            ) {
+                pendingScrollTop = true
+                resultsListState.scrollToItem(0)
+            }
+            LaunchedEffect(state.result.hits, state.result.isSearching) {
+                if (pendingScrollTop && !state.result.isSearching && state.result.hits !== lastSeenHits) {
+                    lastSeenHits = state.result.hits
+                    pendingScrollTop = false
+                    withFrameNanos { }
+                    resultsListState.scrollToItem(0)
+                } else if (!state.result.isSearching) {
+                    lastSeenHits = state.result.hits
+                }
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(

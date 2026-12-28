@@ -333,8 +333,10 @@ impl MeshFilesEngine {
         let roots = self.shared_indexer()?.roots();
         let su = self.current_root_su();
         let entry = crate::fs_ops::create_dir_op(&roots, su.as_deref(), &parent_path, &name)?;
-        if let Ok(indexer) = self.shared_indexer() {
-            self.runtime.block_on(indexer.upsert_entry(entry.clone()));
+        if !entry.path.split('/').any(|s| s == ".MeshFilesTrash") {
+            if let Ok(indexer) = self.shared_indexer() {
+                self.runtime.block_on(indexer.upsert_entry(entry.clone()));
+            }
         }
         serde_json::to_string(&entry).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
@@ -378,8 +380,10 @@ impl MeshFilesEngine {
         let roots = self.shared_indexer()?.roots();
         let su = self.current_root_su();
         let virtual_path = crate::fs_ops::delete_op(&roots, su.as_deref(), &path)?;
-        if let Ok(indexer) = self.shared_indexer() {
-            self.runtime.block_on(indexer.remove_prefix(&virtual_path));
+        if !virtual_path.split('/').any(|s| s == ".MeshFilesTrash") {
+            if let Ok(indexer) = self.shared_indexer() {
+                self.runtime.block_on(indexer.remove_prefix(&virtual_path));
+            }
         }
         Ok(())
     }

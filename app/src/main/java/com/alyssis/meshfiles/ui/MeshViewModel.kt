@@ -394,6 +394,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         container.prefs.saveTrashItems(next)
     }
 
+    private val preparedTrashRoots = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private fun moveOneToTrash(item: FileItem) {
         val clean = item.path.trim('/')
         val rootId = clean.substringBefore('/')
@@ -403,9 +405,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val trashDirPath = "$trashRootPath/$entryId"
         val trashPath = "$trashDirPath/${item.name}"
 
-        container.rustLocalServer.createLocalFolder(rootId, TRASH_DIR_NAME)
-        container.rustLocalServer.resolveLocalFile(trashRootPath)?.let { absDir ->
-            runCatching { File(absDir, ".nomedia").createNewFile() }
+        if (preparedTrashRoots.add(rootId)) {
+            container.rustLocalServer.createLocalFolder(rootId, TRASH_DIR_NAME)
+            container.rustLocalServer.resolveLocalFile(trashRootPath)?.let { absDir ->
+                runCatching { File(absDir, ".nomedia").createNewFile() }
+            }
         }
         container.rustLocalServer.createLocalFolder(trashRootPath, entryId)
         container.rustLocalServer.renameLocal(clean, trashPath)
@@ -433,8 +437,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (parts.size < 2) return
         var cur = parts[0]
         for (i in 1 until parts.size) {
-            container.rustLocalServer.createLocalFolder(cur, parts[i])
-            cur = "$cur/${parts[i]}"
+            val next = "$cur/${parts[i]}"
+            if (container.rustLocalServer.resolveLocalFile(next) == null) {
+                container.rustLocalServer.createLocalFolder(cur, parts[i])
+            }
+            cur = next
         }
     }
 
