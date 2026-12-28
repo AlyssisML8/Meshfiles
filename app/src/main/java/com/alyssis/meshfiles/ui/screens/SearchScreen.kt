@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -49,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -86,6 +89,7 @@ import com.alyssis.meshfiles.data.contracts.SearchEntryFilter
 import com.alyssis.meshfiles.data.contracts.SearchMode
 import com.alyssis.meshfiles.data.contracts.SearchModifiedFilter
 import com.alyssis.meshfiles.data.contracts.SearchScope
+import com.alyssis.meshfiles.data.contracts.SearchSort
 import com.alyssis.meshfiles.ui.SearchUiState
 import com.alyssis.meshfiles.ui.theme.StatusCached
 import com.alyssis.meshfiles.ui.theme.StatusPinned
@@ -114,6 +118,7 @@ fun SearchScreen(
     onSelectModifiedFilter: (SearchModifiedFilter, Long?) -> Unit,
     onExtensionFilterChange: (String) -> Unit,
     onSelectMaxDepth: (Int?) -> Unit,
+    onSelectSort: (SearchSort) -> Unit = {},
     onResetFilters: () -> Unit,
     onToggleSelect: (FileItem) -> Unit,
     onToggleSelectAll: () -> Unit,
@@ -143,6 +148,7 @@ fun SearchScreen(
     }
 
     var filtersSheetOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
     var pendingDateFilter by remember { mutableStateOf<SearchModifiedFilter?>(null) }
     var pickerMode by remember { mutableStateOf<SearchPickerAction?>(null) }
     var confirmDeleteOpen by remember { mutableStateOf(false) }
@@ -263,6 +269,20 @@ fun SearchScreen(
                             IconButton(onClick = { onQueryChange("") }) {
                                 Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_clear_search))
                             }
+                        }
+                        IconButton(
+                            onClick = { sortSheetOpen = true },
+                            modifier = Modifier.testTag("search_sort_button"),
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = stringResource(R.string.mf_sort_by),
+                                tint = if (state.sort != SearchSort.RELEVANCE) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                     },
                 )
@@ -436,6 +456,7 @@ fun SearchScreen(
                 state.modifiedFilter,
                 state.modifiedDateEpochMs,
                 state.extensionFilter,
+                state.sort,
             ) { LazyListState() }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -523,11 +544,16 @@ fun SearchScreen(
                                         HighlightedText(text = extension, spans = extensionSpans)
                                     }
                                 }
-                                val dateSuffix = if (state.modifiedFilter != SearchModifiedFilter.ANY) {
-                                    " · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
-                                } else ""
+                                val metaSuffix = when {
+                                    state.sort == SearchSort.SIZE_DESC || state.sort == SearchSort.SIZE_ASC ->
+                                        " · ${FormatUtils.formatBytes(item.sizeBytes)}"
+                                    state.sort == SearchSort.MODIFIED_DESC || state.sort == SearchSort.MODIFIED_ASC ||
+                                        state.modifiedFilter != SearchModifiedFilter.ANY ->
+                                        " · ${FormatUtils.formatDateOrTime(item.modifiedEpochMs)}"
+                                    else -> ""
+                                }
                                 Text(
-                                    text = "${if (item.isLocal) thisDeviceLabel else item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels, internalLabel)}$dateSuffix",
+                                    text = "${if (item.isLocal) thisDeviceLabel else item.nodeAlias} · ${FormatUtils.formatDisplayPath(item.path, rootLabels, internalLabel)}$metaSuffix",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -559,6 +585,55 @@ fun SearchScreen(
                 listState = resultsListState,
                 modifier = Modifier.align(Alignment.CenterEnd),
             )
+            }
+        }
+    }
+
+    if (sortSheetOpen) {
+        val sortOptions = listOf(
+            "Relevance" to SearchSort.RELEVANCE,
+            stringResource(R.string.mf_sort_newest) to SearchSort.MODIFIED_DESC,
+            stringResource(R.string.mf_sort_oldest) to SearchSort.MODIFIED_ASC,
+            stringResource(R.string.mf_sort_largest) to SearchSort.SIZE_DESC,
+            stringResource(R.string.mf_sort_smallest) to SearchSort.SIZE_ASC,
+            stringResource(R.string.mf_sort_name_az) to SearchSort.NAME_ASC,
+            stringResource(R.string.mf_sort_name_za) to SearchSort.NAME_DESC,
+        )
+        ModalBottomSheet(onDismissRequest = { sortSheetOpen = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    stringResource(R.string.mf_sort_by),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+                )
+                sortOptions.forEach { (label, option) ->
+                    val active = state.sort == option
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelectSort(option)
+                                sortSheetOpen = false
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        RadioButton(selected = active, onClick = null)
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
             }
         }
     }

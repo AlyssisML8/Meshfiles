@@ -382,6 +382,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSelectModifiedFilter = vm::setSearchModifiedFilter,
                 onExtensionFilterChange = vm::setSearchExtensionFilter,
                 onSelectMaxDepth = vm::setSearchMaxDepth,
+                onSelectSort = vm::setSearchSort,
                 onResetFilters = vm::resetSearchFilters,
                 onToggleSelect = vm::toggleSearchSelection,
                 onToggleSelectAll = vm::toggleSearchSelectAll,

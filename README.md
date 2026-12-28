@@ -88,4 +88,4 @@ Scan it in the app under **Home → Other storage → `+` → Scan QR code**.
 
 ## Note on External Providers
 
-Android's Storage Access Framework (SAF) restricts Termux to its home directory (blocking `/usr/bin`) and does not provide POSIX paths for indexing or Range streaming, so Termux/Drive SAF browsing is intentionally omitted. Rooted devices can inspect `/data/data` directly via **Settings → Advanced & root**.
+Android's Storage Access Framework (SAF) restricts Termux to its home directory (blocking `/usr/bin`) and does not provide POSIX paths for indexing or Range streaming, so SAF browsing is intentionally omitted.

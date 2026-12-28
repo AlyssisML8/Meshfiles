@@ -65,6 +65,16 @@ enum class SearchScope(val label: String) {
     FOLDER("Current folder"),
 }
 
+enum class SearchSort(val apiValue: String?) {
+    RELEVANCE(null),
+    MODIFIED_DESC("modified_desc"),
+    MODIFIED_ASC("modified_asc"),
+    SIZE_DESC("size_desc"),
+    SIZE_ASC("size_asc"),
+    NAME_ASC("name_asc"),
+    NAME_DESC("name_desc"),
+}
+
 enum class SortField(val label: String) {
     NAME("Name"),
     MODIFIED("Date"),

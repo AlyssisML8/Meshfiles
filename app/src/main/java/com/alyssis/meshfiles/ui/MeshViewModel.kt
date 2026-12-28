@@ -31,6 +31,7 @@ import com.alyssis.meshfiles.data.contracts.SearchModifiedFilter
 import com.alyssis.meshfiles.data.contracts.SearchRequest
 import com.alyssis.meshfiles.data.contracts.SearchResultState
 import com.alyssis.meshfiles.data.contracts.SearchScope
+import com.alyssis.meshfiles.data.contracts.SearchSort
 import com.alyssis.meshfiles.data.contracts.ServerStatus
 import com.alyssis.meshfiles.data.contracts.SharedRootConfig
 import com.alyssis.meshfiles.data.contracts.SortField
@@ -111,6 +112,7 @@ data class SearchUiState(
     val modifiedDateEpochMs: Long? = null,
     val extensionFilter: String = "",
     val maxDepth: Int? = null,
+    val sort: SearchSort = SearchSort.RELEVANCE,
     val result: SearchResultState = SearchResultState(),
     val selectedKeys: Set<String> = emptySet(),
 ) {
@@ -1755,6 +1757,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
+    fun setSearchSort(sort: SearchSort) {
+        _search.update { it.copy(sort = sort) }
+        runSearch()
+    }
+
     fun resetSearchFilters() {
         _search.update {
             it.copy(
@@ -1987,6 +1994,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 modifiedDateEpochMs = s.modifiedDateEpochMs,
                 extensions = SearchRequest.parseExtensionFilter(s.extensionFilter),
                 maxDepth = s.maxDepth,
+                sort = s.sort.apiValue,
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }

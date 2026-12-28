@@ -681,11 +681,27 @@ class RealSearchEngine(
         }
 
         val cappedLimit = request.limit.coerceIn(1, 10_000)
-        val orderedHits = if (request.sort.isNullOrBlank() || request.sort == "relevance") {
-            combined.sortedByDescending { it.score }.take(cappedLimit)
-        } else {
-            combined.take(cappedLimit)
-        }
+        val orderedHits = when (request.sort) {
+            "modified_desc" -> combined.sortedWith(
+                compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
+                    .thenBy { it.item.name.lowercase() },
+            )
+            "modified_asc" -> combined.sortedWith(
+                compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
+                    .thenBy { it.item.name.lowercase() },
+            )
+            "size_desc" -> combined.sortedWith(
+                compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
+                    .thenBy { it.item.name.lowercase() },
+            )
+            "size_asc" -> combined.sortedWith(
+                compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
+                    .thenBy { it.item.name.lowercase() },
+            )
+            "name_asc" -> combined.sortedBy { it.item.name.lowercase() }
+            "name_desc" -> combined.sortedByDescending { it.item.name.lowercase() }
+            else -> combined.sortedByDescending { it.score }
+        }.take(cappedLimit)
 
         SearchResultState(
             query = request.query,
