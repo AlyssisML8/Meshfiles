@@ -1122,3 +1122,58 @@ private fun VerticalFastScrollbarCore(
         }
     }
 }
+
+@Composable
+fun CompressZipDialog(
+    defaultName: String,
+    excludedCount: Int = 0,
+    onDismiss: () -> Unit,
+    onConfirm: (archiveName: String, excludeRegex: String?) -> Unit,
+) {
+    var archiveName by remember { mutableStateOf(defaultName) }
+    var excludeRegex by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.mf_compress_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = archiveName,
+                    onValueChange = { archiveName = it },
+                    label = { Text(stringResource(R.string.mf_archive_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = excludeRegex,
+                    onValueChange = { excludeRegex = it },
+                    label = { Text("Exclude pattern (regex, optional)") },
+                    placeholder = { Text("\\.(tmp|log)$") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (excludedCount > 0) {
+                    Text(
+                        text = "$excludedCount excluded ${if (excludedCount == 1) "item" else "items"} from selected folders will be skipped.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) } },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        archiveName.trim(),
+                        excludeRegex.trim().takeIf { it.isNotEmpty() },
+                    )
+                },
+                enabled = archiveName.trim().isNotEmpty(),
+            ) {
+                Text(stringResource(R.string.mf_compress))
+            }
+        },
+    )
+}

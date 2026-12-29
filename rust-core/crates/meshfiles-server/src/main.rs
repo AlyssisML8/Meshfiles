@@ -75,6 +75,7 @@ struct FileConfig {
     allow_non_tailscale_lan: Option<bool>,
     max_index_entries: Option<usize>,
     reindex_interval_secs: Option<u64>,
+    excluded_paths: Option<Vec<String>>,
 }
 
 fn parse_root(spec: &str, idx: usize) -> SharedRoot {
@@ -199,6 +200,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .reindex_interval
         .or_else(|| file_cfg.as_ref().and_then(|c| c.reindex_interval_secs))
         .unwrap_or(120);
+    let excluded_paths = file_cfg
+        .as_ref()
+        .and_then(|c| c.excluded_paths.clone())
+        .unwrap_or_default();
 
     let shared_roots = if !args.roots.is_empty() {
         args.roots
@@ -227,6 +232,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         share_root_with_peers: false,
         allow_non_tailscale_lan,
         max_index_entries,
+        excluded_paths,
     };
 
     let mut running = start_server(cfg).await?;

@@ -18,6 +18,8 @@ import com.alyssis.meshfiles.data.contracts.AppSettings
 import com.alyssis.meshfiles.data.contracts.CacheSummary
 import com.alyssis.meshfiles.data.contracts.CacheTier
 import com.alyssis.meshfiles.data.contracts.CategoryStat
+import com.alyssis.meshfiles.data.contracts.DateFilterDirection
+import com.alyssis.meshfiles.data.contracts.DateFilterUnit
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HomeCategory
 import com.alyssis.meshfiles.data.contracts.MediaCategory
@@ -94,10 +96,24 @@ data class BrowseUiState(
     val selectedKeys: Set<String> = emptySet(),
     /** Selected FileItems remembered across subfolders (regular folders and archives). */
     val selectedItemsByKey: Map<String, FileItem> = emptyMap(),
+    /** Descendant keys deselected while inside an ancestor selected folder. */
+    val excludedSelectionKeys: Set<String> = emptySet(),
     val pendingScrollToKey: String? = null,
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
     val isInArchive: Boolean get() = archivePath != null
+
+    fun isKeySelected(key: String, itemPath: String, nodeId: String): Boolean {
+        if (key in excludedSelectionKeys) return false
+        if (key in selectedKeys) return true
+        val prefix = "$nodeId::"
+        return selectedItemsByKey.values.any { anc ->
+            anc.isDirectory && anc.nodeId == nodeId && itemPath.startsWith("${anc.path}/") &&
+                !excludedSelectionKeys.any { ex ->
+                    ex.startsWith(prefix) && itemPath.startsWith("${ex.removePrefix(prefix)}/")
+                }
+        }
+    }
 }
 
 data class SearchUiState(
@@ -107,16 +123,34 @@ data class SearchUiState(
     val caseSensitive: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
     val locationLabel: String = "",
+    val searchFolderOverride: String? = null,
     val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
     val modifiedFilter: SearchModifiedFilter = SearchModifiedFilter.ANY,
     val modifiedDateEpochMs: Long? = null,
+    val modifiedTimeMinutes: Int? = null,
+    val dateDirection: DateFilterDirection = DateFilterDirection.LAST,
+    val dateAmount: Int? = null,
+    val dateUnit: DateFilterUnit = DateFilterUnit.DAYS,
     val extensionFilter: String = "",
+    val noExtension: Boolean = false,
+    val excludeQuery: String = "",
+    val excludeExtensionFilter: String = "",
     val maxDepth: Int? = null,
     val sort: SearchSort = SearchSort.RELEVANCE,
     val result: SearchResultState = SearchResultState(),
     val selectedKeys: Set<String> = emptySet(),
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
+
+    val hasSearchCriteria: Boolean
+        get() = query.isNotBlank() ||
+            entryFilter != SearchEntryFilter.ALL ||
+            modifiedFilter != SearchModifiedFilter.ANY ||
+            extensionFilter.isNotBlank() ||
+            noExtension ||
+            excludeQuery.isNotBlank() ||
+            excludeExtensionFilter.isNotBlank() ||
+            maxDepth != null
 
     val activeFilterCount: Int
         get() {
@@ -125,6 +159,9 @@ data class SearchUiState(
             if (entryFilter != SearchEntryFilter.ALL) count++
             if (modifiedFilter != SearchModifiedFilter.ANY) count++
             if (extensionFilter.isNotBlank()) count++
+            if (noExtension) count++
+            if (excludeQuery.isNotBlank()) count++
+            if (excludeExtensionFilter.isNotBlank()) count++
             if (maxDepth != null) count++
             return count
         }
@@ -329,6 +366,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshLocalPairing()
         refreshRemovableStorage()
+        pruneExpiredTrash()
         viewModelScope.launch {
             val shouldStartServer = withContext(Dispatchers.IO) {
                 settings.value.serverEnabled && !container.rustLocalServer.isRunning()
@@ -593,6 +631,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
         _categoryStats.value = stats
 
+        val allowedCats = settings.value.recentCategories
+        val maxAgeDays = settings.value.recentMaxAgeDays.coerceIn(1, 365)
+        if (allowedCats.isEmpty()) {
+            _recentFiles.value = emptyList()
+            return
+        }
         val recentRes = container.searchEngine.search(
             SearchRequest(
                 query = "",
@@ -600,10 +644,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 scope = SearchScope.DEVICE,
                 nodeId = local.id,
                 entryFilter = SearchEntryFilter.FILES,
-                modifiedFilter = SearchModifiedFilter.LAST_7_DAYS,
+                modifiedFilter = SearchModifiedFilter.RELATIVE,
+                dateDirection = com.alyssis.meshfiles.data.contracts.DateFilterDirection.LAST,
+                dateAmount = maxAgeDays,
+                dateUnit = com.alyssis.meshfiles.data.contracts.DateFilterUnit.DAYS,
                 sort = "modified_desc",
                 includeHidden = includeHidden,
-                limit = 20,
+                limit = 40,
             ),
             local,
             "",
@@ -611,7 +658,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (recentRes.error == null) {
             _recentFiles.value = recentRes.hits
                 .map { it.item }
-                .filter { !it.isDirectory }
+                .filter { !it.isDirectory && it.category in allowedCats }
                 .sortedByDescending { it.modifiedEpochMs }
                 .take(10)
         }
@@ -778,6 +825,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun onAppResumed() {
         refreshRemovableStorage()
+        pruneExpiredTrash()
         val local = nodes.value.firstOrNull { it.isLocal } ?: return
         viewModelScope.launch {
             refreshHomeInsights(waitForIndex = true)
@@ -1144,10 +1192,13 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    fun compressSelectedToZip(archiveName: String) {
+    fun compressSelectedToZip(archiveName: String, excludeRegex: String? = null) {
         val node = activeNode() ?: return
         val items = selectedItems()
         if (items.isEmpty() || _browse.value.isInArchive) return
+        val excludedPaths = _browse.value.excludedSelectionKeys
+            .filter { it.startsWith("${node.id}::") }
+            .map { it.removePrefix("${node.id}::") }
         val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
         val parent = _browse.value.currentPath
         if (parent.isBlank()) {
@@ -1161,7 +1212,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             title = "Compressing to $cleanName",
             detail = "${FormatUtils.plural(items.size, "item")}…",
             work = {
-                container.storageEngine.compressToZip(node, items, destZip).getOrThrow()
+                container.storageEngine.compressToZip(node, items, destZip, excludedPaths, excludeRegex).getOrThrow()
                 items.size
             },
             onFinished = { summary ->
@@ -1175,7 +1226,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         )
     }
 
-    fun compressSearchSelectedToZip(archiveName: String) {
+    fun compressSearchSelectedToZip(archiveName: String, excludeRegex: String? = null) {
         val items = selectedSearchItems()
         val node = items.map { it.nodeId }.distinct().singleOrNull()?.let(::nodeById) ?: return
         val firstParent = items.firstOrNull()?.path?.substringBeforeLast('/', "") ?: ""
@@ -1190,7 +1241,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             title = "Compressing to $cleanName",
             detail = "${FormatUtils.plural(items.size, "item")}…",
             work = {
-                container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName").getOrThrow()
+                container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName", emptyList(), excludeRegex).getOrThrow()
                 items.size
             },
             onFinished = { summary ->
@@ -1237,28 +1288,69 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun toggleSelection(item: FileItem) {
         _browse.update { b ->
-            val removing = b.selectedKeys.contains(item.key)
-            val nextKeys = if (removing) b.selectedKeys - item.key else b.selectedKeys + item.key
-            val nextItems = if (removing) {
-                b.selectedItemsByKey - item.key
-            } else {
-                b.selectedItemsByKey + (item.key to item)
+            val hasSelectedAncestor = b.selectedItemsByKey.values.any { anc ->
+                anc.isDirectory && anc.nodeId == item.nodeId && item.path.startsWith("${anc.path}/")
             }
-            b.copy(selectedKeys = nextKeys, selectedItemsByKey = nextItems)
+            if (hasSelectedAncestor) {
+                val nextEx = if (item.key in b.excludedSelectionKeys) {
+                    b.excludedSelectionKeys - item.key
+                } else {
+                    b.excludedSelectionKeys + item.key
+                }
+                return@update b.copy(excludedSelectionKeys = nextEx)
+            }
+
+            val removing = b.selectedKeys.contains(item.key)
+            if (removing) {
+                val nextEx = b.excludedSelectionKeys.filterNot { ex ->
+                    ex.startsWith("${item.nodeId}::${item.path}/")
+                }.toSet()
+                b.copy(
+                    selectedKeys = b.selectedKeys - item.key,
+                    selectedItemsByKey = b.selectedItemsByKey - item.key,
+                    excludedSelectionKeys = nextEx,
+                )
+            } else {
+                // Selecting a folder absorbs any previously selected descendants inside it.
+                val absorbedKeys = if (item.isDirectory) {
+                    b.selectedItemsByKey.values
+                        .filter { it.nodeId == item.nodeId && it.path.startsWith("${item.path}/") }
+                        .map { it.key }
+                        .toSet()
+                } else emptySet()
+                val nextEx = if (item.isDirectory) {
+                    b.excludedSelectionKeys.filterNot { ex ->
+                        ex == item.key || ex.startsWith("${item.nodeId}::${item.path}/")
+                    }.toSet()
+                } else b.excludedSelectionKeys
+                b.copy(
+                    selectedKeys = (b.selectedKeys - absorbedKeys) + item.key,
+                    selectedItemsByKey = (b.selectedItemsByKey - absorbedKeys) + (item.key to item),
+                    excludedSelectionKeys = nextEx,
+                )
+            }
         }
     }
 
     fun selectAll() {
         _browse.update { b ->
+            val currentKeys = b.entries.map { it.key }.toSet()
             b.copy(
-                selectedKeys = b.selectedKeys + b.entries.map { it.key },
+                selectedKeys = b.selectedKeys + currentKeys,
                 selectedItemsByKey = b.selectedItemsByKey + b.entries.associateBy { it.key },
+                excludedSelectionKeys = b.excludedSelectionKeys - currentKeys,
             )
         }
     }
 
     fun clearSelection() {
-        _browse.update { it.copy(selectedKeys = emptySet(), selectedItemsByKey = emptyMap()) }
+        _browse.update {
+            it.copy(
+                selectedKeys = emptySet(),
+                selectedItemsByKey = emptyMap(),
+                excludedSelectionKeys = emptySet(),
+            )
+        }
     }
 
     fun clearPendingScroll() {
@@ -1661,9 +1753,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         return if (formatted.startsWith("/")) "$nodeName $formatted" else "$nodeName / $formatted"
     }
 
-    private fun computeSearchLocationLabel(scope: SearchScope): String {
+    private fun computeSearchLocationLabel(scope: SearchScope, folderOverride: String? = null): String {
         val node = activeNode()
-        val curPath = _browse.value.currentPath
+        val curPath = folderOverride ?: _browse.value.currentPath
         return when (scope) {
             SearchScope.ALL -> container.appContext.getString(R.string.mf_all_online_devices)
             SearchScope.DEVICE -> displayNodeLabel(node)
@@ -1679,6 +1771,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             caseSensitive = st.defaultSearchCaseSensitive,
             scope = defaultScope,
             entryFilter = presetEntryFilter,
+            searchFolderOverride = null,
             locationLabel = computeSearchLocationLabel(defaultScope),
         )
         runSearch()
@@ -1732,16 +1825,48 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setSearchScope(scope: SearchScope) {
-        _search.update { it.copy(scope = scope, locationLabel = computeSearchLocationLabel(scope)) }
+        _search.update {
+            val override = if (scope == SearchScope.FOLDER) it.searchFolderOverride else null
+            it.copy(
+                scope = scope,
+                searchFolderOverride = override,
+                locationLabel = computeSearchLocationLabel(scope, override),
+            )
+        }
+        runSearch()
+    }
+
+    fun navigateIntoFolderInSearch(item: FileItem) {
+        if (!item.isDirectory) return
+        val node = nodeById(item.nodeId)
+        _search.update {
+            it.copy(
+                scope = SearchScope.FOLDER,
+                searchFolderOverride = item.path,
+                locationLabel = formatPathDisplay(node, item.path),
+                selectedKeys = emptySet(),
+            )
+        }
         runSearch()
     }
 
     fun setSearchEntryFilter(filter: SearchEntryFilter) {
-        _search.update { it.copy(entryFilter = filter) }
+        _search.update {
+            val clearExt = filter == SearchEntryFilter.FOLDERS
+            it.copy(
+                entryFilter = filter,
+                extensionFilter = if (clearExt) "" else it.extensionFilter,
+                noExtension = if (clearExt) false else it.noExtension,
+            )
+        }
         runSearch()
     }
 
-    fun setSearchModifiedFilter(filter: SearchModifiedFilter, dateEpochMs: Long? = null) {
+    fun setSearchModifiedFilter(
+        filter: SearchModifiedFilter,
+        dateEpochMs: Long? = null,
+        timeMinutes: Int? = null,
+    ) {
         _search.update {
             it.copy(
                 modifiedFilter = filter,
@@ -1749,6 +1874,26 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     SearchModifiedFilter.BEFORE_DATE, SearchModifiedFilter.AFTER_DATE -> dateEpochMs
                     else -> null
                 },
+                modifiedTimeMinutes = when (filter) {
+                    SearchModifiedFilter.BEFORE_DATE, SearchModifiedFilter.AFTER_DATE -> timeMinutes
+                    else -> null
+                },
+                dateAmount = if (filter == SearchModifiedFilter.RELATIVE) it.dateAmount ?: 7 else null,
+            )
+        }
+        runSearch()
+    }
+
+    fun setSearchRelativeDateFilter(direction: DateFilterDirection, amount: Int?, unit: DateFilterUnit) {
+        _search.update {
+            val validAmt = amount?.takeIf { a -> a > 0 }
+            it.copy(
+                modifiedFilter = if (validAmt != null) SearchModifiedFilter.RELATIVE else SearchModifiedFilter.ANY,
+                dateDirection = direction,
+                dateAmount = validAmt,
+                dateUnit = unit,
+                modifiedDateEpochMs = null,
+                modifiedTimeMinutes = null,
             )
         }
         runSearch()
@@ -1756,6 +1901,27 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setSearchExtensionFilter(ext: String) {
         _search.update { it.copy(extensionFilter = ext) }
+        runSearch()
+    }
+
+    fun toggleSearchNoExtension() {
+        _search.update {
+            val next = !it.noExtension
+            it.copy(
+                noExtension = next,
+                entryFilter = if (next && it.entryFilter == SearchEntryFilter.FOLDERS) SearchEntryFilter.FILES else it.entryFilter,
+            )
+        }
+        runSearch()
+    }
+
+    fun setSearchExcludeQuery(raw: String) {
+        _search.update { it.copy(excludeQuery = raw) }
+        runSearch()
+    }
+
+    fun setSearchExcludeExtensionFilter(raw: String) {
+        _search.update { it.copy(excludeExtensionFilter = raw) }
         runSearch()
     }
 
@@ -1773,10 +1939,19 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _search.update {
             it.copy(
                 scope = SearchScope.ALL,
+                searchFolderOverride = null,
+                locationLabel = computeSearchLocationLabel(SearchScope.ALL),
                 entryFilter = SearchEntryFilter.ALL,
                 modifiedFilter = SearchModifiedFilter.ANY,
                 modifiedDateEpochMs = null,
+                modifiedTimeMinutes = null,
+                dateDirection = DateFilterDirection.LAST,
+                dateAmount = null,
+                dateUnit = DateFilterUnit.DAYS,
                 extensionFilter = "",
+                noExtension = false,
+                excludeQuery = "",
+                excludeExtensionFilter = "",
                 maxDepth = null,
             )
         }
@@ -1982,12 +2157,36 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun runSearch() {
         searchJob?.cancel()
+        val s0 = _search.value
+        // Stop listing all files when there is no search query and no narrowing filter.
+        if (!s0.hasSearchCriteria) {
+            _search.update {
+                it.copy(
+                    result = SearchResultState(query = s0.query),
+                    selectedKeys = emptySet(),
+                )
+            }
+            return
+        }
         searchJob = viewModelScope.launch {
-            val s0 = _search.value
+            val folderPrefix = if (s0.scope == SearchScope.FOLDER) {
+                s0.searchFolderOverride ?: _browse.value.currentPath
+            } else {
+                _browse.value.currentPath
+            }
             val isRootLive = s0.scope == SearchScope.FOLDER &&
-                (_browse.value.currentPath == "root" || _browse.value.currentPath.startsWith("root/"))
+                (folderPrefix == "root" || folderPrefix.startsWith("root/"))
             delay(if (isRootLive) 250 else 80)
             val s = _search.value
+            if (!s.hasSearchCriteria) {
+                _search.update { it.copy(result = SearchResultState(query = s.query), selectedKeys = emptySet()) }
+                return@launch
+            }
+            val activePrefix = if (s.scope == SearchScope.FOLDER) {
+                s.searchFolderOverride ?: _browse.value.currentPath
+            } else {
+                _browse.value.currentPath
+            }
             val node = activeNode()
             val req = SearchRequest(
                 query = s.query,
@@ -1995,17 +2194,24 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 caseSensitive = s.caseSensitive,
                 scope = s.scope,
                 nodeId = node?.id,
-                folderPrefix = _browse.value.currentPath,
+                folderPrefix = activePrefix,
                 entryFilter = s.entryFilter,
                 modifiedFilter = s.modifiedFilter,
                 modifiedDateEpochMs = s.modifiedDateEpochMs,
+                modifiedTimeMinutes = s.modifiedTimeMinutes,
+                dateDirection = s.dateDirection,
+                dateAmount = s.dateAmount,
+                dateUnit = s.dateUnit,
                 extensions = SearchRequest.parseExtensionFilter(s.extensionFilter),
+                excludeQuery = s.excludeQuery,
+                excludeExtensions = SearchRequest.parseExtensionFilter(s.excludeExtensionFilter),
+                noExtension = s.noExtension,
                 maxDepth = s.maxDepth,
                 sort = s.sort.apiValue,
                 includeHidden = settings.value.showHiddenFiles,
             )
             _search.update { it.copy(result = it.result.copy(isSearching = true)) }
-            val result = container.searchEngine.search(req, node, _browse.value.currentPath)
+            val result = container.searchEngine.search(req, node, activePrefix)
             val validKeys = result.hits.mapTo(HashSet()) { it.item.key }
             _search.update { state ->
                 state.copy(
@@ -2100,14 +2306,57 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         openLocalFileExternally(context, file, item.mimeType, item.name)
     }
 
+    private fun stageFileWithNameIfNeeded(context: Context, file: File, displayName: String): File {
+        // Remote TwoTierDiskCache stores files under SHA-256 names with no extension,
+        // which prevents target apps from detecting the file type. Stage a named copy.
+        val cacheBase = File(context.cacheDir, "meshfiles_cache")
+        val insideHashCache = runCatching { file.canonicalPath.startsWith(cacheBase.canonicalPath) }.getOrDefault(false)
+        if (!insideHashCache && file.name.contains('.')) return file
+        val safeName = displayName.substringAfterLast('/').ifBlank { file.name }
+        if (safeName == file.name && !insideHashCache) return file
+        return runCatching {
+            val stageDir = File(context.cacheDir, "share_stage").apply { mkdirs() }
+            val staged = File(stageDir, safeName)
+            if (staged.exists()) staged.delete()
+            file.inputStream().use { input ->
+                staged.outputStream().buffered(64 * 1024).use { output -> input.copyTo(output) }
+            }
+            staged
+        }.getOrDefault(file)
+    }
+
+    private fun resolveShareMime(displayName: String, rawMime: String): String {
+        val clean = rawMime.trim().lowercase()
+        if (clean.isNotEmpty() && clean != "application/octet-stream" && !clean.startsWith("inode/")) {
+            return clean
+        }
+        val ext = displayName.substringAfterLast('.', "").lowercase()
+        if (ext.isNotEmpty()) {
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+        }
+        return "*/*"
+    }
+
     private fun openLocalFileExternally(context: Context, file: File, mimeType: String, displayName: String) {
+        val target = stageFileWithNameIfNeeded(context, file, displayName)
+        val uri = try {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+        } catch (e: IllegalArgumentException) {
+            Log.e("MeshFilesShare", "FileProvider rejected path: ${target.absolutePath}", e)
+            showMessage("Cannot share this storage location yet (missing file_paths.xml entry)")
+            return
+        }
+        val resolvedMime = resolveShareMime(displayName, mimeType)
         runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType.ifBlank { "*/*" })
+                setDataAndType(uri, resolvedMime)
+                clipData = ClipData.newRawUri(displayName, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, "Open $displayName"))
+            val chooser = Intent.createChooser(intent, "Open $displayName").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(chooser)
         }.onFailure {
             showMessage("No app available to open this file")
         }
@@ -2331,6 +2580,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         container.updateSettings { it.copy(defaultSearchMode = mode) }
     }
 
+    fun setDefaultSearchCaseSensitive(enabled: Boolean) {
+        container.updateSettings { it.copy(defaultSearchCaseSensitive = enabled) }
+    }
+
     fun dismissRootDeniedDialog() {
         _rootDeniedDialog.value = false
     }
@@ -2409,10 +2662,91 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val cleanLabel = label.trim()
         val cleanPath = path.trim()
         if (cleanLabel.isEmpty() || cleanPath.isEmpty()) return
-        val id = cleanLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "root" }
+        val baseId = cleanLabel.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "root" }
+        val existingIds = sharedRoots.value.map { it.id }.toSet()
+        var id = baseId
+        var n = 2
+        while (id in existingIds) { id = "${baseId}_$n"; n++ }
         container.updateSharedRoots(sharedRoots.value + SharedRootConfig(id, cleanLabel, cleanPath, true))
         viewModelScope.launch { container.searchEngine.rebuildLocalIndex() }
         showMessage("Added shared folder $cleanLabel")
+    }
+
+    fun updateSharedRoot(id: String, label: String, path: String, readOnly: Boolean) {
+        val cleanLabel = label.trim()
+        val cleanPath = path.trim()
+        if (cleanLabel.isEmpty() || cleanPath.isEmpty()) return
+        val next = sharedRoots.value.map {
+            if (it.id == id) it.copy(label = cleanLabel, path = cleanPath, readOnly = readOnly) else it
+        }
+        container.updateSharedRoots(next)
+        viewModelScope.launch { container.searchEngine.rebuildLocalIndex() }
+        showMessage("Updated $cleanLabel")
+    }
+
+    fun removeSharedRoot(id: String) {
+        val target = sharedRoots.value.firstOrNull { it.id == id } ?: return
+        val next = sharedRoots.value.filterNot { it.id == id }
+        container.updateSharedRoots(next)
+        viewModelScope.launch { container.searchEngine.rebuildLocalIndex() }
+        showMessage("Removed ${target.label}")
+    }
+
+    fun setTrashRetentionDays(days: Int) {
+        container.updateSettings { it.copy(trashRetentionDays = days.coerceAtLeast(0)) }
+        pruneExpiredTrash()
+    }
+
+    fun pruneExpiredTrash() {
+        val days = settings.value.trashRetentionDays
+        if (days <= 0) return
+        val cutoff = System.currentTimeMillis() - days.toLong() * 24L * 60L * 60L * 1000L
+        val expired = _trashItems.value.filter { it.deletedAtEpochMs in 1..cutoff }
+        if (expired.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val remaining = _trashItems.value.toMutableList()
+            expired.forEach { t ->
+                runCatching { container.rustLocalServer.deleteLocal(t.trashDirPath) }
+                remaining.removeAll { it.id == t.id }
+            }
+            saveTrashList(remaining)
+        }
+    }
+
+    fun addExcludedIndexPath(path: String) {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isEmpty()) return
+        val cur = settings.value.excludedIndexPaths
+        if (clean in cur) return
+        container.updateSettings { it.copy(excludedIndexPaths = cur + clean) }
+        viewModelScope.launch {
+            container.searchEngine.rebuildLocalIndex()
+            refreshHomeInsights(waitForIndex = true)
+        }
+        showMessage("Excluded from indexing")
+    }
+
+    fun removeExcludedIndexPath(path: String) {
+        val next = settings.value.excludedIndexPaths.filterNot { it == path }
+        container.updateSettings { it.copy(excludedIndexPaths = next) }
+        viewModelScope.launch {
+            container.searchEngine.rebuildLocalIndex()
+            refreshHomeInsights(waitForIndex = true)
+        }
+    }
+
+    fun setRecentCategories(categories: Set<MediaCategory>) {
+        container.updateSettings { it.copy(recentCategories = categories) }
+        refreshHomeInsights()
+    }
+
+    fun setRecentMaxAgeDays(days: Int) {
+        container.updateSettings { it.copy(recentMaxAgeDays = days.coerceIn(1, 365)) }
+        refreshHomeInsights()
+    }
+
+    fun setCompactSearchFilters(enabled: Boolean) {
+        container.updateSettings { it.copy(compactSearchFilters = enabled) }
     }
 
     private fun applySort(items: List<FileItem>, field: SortField, asc: Boolean): List<FileItem> {

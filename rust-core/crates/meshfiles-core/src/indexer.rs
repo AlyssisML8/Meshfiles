@@ -18,8 +18,8 @@ use crate::security::{
     is_android_duplicate_mount, is_virtual_kernel_path, load_virtual_mount_points,
 };
 use crate::types::{
-    FileEntry, FileKind, HighlightSpan, MediaCategory, ModifiedDatePreset, SearchHit, SearchMode,
-    SearchQuery, SearchResponse, SearchScope, SharedRoot,
+    classify_file_path, FileEntry, FileKind, HighlightSpan, MediaCategory, ModifiedDatePreset,
+    SearchHit, SearchMode, SearchQuery, SearchResponse, SearchScope, SharedRoot,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -414,6 +414,7 @@ pub struct FileIndexer {
     rebuilding: Arc<AtomicBool>,
     max_entries: usize,
     skip_root_scan: bool,
+    excluded_paths: Arc<Vec<String>>,
     /// Whether the current index generation was capped at `max_entries`.
     truncated: Arc<AtomicBool>,
 }
@@ -434,6 +435,16 @@ impl FileIndexer {
         max_entries: usize,
         skip_root_scan: bool,
     ) -> Self {
+        Self::with_options_and_excludes(roots, state_dir, max_entries, skip_root_scan, Vec::new())
+    }
+
+    pub fn with_options_and_excludes(
+        roots: Vec<SharedRoot>,
+        state_dir: impl AsRef<Path>,
+        max_entries: usize,
+        skip_root_scan: bool,
+        excluded_paths: Vec<String>,
+    ) -> Self {
         let snapshot_path = state_dir.as_ref().join("index.snapshot.zst");
         let deduped = deduplicate_roots(&roots);
         Self {
@@ -445,12 +456,17 @@ impl FileIndexer {
             rebuilding: Arc::new(AtomicBool::new(false)),
             max_entries,
             skip_root_scan,
+            excluded_paths: Arc::new(excluded_paths),
             truncated: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn skip_root_scan(&self) -> bool {
         self.skip_root_scan
+    }
+
+    pub fn excluded_paths(&self) -> Vec<String> {
+        (*self.excluded_paths).clone()
     }
 
     pub fn roots(&self) -> Vec<SharedRoot> {
@@ -655,7 +671,7 @@ impl FileIndexer {
             return;
         }
         for entry in &mut entries {
-            if entry.kind == FileKind::File {
+            if entry.kind == FileKind::File && !entry.name.to_ascii_lowercase().ends_with(".ts") {
                 entry.category = MediaCategory::from_name_and_mime(&entry.name, &entry.mime_type);
             }
         }
@@ -673,7 +689,7 @@ impl FileIndexer {
 
     async fn install(&self, mut entries: Vec<FileEntry>, version: u64, truncated: bool) {
         for entry in &mut entries {
-            if entry.kind == FileKind::File {
+            if entry.kind == FileKind::File && !entry.name.to_ascii_lowercase().ends_with(".ts") {
                 entry.category = MediaCategory::from_name_and_mime(&entry.name, &entry.mime_type);
             }
         }
@@ -690,8 +706,9 @@ impl FileIndexer {
         let roots = self.roots.clone();
         let max_entries = self.max_entries;
         let skip_root_scan = self.skip_root_scan;
+        let excluded_paths = self.excluded_paths.clone();
         let (scanned, scanned_truncated) =
-            tokio::task::spawn_blocking(move || scan_roots(&roots, max_entries, skip_root_scan))
+            tokio::task::spawn_blocking(move || scan_roots(&roots, max_entries, skip_root_scan, &excluded_paths))
                 .await
                 .map_err(|e| MeshError::Server(e.to_string()))?;
         let built = tokio::task::spawn_blocking(move || Arc::new(Index::new(scanned)))
@@ -912,6 +929,34 @@ pub(crate) fn search_entries_with_removed(
         .filter(|s| !s.is_empty())
         .map(|s| format!(".{s}"))
         .collect();
+    let exclude_ext_suffixes: Vec<String> = query
+        .exclude_extensions
+        .iter()
+        .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(".{s}"))
+        .collect();
+    let exclude_raw = query.exclude.as_deref().map(str::trim).unwrap_or("");
+    let exclude_regex = if query.mode == SearchMode::Regex && !exclude_raw.is_empty() {
+        Some(
+            RegexBuilder::new(exclude_raw)
+                .case_insensitive(!query.case_sensitive)
+                .build()
+                .map_err(|e| MeshError::InvalidRegex(format!("exclude regex: {e}")))?,
+        )
+    } else {
+        None
+    };
+    let exclude_terms: Vec<String> = if query.mode != SearchMode::Regex && !exclude_raw.is_empty() {
+        exclude_raw
+            .split([',', ' '])
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| if query.case_sensitive { s.to_string() } else { s.to_lowercase() })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let passes = |i: usize| -> bool {
         if removed.is_some_and(|r| r.contains(&i)) {
@@ -941,10 +986,33 @@ pub(crate) fn search_entries_with_removed(
                 return false;
             }
         }
-        if !ext_suffixes.is_empty()
-            && (e.kind == FileKind::Directory || !ext_suffixes.iter().any(|s| lower[i].ends_with(s.as_str())))
+        let has_ext_filter = !ext_suffixes.is_empty() || query.no_extension;
+        if has_ext_filter {
+            if e.kind == FileKind::Directory {
+                return false;
+            }
+            let ext_ok = ext_suffixes.iter().any(|s| lower[i].ends_with(s.as_str()));
+            let no_ext_ok = query.no_extension && has_no_extension(&e.name);
+            if !ext_ok && !no_ext_ok {
+                return false;
+            }
+        }
+        if !exclude_ext_suffixes.is_empty()
+            && e.kind == FileKind::File
+            && exclude_ext_suffixes.iter().any(|s| lower[i].ends_with(s.as_str()))
         {
             return false;
+        }
+        if let Some(re) = &exclude_regex {
+            if re.is_match(&e.name) {
+                return false;
+            }
+        }
+        if !exclude_terms.is_empty() {
+            let hay = if query.case_sensitive { e.name.as_str() } else { lower[i].as_str() };
+            if exclude_terms.iter().any(|t| hay.contains(t.as_str())) {
+                return false;
+            }
         }
         if let (Some(prefix), Some(prefix_slash)) = (&folder_prefix, &folder_prefix_slash) {
             if e.path != *prefix && !e.path.starts_with(prefix_slash.as_str()) {
@@ -998,16 +1066,45 @@ pub(crate) fn search_entries_with_removed(
             }
             SearchMode::Fuzzy => {
                 let pattern = fuzzy_pattern.as_ref().expect("pattern built above");
+                let q_chars: Vec<char> = if query.case_sensitive {
+                    q.chars().collect()
+                } else {
+                    needle_low.chars().collect()
+                };
+                let max_dist = max_levenshtein_distance(q_chars.len());
                 (0..entries.len())
                     .into_par_iter()
                     .map_init(
-                        || (Matcher::new(Config::DEFAULT), Vec::<char>::new()),
-                        |(matcher, buf), i| {
+                        || (Matcher::new(Config::DEFAULT), Vec::<char>::new(), Vec::<char>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new(), Vec::<usize>::new()),
+                        |(matcher, utf_buf, hay_chars, prev, curr, prev_start, curr_start), i| {
                             if !passes(i) {
                                 return None;
                             }
-                            let hay = Utf32Str::new(&entries[i].name, buf);
-                            pattern.score(hay, matcher).map(|s| (i, s as i64))
+                            let hay_str = if query.case_sensitive {
+                                entries[i].name.as_str()
+                            } else {
+                                lower[i].as_str()
+                            };
+                            if let Some((dist, _s, _e)) = best_levenshtein_substring(
+                                &q_chars,
+                                hay_str,
+                                max_dist,
+                                hay_chars,
+                                prev,
+                                curr,
+                                prev_start,
+                                curr_start,
+                            ) {
+                                let len_pen = (entries[i].name.len() as i64).min(300);
+                                return Some((i, 2000 - (dist as i64) * 350 - len_pen));
+                            }
+                            // Fallback: initialism match via word/CamelCase initials (+ nucleo score sanity).
+                            if q_chars.len() >= 2 && match_initialism(&entries[i].name, &q_chars, query.case_sensitive).is_some() {
+                                let hay = Utf32Str::new(&entries[i].name, utf_buf);
+                                let bonus = pattern.score(hay, matcher).unwrap_or(1) as i64;
+                                return Some((i, 700 + bonus.min(200) - (entries[i].name.len() as i64).min(150)));
+                            }
+                            None
                         },
                     )
                     .flatten()
@@ -1079,13 +1176,31 @@ pub(crate) fn search_entries_with_removed(
                         })
                         .unwrap_or_default(),
                     SearchMode::Fuzzy => {
-                        idx_buf.clear();
-                        let hay = Utf32Str::new(&entry.name, &mut char_buf);
-                        fuzzy_pattern
-                            .as_ref()
-                            .and_then(|p| p.indices(hay, &mut matcher, &mut idx_buf))
-                            .map(|_| collapse_indices_to_spans(&idx_buf))
-                            .unwrap_or_default()
+                        let q_chars: Vec<char> = if query.case_sensitive {
+                            q.chars().collect()
+                        } else {
+                            needle_low.chars().collect()
+                        };
+                        let hay_str = if query.case_sensitive {
+                            entry.name.clone()
+                        } else {
+                            lower[i].clone()
+                        };
+                        let max_dist = max_levenshtein_distance(q_chars.len());
+                        let (mut hc, mut p, mut c, mut ps, mut cs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                        if let Some((_d, s, e)) = best_levenshtein_substring(&q_chars, &hay_str, max_dist, &mut hc, &mut p, &mut c, &mut ps, &mut cs) {
+                            vec![HighlightSpan { start: s, end: e }]
+                        } else if let Some(indices) = match_initialism(&entry.name, &q_chars, query.case_sensitive) {
+                            collapse_indices_to_spans(&indices)
+                        } else {
+                            idx_buf.clear();
+                            let hay = Utf32Str::new(&entry.name, &mut char_buf);
+                            fuzzy_pattern
+                                .as_ref()
+                                .and_then(|pat| pat.indices(hay, &mut matcher, &mut idx_buf))
+                                .map(|_| collapse_indices_to_spans(&idx_buf))
+                                .unwrap_or_default()
+                        }
                     }
                 }
             };
@@ -1104,7 +1219,31 @@ pub(crate) fn search_entries_with_removed(
     Ok((q, total_matches, total_size_bytes, hits))
 }
 
-fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) -> (Vec<FileEntry>, bool) {
+fn is_excluded_path(excluded: &[String], abs_path: &Path, virtual_path: &str) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let abs_str = abs_path.to_string_lossy();
+    excluded.iter().any(|raw| {
+        let ex = raw.trim().trim_end_matches('/');
+        if ex.is_empty() {
+            return false;
+        }
+        if ex.starts_with('/') {
+            abs_str == ex || abs_str.starts_with(&format!("{ex}/"))
+        } else {
+            let ex_clean = ex.trim_start_matches('/');
+            virtual_path == ex_clean || virtual_path.starts_with(&format!("{ex_clean}/"))
+        }
+    })
+}
+
+fn scan_roots(
+    roots: &[SharedRoot],
+    max_entries: usize,
+    skip_root_scan: bool,
+    excluded_paths: &[String],
+) -> (Vec<FileEntry>, bool) {
     let mut deduped = deduplicate_roots(roots);
     // Scan explicit user roots before `/` so user files are indexed first and bind mounts deduplicate cleanly.
     deduped.sort_by_key(|r| r.path == "/" || r.id == "root");
@@ -1122,6 +1261,9 @@ fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) ->
         let Ok(root_canon) = fs::canonicalize(&root.path) else {
             continue;
         };
+        if is_excluded_path(excluded_paths, &root_canon, &root.id) {
+            continue;
+        }
         if !visited_dirs.insert(root_canon.clone()) {
             continue;
         }
@@ -1191,12 +1333,20 @@ fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) ->
                 child_rel.push(name.clone());
                 let rel_str = child_rel.join("/");
                 let kind = if is_dir { FileKind::Directory } else { FileKind::File };
-                let mime = if kind == FileKind::Directory {
+                let virtual_path = format!("{}/{rel_str}", root.id);
+                if is_excluded_path(excluded_paths, &path, &virtual_path) {
+                    continue;
+                }
+                let raw_mime = if kind == FileKind::Directory {
                     "inode/directory".to_string()
                 } else {
                     mime_guess::from_path(&path).first_or_octet_stream().to_string()
                 };
-                let category = MediaCategory::from_name_and_mime(&name, &mime);
+                let (category, mime) = if kind == FileKind::Directory {
+                    (MediaCategory::Other, raw_mime)
+                } else {
+                    classify_file_path(&path, &name, &raw_mime)
+                };
                 let modified_epoch_ms = meta
                     .modified()
                     .ok()
@@ -1205,7 +1355,7 @@ fn scan_roots(roots: &[SharedRoot], max_entries: usize, skip_root_scan: bool) ->
                     .unwrap_or(0);
                 results.push(FileEntry {
                     name,
-                    path: format!("{}/{rel_str}", root.id),
+                    path: virtual_path,
                     kind,
                     size_bytes: if kind == FileKind::File { meta.len() } else { 0 },
                     modified_epoch_ms,
@@ -1281,6 +1431,147 @@ fn collapse_indices_to_spans(indices: &[u32]) -> Vec<HighlightSpan> {
     spans
 }
 
+pub(crate) fn has_no_extension(name: &str) -> bool {
+    match name.rfind('.') {
+        None => true,
+        Some(0) => true,
+        Some(idx) => idx + 1 >= name.len(),
+    }
+}
+
+fn max_levenshtein_distance(query_len: usize) -> usize {
+    match query_len {
+        0..=1 => 0,
+        2..=4 => 1,
+        5..=8 => 2,
+        _ => 3,
+    }
+}
+
+/// Sellers' substring Levenshtein distance (start anywhere in haystack, end anywhere).
+/// Returns `(distance, char_start, char_end)` when `distance <= max_dist`.
+#[allow(clippy::too_many_arguments)]
+fn best_levenshtein_substring(
+    q: &[char],
+    hay: &str,
+    max_dist: usize,
+    hay_chars: &mut Vec<char>,
+    prev: &mut Vec<usize>,
+    curr: &mut Vec<usize>,
+    prev_start: &mut Vec<usize>,
+    curr_start: &mut Vec<usize>,
+) -> Option<(usize, usize, usize)> {
+    let m = q.len();
+    if m == 0 {
+        return Some((0, 0, 0));
+    }
+    hay_chars.clear();
+    hay_chars.extend(hay.chars());
+    let n = hay_chars.len();
+    if n == 0 {
+        return None;
+    }
+    // Fast path: exact substring hit -> distance 0.
+    if m <= n {
+        for s in 0..=(n - m) {
+            if &hay_chars[s..s + m] == q {
+                return Some((0, s, s + m));
+            }
+        }
+    }
+    if max_dist == 0 {
+        return None;
+    }
+
+    prev.clear();
+    prev.resize(n + 1, 0);
+    curr.clear();
+    curr.resize(n + 1, 0);
+    prev_start.clear();
+    prev_start.extend(0..=n);
+    curr_start.clear();
+    curr_start.resize(n + 1, 0);
+
+    for i in 1..=m {
+        curr[0] = i;
+        curr_start[0] = 0;
+        let qi = q[i - 1];
+        let mut row_min = curr[0];
+        for j in 1..=n {
+            let cost = usize::from(qi != hay_chars[j - 1]);
+            let sub = prev[j - 1] + cost;
+            let del = prev[j] + 1;
+            let ins = curr[j - 1] + 1;
+            if sub <= del && sub <= ins {
+                curr[j] = sub;
+                curr_start[j] = prev_start[j - 1];
+            } else if del <= ins {
+                curr[j] = del;
+                curr_start[j] = prev_start[j];
+            } else {
+                curr[j] = ins;
+                curr_start[j] = curr_start[j - 1];
+            }
+            if curr[j] < row_min {
+                row_min = curr[j];
+            }
+        }
+        std::mem::swap(prev, curr);
+        std::mem::swap(prev_start, curr_start);
+        if row_min > max_dist {
+            return None;
+        }
+    }
+
+    let mut best_dist = max_dist + 1;
+    let mut best_span = (0usize, 0usize);
+    for j in 1..=n {
+        let d = prev[j];
+        if d < best_dist {
+            best_dist = d;
+            best_span = (prev_start[j], j);
+        }
+    }
+    if best_dist <= max_dist && best_span.1 > best_span.0 {
+        Some((best_dist, best_span.0, best_span.1))
+    } else {
+        None
+    }
+}
+
+/// Extracts word/CamelCase initials and matches `q` as a subsequence of those initials.
+fn match_initialism(name: &str, q: &[char], case_sensitive: bool) -> Option<Vec<u32>> {
+    let chars: Vec<char> = name.chars().collect();
+    let mut initials: Vec<(usize, char)> = Vec::new();
+    for (idx, &ch) in chars.iter().enumerate() {
+        let is_start = idx == 0
+            || matches!(chars[idx - 1], '_' | '-' | '.' | ' ' | '/')
+            || (ch.is_uppercase() && chars[idx - 1].is_lowercase());
+        if is_start && ch.is_alphanumeric() {
+            let norm = if case_sensitive { ch } else { ch.to_lowercase().next().unwrap_or(ch) };
+            initials.push((idx, norm));
+        }
+    }
+    let mut matched = Vec::with_capacity(q.len());
+    let mut pos = 0usize;
+    for &qc in q {
+        let mut found = false;
+        while pos < initials.len() {
+            if initials[pos].1 == qc {
+                matched.push(initials[pos].0 as u32);
+                pos += 1;
+                found = true;
+                break;
+            }
+            pos += 1;
+        }
+        if !found {
+            return None;
+        }
+    }
+    if matched.is_empty() { None } else { Some(matched) }
+}
+
 fn now_epoch_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1306,6 +1597,45 @@ mod tests {
             visible_child_count: None,
             total_child_count: None,
         }
+    }
+
+    #[test]
+    fn fuzzy_levenshtein_initialisms_exclude_and_no_extension() {
+        let index = Index::new(vec![
+            entry("main/MeshViewModel.kt", "MeshViewModel.kt", FileKind::File, false, 1),
+            entry("main/vacation_photo.jpg", "vacation_photo.jpg", FileKind::File, false, 1),
+            entry("main/Makefile", "Makefile", FileKind::File, false, 1),
+            entry("main/.gitignore", ".gitignore", FileKind::File, true, 1),
+            entry("main/drop_me.tmp", "drop_me.tmp", FileKind::File, false, 1),
+        ]);
+        let base = SearchQuery {
+            q: String::new(), mode: SearchMode::Fuzzy, case_sensitive: false,
+            scope: SearchScope::All, path_prefix: None, category: None, kind: None,
+            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
+            extensions: Vec::new(), max_depth: None, sort: None,
+            exclude: None, exclude_extensions: Vec::new(), no_extension: false,
+            include_hidden: true, limit: 50,
+        };
+        // Typo tolerated by Levenshtein distance
+        let mut q1 = base.clone(); q1.q = "vacaton".into();
+        let h1 = search_index(&index, &q1).unwrap().2;
+        assert_eq!(h1[0].entry.name, "vacation_photo.jpg");
+
+        // Initialism match (mvm -> MeshViewModel.kt)
+        let mut q2 = base.clone(); q2.q = "mvm".into();
+        let h2 = search_index(&index, &q2).unwrap().2;
+        assert_eq!(h2[0].entry.name, "MeshViewModel.kt");
+
+        // No extension matches Makefile and .gitignore only
+        let mut q3 = base.clone(); q3.no_extension = true;
+        let h3 = search_index(&index, &q3).unwrap().2;
+        let names: Vec<&str> = h3.iter().map(|h| h.entry.name.as_str()).collect();
+        assert!(names.contains(&"Makefile") && names.contains(&".gitignore") && names.len() == 2, "{names:?}");
+
+        // Exclude term & exclude extension
+        let mut q4 = base; q4.exclude = Some("vacation".into()); q4.exclude_extensions = vec!["tmp".into()];
+        let h4 = search_index(&index, &q4).unwrap().2;
+        assert!(h4.iter().all(|h| !h.entry.name.contains("vacation") && !h.entry.name.ends_with(".tmp")));
     }
 
     #[test]
@@ -1348,7 +1678,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
             limit: 100,
         };
         let (_, _, searched) = search_index(&index, &query).unwrap();
@@ -1410,7 +1740,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 100,
             };
             search_index(&index, &query).unwrap().2
@@ -1438,7 +1768,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            include_hidden: true,
+            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: true,
             limit: 100,
         };
         assert_eq!(search_index(&index, &hidden_query).unwrap().2[0].entry.child_count, Some(3));
@@ -1470,7 +1800,7 @@ mod tests {
             read_only: false,
         }];
 
-        let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES, false);
+        let (entries, truncated) = scan_roots(&roots, MAX_INDEX_ENTRIES, false, &[]);
         assert!(!truncated);
         // 4 keepers + sub + sub/real.txt; junk dirs and the symlink are not indexed.
         assert_eq!(entries.len(), 6, "{entries:?}");
@@ -1479,7 +1809,7 @@ mod tests {
             && !e.path.contains(".thumbnails")
             && !e.path.contains("loop")));
 
-        let (capped, truncated) = scan_roots(&roots, 3, false);
+        let (capped, truncated) = scan_roots(&roots, 3, false, &[]);
         assert!(truncated);
         assert_eq!(capped.len(), 3);
     }
@@ -1517,7 +1847,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
             limit: 10,
         };
         let res = runtime.block_on(indexer.search(&query)).unwrap();
@@ -1578,7 +1908,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 100,
             })
             .await
@@ -1625,7 +1955,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
             limit: 100,
         };
 
@@ -1807,7 +2137,7 @@ mod bench {
 
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, include_hidden: false, limit: 100 }
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false, limit: 100 }
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse

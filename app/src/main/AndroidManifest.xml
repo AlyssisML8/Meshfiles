@@ -96,6 +96,21 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Picker mode only: shows MeshFiles in Android's Files picker sidebar and redirects into MeshFiles. -->
+        <activity
+            android:name=".PickerActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.MyApplication"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
     </application>
 
 </manifest>

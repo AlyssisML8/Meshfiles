@@ -27,7 +27,7 @@ use crate::security::{
     sanitize_virtual_path,
 };
 use crate::server::{build_router, disk_usage, AppState};
-use crate::types::{FileEntry, FileKind, ListResponse, MediaCategory, ServerConfig, SharedRoot};
+use crate::types::{classify_file_path, FileEntry, FileKind, ListResponse, MediaCategory, ServerConfig, SharedRoot};
 
 uniffi::setup_scaffolding!();
 
@@ -72,11 +72,12 @@ fn effective_max_entries(cfg: &ServerConfig) -> usize {
 }
 
 pub async fn start_server(config: ServerConfig) -> error::Result<RunningServer> {
-    let indexer = FileIndexer::with_options(
+    let indexer = FileIndexer::with_options_and_excludes(
         config.shared_roots.clone(),
         &config.state_dir,
         effective_max_entries(&config),
         config.allow_root_su,
+        config.excluded_paths.clone(),
     );
     let _ = indexer.load_snapshot().await;
     indexer.rebuild_in_background();
@@ -477,15 +478,17 @@ impl MeshFilesEngine {
                 && existing.state_dir() == std::path::PathBuf::from(&cfg.state_dir)
                 && existing.skip_root_scan() == cfg.allow_root_su
                 && existing.max_entries() == max_entries
+                && existing.excluded_paths() == cfg.excluded_paths
             {
                 return Ok(existing.clone());
             }
         }
-        let indexer = Arc::new(FileIndexer::with_options(
+        let indexer = Arc::new(FileIndexer::with_options_and_excludes(
             cfg.shared_roots.clone(),
             &cfg.state_dir,
             max_entries,
             cfg.allow_root_su,
+            cfg.excluded_paths.clone(),
         ));
         *guard = Some(indexer.clone());
         let idx_bg = indexer.clone();
@@ -700,12 +703,16 @@ pub(crate) async fn list_live_directory(
         let is_dir = meta.is_dir();
         let is_virtual = is_virtual_kernel_path(&path);
         let kind = if is_dir { FileKind::Directory } else { FileKind::File };
-        let mime = if is_dir {
+        let raw_mime = if is_dir {
             "inode/directory".to_string()
         } else {
             mime_guess::from_path(&path).first_or_octet_stream().to_string()
         };
-        let category = MediaCategory::from_name_and_mime(&name, &mime);
+        let (category, mime) = if is_dir {
+            (MediaCategory::Other, raw_mime)
+        } else {
+            classify_file_path(&path, &name, &raw_mime)
+        };
         let child_virtual = format!("{virtual_path}/{name}");
         if is_dir {
             dir_paths.push(child_virtual.clone());
@@ -806,6 +813,7 @@ mod tests {
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
                 max_index_entries: None,
+                excluded_paths: Vec::new(),
             }),
             indexer: FileIndexer::new(roots, state_dir),
             root_su: None,
@@ -966,7 +974,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 50,
             })
             .await;
@@ -986,7 +994,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 50,
             })
             .await
@@ -1008,7 +1016,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                include_hidden: true,
+                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: true,
                 limit: 50,
             })
             .await
@@ -1360,7 +1368,7 @@ mod tests {
 
         let mk = |mode, q: &str, limit| SearchQuery {
             q: q.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, include_hidden: false, limit,
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false, limit,
         };
 
         // Literal, case-insensitive: matches all 51 report files, returns only 5, shortest name first.
@@ -1884,6 +1892,7 @@ mod tests {
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
                 max_index_entries: None,
+                excluded_paths: Vec::new(),
             }),
             indexer,
             root_su: None,
@@ -1963,6 +1972,7 @@ mod tests {
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
                 max_index_entries: None,
+                excluded_paths: Vec::new(),
             }),
             indexer: FileIndexer::new(roots, &state_dir),
             root_su: None,

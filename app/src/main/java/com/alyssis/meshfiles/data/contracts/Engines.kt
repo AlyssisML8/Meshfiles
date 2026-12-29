@@ -35,7 +35,7 @@ interface StorageEngine {
     suspend fun listArchive(node: MeshNode, archivePath: String, innerPath: String, includeHidden: Boolean): Result<List<FileItem>>
     suspend fun extractArchive(node: MeshNode, archivePath: String, destinationDir: String, innerPaths: List<String>? = null, stripPrefix: String? = null): Result<Int>
     suspend fun extractArchiveEntryLocal(node: MeshNode, archivePath: String, innerPath: String): Result<File>
-    suspend fun compressToZip(node: MeshNode, items: List<FileItem>, destinationZip: String): Result<FileItem>
+    suspend fun compressToZip(node: MeshNode, items: List<FileItem>, destinationZip: String, excludePaths: List<String> = emptyList(), excludeRegex: String? = null): Result<FileItem>
     fun resolveArchiveMediaUrl(node: MeshNode, archivePath: String, innerPath: String): String
     suspend fun resolveArchiveMediaUrlAsync(
         node: MeshNode,

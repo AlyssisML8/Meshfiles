@@ -151,6 +151,7 @@ class RealStorageEngine(
     private val rustLocalServer: RustLocalServer,
     private val httpClient: MeshHttpClient,
     private val diskCache: TwoTierDiskCache,
+    private val cacheDir: File? = null,
 ) : StorageEngine {
 
     private companion object {
@@ -456,9 +457,11 @@ class RealStorageEngine(
                 File(JSONObject(raw).getString("path"))
             } else {
                 val bytes = httpClient.fetchArchiveEntryBytes(node, archivePath, innerPath).getOrThrow()
-                val tmp = File(System.getProperty("java.io.tmpdir"), innerPath.substringAfterLast('/').ifBlank { "entry" })
-                tmp.writeBytes(bytes)
-                tmp
+                val shareDir = File(cacheDir ?: File(System.getProperty("java.io.tmpdir")), "archive_share").apply { mkdirs() }
+                val safeName = innerPath.substringAfterLast('/').ifBlank { "entry" }
+                val out = File(shareDir, safeName)
+                out.writeBytes(bytes)
+                out
             }
         }
     }
@@ -467,12 +470,22 @@ class RealStorageEngine(
         node: MeshNode,
         items: List<FileItem>,
         destinationZip: String,
+        excludePaths: List<String>,
+        excludeRegex: String?,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject()
                 .put("op", "compress")
                 .put("sources", JSONArray().apply { items.forEach { put(it.path) } })
                 .put("destination_zip", destinationZip)
+                .apply {
+                    if (excludePaths.isNotEmpty()) {
+                        put("exclude_paths", JSONArray().apply { excludePaths.forEach { put(it) } })
+                    }
+                    if (!excludeRegex.isNullOrBlank()) {
+                        put("exclude_regex", excludeRegex.trim())
+                    }
+                }
                 .toString()
             val raw = if (node.isLocal) rustLocalServer.archiveOp(payload)
             else httpClient.archiveOp(node, payload).getOrThrow()
@@ -617,6 +630,9 @@ class RealSearchEngine(
             .put("extensions", extArray)
             .put("max_depth", request.maxDepth ?: JSONObject.NULL)
             .put("sort", request.sort ?: JSONObject.NULL)
+            .put("exclude", request.excludeQuery.trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
+            .put("exclude_extensions", JSONArray().apply { request.excludeExtensions.forEach { put(it) } })
+            .put("no_extension", request.noExtension)
             .put("include_hidden", request.includeHidden)
             .put("limit", request.limit.coerceIn(1, 10_000))
             .toString()

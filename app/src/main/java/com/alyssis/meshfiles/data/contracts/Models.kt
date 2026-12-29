@@ -81,6 +81,35 @@ enum class SortField(val label: String) {
     SIZE("Size"),
 }
 
+enum class BrowseViewMode(val label: String) {
+    LIST("List"),
+    COMPACT("Compact"),
+    GRID("Grid"),
+}
+
+enum class DateFilterDirection(val label: String) {
+    LAST("Last"),
+    OLDER_THAN("Older than"),
+}
+
+enum class DateFilterUnit(val label: String, val approxMs: Long) {
+    HOURS("hours", 60L * 60L * 1000L),
+    DAYS("days", 24L * 60L * 60L * 1000L),
+    MONTHS("months", 30L * 24L * 60L * 60L * 1000L),
+    YEARS("years", 365L * 24L * 60L * 60L * 1000L),
+}
+
+val DEFAULT_RECENT_CATEGORIES: Set<MediaCategory> = setOf(
+    MediaCategory.Images,
+    MediaCategory.Videos,
+    MediaCategory.Audio,
+    MediaCategory.Docs,
+    MediaCategory.Archives,
+    MediaCategory.Apks,
+    MediaCategory.Code,
+    MediaCategory.Other,
+)
+
 enum class StartupMode(val title: String, val subtitle: String) {
     STANDARD("Standard", "ForegroundService (specialUse), no root"),
     ASSISTED("Assisted", "Optional Shizuku-Next integration"),
@@ -177,6 +206,7 @@ enum class SearchModifiedFilter(val label: String) {
     LAST_24_HOURS("Last 24 hours"),
     LAST_7_DAYS("Last 7 days"),
     LAST_30_DAYS("Last 30 days"),
+    RELATIVE("Relative amount"),
     BEFORE_DATE("Before date (<)"),
     AFTER_DATE("After date (>)"),
 }
@@ -193,6 +223,14 @@ data class SearchRequest(
     /** UTC midnight millis returned by Material 3 DatePicker for BEFORE_DATE / AFTER_DATE. */
     val modifiedDateEpochMs: Long? = null,
     val extensions: List<String> = emptyList(),
+    val excludeQuery: String = "",
+    val excludeExtensions: List<String> = emptyList(),
+    val noExtension: Boolean = false,
+    val dateDirection: DateFilterDirection = DateFilterDirection.LAST,
+    val dateAmount: Int? = null,
+    val dateUnit: DateFilterUnit = DateFilterUnit.DAYS,
+    /** Optional time-of-day minutes (0..1439) applied on exact BEFORE_DATE / AFTER_DATE filters. */
+    val modifiedTimeMinutes: Int? = null,
     /** Max subfolder layers relative to the searched folder (or root). Null = unlimited. */
     val maxDepth: Int? = null,
     /** Optional sort: relevance, modified_desc, modified_asc, size_desc, size_asc, name_asc, name_desc. */
@@ -208,15 +246,42 @@ data class SearchRequest(
                 .distinct()
     }
     fun resolvedBeforeEpochMs(): Long? {
+        if (modifiedFilter == SearchModifiedFilter.RELATIVE && dateDirection == DateFilterDirection.OLDER_THAN) {
+            val amt = dateAmount?.takeIf { it > 0 } ?: return null
+            return System.currentTimeMillis() - amt.toLong() * dateUnit.approxMs
+        }
         if (modifiedFilter != SearchModifiedFilter.BEFORE_DATE) return null
         val utcMs = modifiedDateEpochMs ?: return null
-        return localDayBounds(utcMs).first
+        val tm = modifiedTimeMinutes
+        return if (tm != null) localDateTimeMs(utcMs, tm) else localDayBounds(utcMs).first
     }
 
     fun resolvedAfterEpochMs(): Long? {
+        if (modifiedFilter == SearchModifiedFilter.RELATIVE && dateDirection == DateFilterDirection.LAST) {
+            val amt = dateAmount?.takeIf { it > 0 } ?: return null
+            return System.currentTimeMillis() - amt.toLong() * dateUnit.approxMs
+        }
         if (modifiedFilter != SearchModifiedFilter.AFTER_DATE) return null
         val utcMs = modifiedDateEpochMs ?: return null
-        return localDayBounds(utcMs).second
+        val tm = modifiedTimeMinutes
+        return if (tm != null) localDateTimeMs(utcMs, tm) else localDayBounds(utcMs).second
+    }
+
+    private fun localDateTimeMs(utcDateMs: Long, minutesOfDay: Int): Long {
+        val utc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = utcDateMs }
+        val local = Calendar.getInstance().apply {
+            clear()
+            set(
+                utc.get(Calendar.YEAR),
+                utc.get(Calendar.MONTH),
+                utc.get(Calendar.DAY_OF_MONTH),
+                (minutesOfDay / 60).coerceIn(0, 23),
+                (minutesOfDay % 60).coerceIn(0, 59),
+                0,
+            )
+            set(Calendar.MILLISECOND, 0)
+        }
+        return local.timeInMillis
     }
 
     private fun localDayBounds(utcDateMs: Long): Pair<Long, Long> {
@@ -320,6 +385,11 @@ data class AppSettings(
     val browseSortField: SortField = SortField.NAME,
     val browseSortAscending: Boolean = true,
     val browseGridView: Boolean = false,
+    val trashRetentionDays: Int = 30,
+    val excludedIndexPaths: List<String> = emptyList(),
+    val recentCategories: Set<MediaCategory> = DEFAULT_RECENT_CATEGORIES,
+    val recentMaxAgeDays: Int = 7,
+    val compactSearchFilters: Boolean = false,
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

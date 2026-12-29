@@ -46,6 +46,7 @@ import com.alyssis.meshfiles.ui.AppTab
 import com.alyssis.meshfiles.ui.MeshViewModel
 import com.alyssis.meshfiles.ui.screens.BrowseScreen
 import com.alyssis.meshfiles.ui.screens.CategoryScreen
+import com.alyssis.meshfiles.ui.screens.CompressZipDialog
 import com.alyssis.meshfiles.ui.screens.ConfirmDeleteDialog
 import com.alyssis.meshfiles.ui.screens.FileInfoDialog
 import com.alyssis.meshfiles.ui.screens.FolderPickerDialog
@@ -281,6 +282,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         resolveMediaUrl = vm::resolveMediaUrl,
                         resolveAuthHeaders = vm::resolveAuthHeaders,
                         onToggleGrid = vm::toggleGridView,
+                        onToggleCompact = { vm.setCompactDensity(!settings.compactDensity) },
                         onToggleShowHidden = { vm.setShowHiddenFiles(!settings.showHiddenFiles) },
                         onOpenSettings = { vm.setSettingsOpen(true) },
                         onSetSort = vm::setSort,
@@ -370,6 +372,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             SearchScreen(
                 state = searchState,
                 slotStates = slotStates,
+                compactFilters = settings.compactSearchFilters,
                 rootLabels = rootLabels,
                 rootPaths = rootPaths,
                 nodeById = vm::nodeById,
@@ -380,10 +383,16 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSelectScope = vm::setSearchScope,
                 onSelectEntryFilter = vm::setSearchEntryFilter,
                 onSelectModifiedFilter = vm::setSearchModifiedFilter,
+                onSetRelativeDateFilter = vm::setSearchRelativeDateFilter,
                 onExtensionFilterChange = vm::setSearchExtensionFilter,
+                onToggleNoExtension = vm::toggleSearchNoExtension,
+                onExcludeQueryChange = vm::setSearchExcludeQuery,
+                onExcludeExtensionFilterChange = vm::setSearchExcludeExtensionFilter,
                 onSelectMaxDepth = vm::setSearchMaxDepth,
                 onSelectSort = vm::setSearchSort,
+                onToggleCompactFilters = { vm.setCompactSearchFilters(!settings.compactSearchFilters) },
                 onResetFilters = vm::resetSearchFilters,
+                onNavigateIntoFolder = vm::navigateIntoFolderInSearch,
                 onToggleSelect = vm::toggleSearchSelection,
                 onToggleSelectAll = vm::toggleSearchSelectAll,
                 onClearSelection = vm::clearSearchSelection,
@@ -452,7 +461,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 rootChecking = rootChecking,
                 rootDeniedDialog = rootDeniedDialog,
                 onDismissRootDeniedDialog = vm::dismissRootDeniedDialog,
-                initialPage = if (settingsInitialTailscale) SettingsPage.TAILSCALE else SettingsPage.ROOT,
+                initialPage = if (settingsInitialTailscale) SettingsPage.SHARING else SettingsPage.ROOT,
                 onClose = { vm.setSettingsOpen(false) },
                 onOpenOffline = { vm.setOfflineOpen(true) },
                 onToggleServer = vm::toggleLocalServer,
@@ -460,14 +469,23 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onRegenerateToken = vm::regenerateServerToken,
                 onSetPrefetchWindow = vm::setPrefetchWindow,
                 onSetCacheLimitGb = vm::setCacheLimitGb,
+                onSetTrashRetentionDays = vm::setTrashRetentionDays,
                 onSetStartupMode = vm::setStartupMode,
                 onToggleSharedRoot = vm::toggleSharedRoot,
                 onToggleSharedRootReadOnly = vm::toggleSharedRootReadOnly,
                 onAddSharedRoot = vm::addSharedRoot,
+                onUpdateSharedRoot = vm::updateSharedRoot,
+                onRemoveSharedRoot = vm::removeSharedRoot,
+                onAddExcludedPath = vm::addExcludedIndexPath,
+                onRemoveExcludedPath = vm::removeExcludedIndexPath,
                 onSetCompactDensity = vm::setCompactDensity,
                 onSetShowHidden = vm::setShowHiddenFiles,
                 onSetDynamicColor = vm::setDynamicColor,
+                onSetRecentCategories = vm::setRecentCategories,
+                onSetRecentMaxAgeDays = vm::setRecentMaxAgeDays,
                 onSetDefaultSearchMode = vm::setDefaultSearchMode,
+                onSetDefaultSearchCaseSensitive = vm::setDefaultSearchCaseSensitive,
+                onSetCompactSearchFilters = vm::setCompactSearchFilters,
                 onSetRootBrowsing = vm::setRootBrowsing,
                 onSetKeepCpuAwake = vm::setKeepCpuAwake,
                 onSetDeviceIdentity = vm::setDeviceIdentity,
@@ -544,14 +562,12 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     if (compressDialogOpen) {
         val defaultZip = vm.selectedItems().singleOrNull()?.name?.substringBeforeLast('.')
             ?.ifBlank { "archive" } ?: "archive"
-        TextInputDialog(
-            title = stringResource(R.string.mf_compress_title),
-            initial = "$defaultZip.zip",
-            label = stringResource(R.string.mf_archive_name),
-            confirmText = stringResource(R.string.mf_compress),
+        CompressZipDialog(
+            defaultName = "$defaultZip.zip",
+            excludedCount = browseState.excludedSelectionKeys.size,
             onDismiss = { compressDialogOpen = false },
-            onConfirm = {
-                vm.compressSelectedToZip(it)
+            onConfirm = { name, excludeRegex ->
+                vm.compressSelectedToZip(name, excludeRegex)
                 compressDialogOpen = false
             },
         )

@@ -76,6 +76,7 @@ class AppContainer(context: Context) {
         rustLocalServer = rustLocalServer,
         httpClient = httpClient,
         diskCache = diskCache,
+        cacheDir = appContext.cacheDir,
     )
     val searchEngine: SearchEngine = RealSearchEngine(
         rustLocalServer = rustLocalServer,

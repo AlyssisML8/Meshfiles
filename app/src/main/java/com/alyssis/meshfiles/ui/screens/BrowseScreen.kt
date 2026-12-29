@@ -52,6 +52,8 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.ViewCompact
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.MoreVert
@@ -142,6 +144,7 @@ fun BrowseScreen(
     resolveMediaUrl: (FileItem) -> String,
     resolveAuthHeaders: (FileItem) -> Map<String, String>,
     onToggleGrid: () -> Unit,
+    onToggleCompact: () -> Unit = {},
     onToggleShowHidden: () -> Unit,
     onOpenSettings: () -> Unit,
     onSetSort: (SortField, Boolean) -> Unit,
@@ -384,6 +387,53 @@ fun BrowseScreen(
                                 modifier = Modifier.testTag("browse_search_button"),
                             ) {
                                 Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.mf_search_folder))
+                            }
+                        }
+                        var viewMenuOpen by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { viewMenuOpen = true },
+                                modifier = Modifier.testTag("browse_view_mode_button"),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        state.gridView -> Icons.Rounded.GridView
+                                        compactDensity -> Icons.Rounded.ViewCompact
+                                        else -> Icons.AutoMirrored.Rounded.ViewList
+                                    },
+                                    contentDescription = "View mode",
+                                )
+                            }
+                            DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.mf_list_view)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.ViewList, contentDescription = null) },
+                                    trailingIcon = if (!state.gridView && !compactDensity) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
+                                    onClick = {
+                                        viewMenuOpen = false
+                                        if (state.gridView) onToggleGrid()
+                                        if (compactDensity) onToggleCompact()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Compact list") },
+                                    leadingIcon = { Icon(Icons.Rounded.ViewCompact, contentDescription = null) },
+                                    trailingIcon = if (!state.gridView && compactDensity) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
+                                    onClick = {
+                                        viewMenuOpen = false
+                                        if (state.gridView) onToggleGrid()
+                                        if (!compactDensity) onToggleCompact()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.mf_grid_view)) },
+                                    leadingIcon = { Icon(Icons.Rounded.GridView, contentDescription = null) },
+                                    trailingIcon = if (state.gridView) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
+                                    onClick = {
+                                        viewMenuOpen = false
+                                        if (!state.gridView) onToggleGrid()
+                                    },
+                                )
                             }
                         }
                         IconButton(
@@ -643,7 +693,7 @@ fun BrowseScreen(
                                 }
                             },
                         ) { item ->
-                            val selected = state.selectedKeys.contains(item.key)
+                            val selected = state.isKeySelected(item.key, item.path, item.nodeId)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileGridTile(
                                 item = item,
@@ -745,7 +795,7 @@ fun BrowseScreen(
                                 }
                             },
                         ) { item ->
-                            val selected = state.selectedKeys.contains(item.key)
+                            val selected = state.isKeySelected(item.key, item.path, item.nodeId)
                             val tier = if (isLocal) CacheTier.NONE else (slotStates[item.key] ?: item.cacheTier)
                             FileListRow(
                                 item = item,

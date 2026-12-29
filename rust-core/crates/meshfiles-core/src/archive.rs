@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
@@ -44,6 +45,10 @@ pub enum ArchiveRequest {
     Compress {
         sources: Vec<String>,
         destination_zip: String,
+        #[serde(default)]
+        exclude_paths: Vec<String>,
+        #[serde(default)]
+        exclude_regex: Option<String>,
     },
 }
 
@@ -91,7 +96,7 @@ pub fn archive_op_with_su(
             )?;
             Ok(serde_json::to_string(&ExtractResult { extracted: count })?)
         }
-        ArchiveRequest::Compress { sources, destination_zip } => {
+        ArchiveRequest::Compress { sources, destination_zip, exclude_paths, exclude_regex } => {
             if sources.is_empty() {
                 return Err(MeshError::InvalidPath("no source items selected".into()));
             }
@@ -102,15 +107,33 @@ pub fn archive_op_with_su(
             if dest_fs.exists() {
                 return Err(MeshError::InvalidPath("destination archive already exists".into()));
             }
+            let compiled_exclude = match exclude_regex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(pat) => Some(Regex::new(pat).map_err(|e| MeshError::InvalidRegex(e.to_string()))?),
+                None => None,
+            };
+            let mut excluded_fs: HashSet<PathBuf> = HashSet::new();
+            for ex in &exclude_paths {
+                if let Ok((_, abs, _)) = resolve_confined_path_with_su(roots, ex, true, su) {
+                    excluded_fs.insert(abs);
+                }
+            }
             let mut resolved_sources = Vec::with_capacity(sources.len());
             for src in &sources {
                 let (_, abs, _) = resolve_confined_path_with_su(roots, src, true, su)?;
                 if is_virtual_kernel_path(&abs) {
                     return Err(MeshError::InvalidPath("cannot compress virtual kernel paths".into()));
                 }
-                resolved_sources.push(abs);
+                if !excluded_fs.contains(&abs) {
+                    resolved_sources.push(abs);
+                }
             }
-            let entry = compress_to_zip(&resolved_sources, &dest_fs, &dest_v)?;
+            let entry = compress_to_zip_with_excludes(
+                &resolved_sources,
+                &dest_fs,
+                &dest_v,
+                &excluded_fs,
+                compiled_exclude.as_ref(),
+            )?;
             Ok(serde_json::to_string(&entry)?)
         }
     }
@@ -362,6 +385,17 @@ pub fn extract_archive(
 }
 
 pub fn compress_to_zip(sources: &[PathBuf], dest_zip: &Path, dest_virtual: &str) -> Result<FileEntry> {
+    let empty = HashSet::new();
+    compress_to_zip_with_excludes(sources, dest_zip, dest_virtual, &empty, None)
+}
+
+pub fn compress_to_zip_with_excludes(
+    sources: &[PathBuf],
+    dest_zip: &Path,
+    dest_virtual: &str,
+    excluded_paths: &HashSet<PathBuf>,
+    exclude_regex: Option<&Regex>,
+) -> Result<FileEntry> {
     if let Some(parent) = dest_zip.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -372,13 +406,13 @@ pub fn compress_to_zip(sources: &[PathBuf], dest_zip: &Path, dest_virtual: &str)
     let res: Result<()> = (|| {
         let file = File::create(&tmp)?;
         let mut writer = ZipWriter::new(BufWriter::new(file));
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let base_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for src in sources {
             let base = src
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "item".into());
-            add_path_to_zip(&mut writer, src, &base, opts)?;
+            add_path_to_zip(&mut writer, src, &base, base_opts, excluded_paths, exclude_regex)?;
         }
         writer.finish().map_err(zip_err)?;
         Ok(())
@@ -418,17 +452,36 @@ fn add_path_to_zip<W: io::Write + io::Seek>(
     writer: &mut ZipWriter<W>,
     src: &Path,
     zip_name: &str,
-    opts: SimpleFileOptions,
+    base_opts: SimpleFileOptions,
+    excluded_paths: &HashSet<PathBuf>,
+    exclude_regex: Option<&Regex>,
 ) -> Result<()> {
+    if excluded_paths.contains(src) {
+        return Ok(());
+    }
+    if let Some(re) = exclude_regex {
+        let fname = src.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        if re.is_match(zip_name) || re.is_match(&fname) {
+            return Ok(());
+        }
+    }
     let meta = fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
         return Ok(());
     }
+    let opts = base_opts.last_modified_time(zip_datetime_from_meta(&meta));
     if meta.is_dir() {
         writer.add_directory(format!("{zip_name}/"), opts).map_err(zip_err)?;
         for child in fs::read_dir(src)?.flatten() {
             let child_name = child.file_name().to_string_lossy().to_string();
-            add_path_to_zip(writer, &child.path(), &format!("{zip_name}/{child_name}"), opts)?;
+            add_path_to_zip(
+                writer,
+                &child.path(),
+                &format!("{zip_name}/{child_name}"),
+                base_opts,
+                excluded_paths,
+                exclude_regex,
+            )?;
         }
     } else if meta.is_file() {
         writer.start_file(zip_name, opts).map_err(zip_err)?;
@@ -436,6 +489,43 @@ fn add_path_to_zip<W: io::Write + io::Seek>(
         io::copy(&mut f, writer)?;
     }
     Ok(())
+}
+
+/// Converts filesystem metadata mtime into a valid DOS/ZIP timestamp (1980..=2107),
+/// preventing the `DateTime::DEFAULT` (1980-01-01 UTC -> Dec 31, 1979 in negative timezones) bug.
+fn zip_datetime_from_meta(meta: &fs::Metadata) -> zip::DateTime {
+    let secs = meta
+        .modified()
+        .ok()
+        .or_else(|| Some(std::time::SystemTime::now()))
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let sod = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let hour = (sod / 3_600) as u8;
+    let minute = ((sod % 3_600) / 60) as u8;
+    let second = ((sod % 60) & !1) as u8;
+    if !(1980..=2107).contains(&y) {
+        return zip::DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap_or_default();
+    }
+    zip::DateTime::from_date_and_time(y as u16, m as u8, d as u8, hour, minute, second)
+        .unwrap_or_default()
+}
+
+/// Inverse of Howard Hinnant's `days_from_civil` (days since 1970-01-01 -> (year, month, day)).
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
 }
 
 fn zip_err(e: zip::result::ZipError) -> MeshError {
@@ -501,6 +591,19 @@ mod tests {
         assert_eq!(top.entries[0].name, "folder");
         assert_eq!(top.entries[0].kind, FileKind::Directory);
         assert_eq!(top.entries[0].size_bytes, b"hello mesh".len() as u64);
+        assert!(top.entries[0].modified_epoch_ms > 1_577_836_800_000, "zip entry timestamp should not default to 1980-01-01 / Dec 31 1979");
+
+        // Exclude by path and regex during compress.
+        fs::write(src.join("nested/skip.log"), b"log").unwrap();
+        fs::write(src.join("nested/drop.tmp"), b"tmp").unwrap();
+        let ex_zip = dir.path().join("filtered.zip");
+        let mut ex_set = HashSet::new();
+        ex_set.insert(src.join("nested/drop.tmp"));
+        let ex_re = Regex::new(r"\.log$").unwrap();
+        compress_to_zip_with_excludes(&[src.clone()], &ex_zip, "main/filtered.zip", &ex_set, Some(&ex_re)).unwrap();
+        let filtered_sub = list_archive(&ex_zip, "folder/nested", false).unwrap();
+        assert_eq!(filtered_sub.entries.len(), 1);
+        assert_eq!(filtered_sub.entries[0].name, "hello.txt");
 
         let single = extract_single_entry(&zip_path, "main/out.zip", "folder/nested/hello.txt", dir.path()).unwrap();
         assert_eq!(fs::read(single).unwrap(), b"hello mesh");

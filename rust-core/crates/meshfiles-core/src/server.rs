@@ -72,6 +72,9 @@ struct SearchParams {
     ext: Option<String>,
     max_depth: Option<usize>,
     sort: Option<String>,
+    exclude: Option<String>,
+    exclude_ext: Option<String>,
+    no_ext: Option<bool>,
     hidden: Option<bool>,
     limit: Option<usize>,
 }
@@ -600,6 +603,15 @@ async fn search_handler(
         extensions,
         max_depth: p.max_depth,
         sort: p.sort,
+        exclude: p.exclude,
+        exclude_extensions: p
+            .exclude_ext
+            .unwrap_or_default()
+            .split([',', ' '])
+            .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
+        no_extension: p.no_ext.unwrap_or(false),
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),
     };

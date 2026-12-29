@@ -57,6 +57,7 @@ class RustLocalServer(
             .put("state_dir", stateDir.absolutePath)
             .put("is_rooted", s.rootBrowsingEnabled)
             .put("allow_root_su", s.rootBrowsingEnabled)
+            .put("excluded_paths", JSONArray().apply { s.excludedIndexPaths.forEach { put(it) } })
             .toString()
     }
 
@@ -90,6 +91,7 @@ class RustLocalServer(
             .put("is_rooted", false)
             .put("allow_root_su", false)
             .put("share_root_with_peers", false)
+            .put("excluded_paths", JSONArray().apply { s.excludedIndexPaths.forEach { put(it) } })
             .toString()
     }
 

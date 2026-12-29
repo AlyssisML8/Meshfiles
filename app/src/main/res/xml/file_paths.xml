@@ -3,4 +3,6 @@
     <external-path name="external_files" path="." />
     <cache-path name="cache_files" path="." />
     <files-path name="app_files" path="." />
+    <!-- Covers removable SD cards, USB OTG drives (/storage/XXXX-XXXX/...), and readable root paths. -->
+    <root-path name="root_files" path="." />
 </paths>

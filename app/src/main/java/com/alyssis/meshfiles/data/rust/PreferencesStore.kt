@@ -3,6 +3,7 @@ package com.alyssis.meshfiles.data.rust
 import android.content.Context
 import android.os.Environment
 import com.alyssis.meshfiles.data.contracts.AppSettings
+import com.alyssis.meshfiles.data.contracts.DEFAULT_RECENT_CATEGORIES
 import com.alyssis.meshfiles.data.contracts.HomeCategory
 import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
@@ -69,6 +70,23 @@ class PreferencesStore(private val context: Context) {
                 }.getOrDefault(SortField.NAME),
                 browseSortAscending = o.optBoolean("browseSortAscending", true),
                 browseGridView = o.optBoolean("browseGridView", false),
+                trashRetentionDays = o.optInt("trashRetentionDays", 30).coerceAtLeast(0),
+                excludedIndexPaths = o.optJSONArray("excludedIndexPaths")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }
+                }.orEmpty(),
+                recentCategories = o.optJSONArray("recentCategories")?.let { arr ->
+                    buildSet {
+                        for (i in 0 until arr.length()) {
+                            runCatching { MediaCategory.valueOf(arr.optString(i)) }.getOrNull()?.let(::add)
+                        }
+                    }
+                } ?: DEFAULT_RECENT_CATEGORIES,
+                recentMaxAgeDays = o.optInt("recentMaxAgeDays", 7).coerceIn(1, 365),
+                compactSearchFilters = o.optBoolean("compactSearchFilters", false),
             )
         }.getOrElse { freshSettings(generateToken()) }
     }
@@ -101,6 +119,11 @@ class PreferencesStore(private val context: Context) {
             put("browseSortField", s.browseSortField.name)
             put("browseSortAscending", s.browseSortAscending)
             put("browseGridView", s.browseGridView)
+            put("trashRetentionDays", s.trashRetentionDays)
+            put("excludedIndexPaths", JSONArray().apply { s.excludedIndexPaths.forEach { put(it) } })
+            put("recentCategories", JSONArray().apply { s.recentCategories.forEach { put(it.name) } })
+            put("recentMaxAgeDays", s.recentMaxAgeDays)
+            put("compactSearchFilters", s.compactSearchFilters)
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

@@ -73,6 +73,52 @@ impl MediaCategory {
     }
 }
 
+/// Checks whether bytes look like an MPEG-TS (188-byte packet, sync 0x47)
+/// or M2TS (192-byte packet, 4-byte timestamp + sync 0x47) video stream.
+pub fn is_mpeg_ts_bytes(buf: &[u8]) -> bool {
+    if buf.len() >= 188 * 2 + 1 && buf[0] == 0x47 && buf[188] == 0x47 && buf[376] == 0x47 {
+        return true;
+    }
+    if buf.len() >= 192 * 2 + 5 && buf[4] == 0x47 && buf[196] == 0x47 && buf[388] == 0x47 {
+        return true;
+    }
+    if buf.len() >= 188 + 1 && buf.len() < 377 && buf[0] == 0x47 && buf[188] == 0x47 {
+        return true;
+    }
+    false
+}
+
+/// Classifies a file while resolving the ambiguous `.ts` extension (MPEG-TS video vs TypeScript)
+/// by sniffing up to 580 bytes of the file. Only reads the disk for `.ts` files.
+pub fn classify_file_path(path: &std::path::Path, name: &str, mime: &str) -> (MediaCategory, String) {
+    if name.to_ascii_lowercase().ends_with(".ts") {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open(path) {
+            let mut buf = [0u8; 580];
+            if let Ok(n) = f.read(&mut buf) {
+                let sample = &buf[..n];
+                if is_mpeg_ts_bytes(sample) {
+                    return (MediaCategory::Videos, "video/mp2t".to_string());
+                }
+                if n == 0 || (!sample.contains(&0) && std::str::from_utf8(sample).is_ok()) {
+                    return (MediaCategory::Code, "text/typescript".to_string());
+                }
+            }
+        }
+        // Unreadable fallback: avoid blindly trusting `video/mp2t` on tiny/source-tree files.
+        let path_low = path.to_string_lossy().to_ascii_lowercase();
+        let code_hints = ["/src/", "/app/", "/lib/", "/components/", "/node_modules/", "/tests/", "/scripts/"];
+        if code_hints.iter().any(|h| path_low.contains(h)) {
+            return (MediaCategory::Code, "text/typescript".to_string());
+        }
+        if mime == "video/mp2t" {
+            return (MediaCategory::Videos, mime.to_string());
+        }
+        return (MediaCategory::Code, "text/typescript".to_string());
+    }
+    (MediaCategory::from_name_and_mime(name, mime), mime.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEntry {
     pub name: String,
@@ -154,6 +200,12 @@ pub struct SearchQuery {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub sort: Option<String>,
+    #[serde(default)]
+    pub exclude: Option<String>,
+    #[serde(default)]
+    pub exclude_extensions: Vec<String>,
+    #[serde(default)]
+    pub no_extension: bool,
     pub include_hidden: bool,
     pub limit: usize,
 }
@@ -249,4 +301,7 @@ pub struct ServerConfig {
     /// Optional cap on indexed entries (defaults to `MAX_INDEX_ENTRIES` = 200,000 when omitted or 0).
     #[serde(default)]
     pub max_index_entries: Option<usize>,
+    /// Virtual paths (e.g. `internal/Android/data`) or absolute paths excluded from indexing.
+    #[serde(default)]
+    pub excluded_paths: Vec<String>,
 }
