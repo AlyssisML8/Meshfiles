@@ -52,6 +52,14 @@ struct Args {
     /// Allow connections from non-Tailscale LAN addresses (default: Tailscale + loopback only)
     #[arg(long, default_value_t = false)]
     allow_lan: bool,
+
+    /// Maximum number of indexed entries (default: 200000; raise for large trees like Termux home+usr)
+    #[arg(long)]
+    max_entries: Option<usize>,
+
+    /// Periodic background reindex interval in seconds (default: 120; 0 disables periodic reindex)
+    #[arg(long)]
+    reindex_interval: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +73,8 @@ struct FileConfig {
     state_dir: Option<String>,
     is_rooted: Option<bool>,
     allow_non_tailscale_lan: Option<bool>,
+    max_index_entries: Option<usize>,
+    reindex_interval_secs: Option<u64>,
 }
 
 fn parse_root(spec: &str, idx: usize) -> SharedRoot {
@@ -181,6 +191,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .and_then(|c| c.allow_non_tailscale_lan)
         .unwrap_or(args.allow_lan);
+    let max_index_entries = args
+        .max_entries
+        .or_else(|| file_cfg.as_ref().and_then(|c| c.max_index_entries))
+        .filter(|&n| n > 0);
+    let reindex_interval_secs = args
+        .reindex_interval
+        .or_else(|| file_cfg.as_ref().and_then(|c| c.reindex_interval_secs))
+        .unwrap_or(120);
 
     let shared_roots = if !args.roots.is_empty() {
         args.roots
@@ -208,16 +226,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         allow_root_su: false,
         share_root_with_peers: false,
         allow_non_tailscale_lan,
+        max_index_entries,
     };
 
     let mut running = start_server(cfg).await?;
     tracing::info!(
         alias = %device_alias,
         addr = %running.local_addr(),
+        max_entries = running.indexer.max_entries(),
+        reindex_interval_secs,
         "meshfiles-server listening"
     );
 
-    tokio::signal::ctrl_c().await?;
+    if reindex_interval_secs > 0 {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(reindex_interval_secs));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // Consume the immediate first tick (start_server already triggered the initial scan).
+        ticker.tick().await;
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = ticker.tick() => {
+                    running.indexer.rebuild_in_background();
+                }
+            }
+        }
+    } else {
+        tokio::signal::ctrl_c().await?;
+    }
     tracing::info!("shutting down meshfiles-server");
     running.stop();
     Ok(())

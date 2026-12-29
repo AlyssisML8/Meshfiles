@@ -2,7 +2,10 @@ package com.alyssis.meshfiles.ui.screens
 
 import androidx.compose.ui.res.stringResource
 import com.alyssis.meshfiles.R
+import android.app.Activity
 import android.app.ActivityManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -73,7 +76,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -130,6 +137,7 @@ fun GalleryViewerScreen(
         pageCount = { state.items.size.coerceAtLeast(1) },
     )
     var showHud by remember { mutableStateOf(true) }
+    var videoControlsVisible by remember { mutableStateOf(true) }
     var hudResetKey by remember { mutableStateOf(0) }
     var zoomLocked by remember { mutableStateOf(false) }
     var infoItem by remember { mutableStateOf<FileItem?>(null) }
@@ -137,6 +145,40 @@ fun GalleryViewerScreen(
     val activeItem = state.items.getOrNull(pagerState.currentPage)
     val isVideoActive = activeItem?.category == MediaCategory.Videos
     val isLocal = node?.isLocal == true || activeItem?.isLocal == true
+    val isHudVisible = if (isVideoActive) videoControlsVisible else showHud
+
+    val view = LocalView.current
+    val activity = remember(view) { view.context.findActivity() }
+    DisposableEffect(activity, view) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        val prevBehavior = controller?.systemBarsBehavior
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (controller != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+        }
+        onDispose {
+            if (controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                prevBehavior?.let { controller.systemBarsBehavior = it }
+                prevLightStatus?.let { controller.isAppearanceLightStatusBars = it }
+                prevLightNav?.let { controller.isAppearanceLightNavigationBars = it }
+            }
+        }
+    }
+    LaunchedEffect(activity, view, isHudVisible) {
+        val window = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        if (isHudVisible) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     val onToggleHud: () -> Unit = {
         if (showHud) {
@@ -151,6 +193,7 @@ fun GalleryViewerScreen(
         onPageChanged(pagerState.currentPage)
         zoomLocked = false
         showHud = true
+        videoControlsVisible = true
         hudResetKey++
     }
 
@@ -263,6 +306,7 @@ fun GalleryViewerScreen(
                         onTogglePin = { onTogglePin(item) },
                         onOpenExternally = { onOpenExternally(item) },
                         onShowInfo = { infoItem = item },
+                        onControlsVisibleChanged = { videoControlsVisible = it },
                     )
                 } else {
                     ZoomableImagePage(
@@ -700,6 +744,7 @@ private fun VideoGalleryPage(
     onTogglePin: () -> Unit,
     onOpenExternally: () -> Unit,
     onShowInfo: () -> Unit,
+    onControlsVisibleChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
     var controlsVisible by remember(url) { mutableStateOf(true) }
@@ -769,6 +814,10 @@ private fun VideoGalleryPage(
             }
             delay(250L)
         }
+    }
+
+    LaunchedEffect(controlsVisible, isActive) {
+        if (isActive) onControlsVisibleChanged(controlsVisible)
     }
 
     LaunchedEffect(controlsVisible, interactionTick, isPlaying, isSeeking, errorMessage) {
@@ -1015,4 +1064,10 @@ private fun VideoGalleryPage(
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

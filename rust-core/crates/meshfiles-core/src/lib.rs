@@ -65,11 +65,17 @@ impl RunningServer {
     }
 }
 
+fn effective_max_entries(cfg: &ServerConfig) -> usize {
+    cfg.max_index_entries
+        .filter(|&n| n > 0)
+        .unwrap_or(crate::indexer::MAX_INDEX_ENTRIES)
+}
+
 pub async fn start_server(config: ServerConfig) -> error::Result<RunningServer> {
     let indexer = FileIndexer::with_options(
         config.shared_roots.clone(),
         &config.state_dir,
-        crate::indexer::MAX_INDEX_ENTRIES,
+        effective_max_entries(&config),
         config.allow_root_su,
     );
     let _ = indexer.load_snapshot().await;
@@ -465,10 +471,12 @@ impl MeshFilesEngine {
             .shared_indexer
             .lock()
             .map_err(|e| EngineError::Failed { reason: e.to_string() })?;
+        let max_entries = effective_max_entries(cfg);
         if let Some(existing) = &*guard {
             if existing.roots() == cfg.shared_roots
                 && existing.state_dir() == std::path::PathBuf::from(&cfg.state_dir)
                 && existing.skip_root_scan() == cfg.allow_root_su
+                && existing.max_entries() == max_entries
             {
                 return Ok(existing.clone());
             }
@@ -476,7 +484,7 @@ impl MeshFilesEngine {
         let indexer = Arc::new(FileIndexer::with_options(
             cfg.shared_roots.clone(),
             &cfg.state_dir,
-            crate::indexer::MAX_INDEX_ENTRIES,
+            max_entries,
             cfg.allow_root_su,
         ));
         *guard = Some(indexer.clone());
@@ -797,6 +805,7 @@ mod tests {
                 allow_root_su: false,
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
+                max_index_entries: None,
             }),
             indexer: FileIndexer::new(roots, state_dir),
             root_su: None,
@@ -1874,6 +1883,7 @@ mod tests {
                 allow_root_su: false,
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
+                max_index_entries: None,
             }),
             indexer,
             root_su: None,
@@ -1952,6 +1962,7 @@ mod tests {
                 allow_root_su: false,
                 share_root_with_peers: false,
                 allow_non_tailscale_lan: false,
+                max_index_entries: None,
             }),
             indexer: FileIndexer::new(roots, &state_dir),
             root_su: None,

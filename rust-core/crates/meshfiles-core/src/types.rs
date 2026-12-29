@@ -246,4 +246,7 @@ pub struct ServerConfig {
     /// fd7a:115c:a1e0::/48) and loopback clients, rejecting other Wi-Fi/LAN hosts.
     #[serde(default)]
     pub allow_non_tailscale_lan: bool,
+    /// Optional cap on indexed entries (defaults to `MAX_INDEX_ENTRIES` = 200,000 when omitted or 0).
+    #[serde(default)]
+    pub max_index_entries: Option<usize>,
 }
