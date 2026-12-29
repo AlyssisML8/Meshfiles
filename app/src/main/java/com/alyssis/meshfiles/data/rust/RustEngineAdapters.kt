@@ -632,6 +632,14 @@ class RealSearchEngine(
             .put("sort", request.sort ?: JSONObject.NULL)
             .put("exclude", request.excludeQuery.trim().takeIf { it.isNotEmpty() } ?: JSONObject.NULL)
             .put("exclude_extensions", JSONArray().apply { request.excludeExtensions.forEach { put(it) } })
+            .put(
+                "exclude_rules",
+                JSONArray().apply {
+                    request.excludeRules.forEach { r ->
+                        put(JSONObject().put("text", r.text).put("mode", r.apiMode))
+                    }
+                },
+            )
             .put("no_extension", request.noExtension)
             .put("include_hidden", request.includeHidden)
             .put("limit", request.limit.coerceIn(1, 10_000))

@@ -99,6 +99,7 @@ import com.alyssis.meshfiles.R
 import com.alyssis.meshfiles.data.contracts.CacheTier
 import com.alyssis.meshfiles.data.contracts.DateFilterDirection
 import com.alyssis.meshfiles.data.contracts.DateFilterUnit
+import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HighlightRange
 import com.alyssis.meshfiles.data.contracts.MeshNode
@@ -143,7 +144,7 @@ private val PRESET_EXT_COLLECTIONS: List<Pair<String, String>> = listOf(
 fun SearchScreen(
     state: SearchUiState,
     slotStates: Map<String, CacheTier>,
-    compactFilters: Boolean = false,
+    recentExtensions: List<String> = listOf("mp4", "zip", "png"),
     rootLabels: Map<String, String> = emptyMap(),
     rootPaths: Map<String, String> = emptyMap(),
     nodeById: (String) -> MeshNode?,
@@ -155,10 +156,10 @@ fun SearchScreen(
     onSelectEntryFilter: (SearchEntryFilter) -> Unit,
     onSelectModifiedFilter: (SearchModifiedFilter, Long?, Int?) -> Unit,
     onSetRelativeDateFilter: (DateFilterDirection, Int?, DateFilterUnit) -> Unit = { _, _, _ -> },
-    onExtensionFilterChange: (String) -> Unit,
+    onSetExtensions: (List<String>) -> Unit = {},
     onToggleNoExtension: () -> Unit = {},
-    onExcludeQueryChange: (String) -> Unit = {},
-    onExcludeExtensionFilterChange: (String) -> Unit = {},
+    onSetExcludeRules: (List<ExcludeRule>) -> Unit = {},
+    onRecordRecentExtension: (String) -> Unit = {},
     onSelectMaxDepth: (Int?) -> Unit,
     onSelectSort: (SearchSort) -> Unit = {},
     onToggleCompactFilters: () -> Unit = {},
@@ -450,7 +451,11 @@ fun SearchScreen(
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Type to search files and folders",
+                        text = when (state.entryFilter) {
+                            SearchEntryFilter.FOLDERS -> "Type to search folders"
+                            SearchEntryFilter.FILES -> "Type to search files"
+                            else -> "Type to search files and folders"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -503,6 +508,7 @@ fun SearchScreen(
                     state.noExtension,
                     state.excludeQuery,
                     state.excludeExtensionFilter,
+                    state.excludeRules,
                     state.maxDepth,
                     state.sort,
                 ) {
@@ -735,29 +741,27 @@ fun SearchScreen(
     }
 
     if (filtersSheetOpen) {
-        ModalBottomSheet(onDismissRequest = { filtersSheetOpen = false }) {
-            SearchFiltersSheetContent(
-                state = state,
-                compact = compactFilters,
-                onToggleCompact = onToggleCompactFilters,
-                onSelectMode = onSelectMode,
-                onToggleCase = onToggleCase,
-                onSelectScope = onSelectScope,
-                onSelectEntryFilter = onSelectEntryFilter,
-                onSelectModifiedFilter = onSelectModifiedFilter,
-                onSetRelativeDateFilter = onSetRelativeDateFilter,
-                onPickExactDate = { filter ->
-                    pendingDateFilter = filter
-                    pendingDateMillis = state.modifiedDateEpochMs ?: System.currentTimeMillis()
-                },
-                onExtensionFilterChange = onExtensionFilterChange,
-                onToggleNoExtension = onToggleNoExtension,
-                onExcludeQueryChange = onExcludeQueryChange,
-                onExcludeExtensionFilterChange = onExcludeExtensionFilterChange,
-                onSelectMaxDepth = onSelectMaxDepth,
-                onResetFilters = onResetFilters,
-            )
-        }
+        FiltersSheet(
+            state = state,
+            recentExtensions = recentExtensions,
+            onModeChange = onSelectMode,
+            onToggleCase = onToggleCase,
+            onSelectScope = onSelectScope,
+            onSelectDepth = onSelectMaxDepth,
+            onSelectEntryFilter = onSelectEntryFilter,
+            onSetExtensions = onSetExtensions,
+            onToggleNoExtension = onToggleNoExtension,
+            onSetRelativeDate = onSetRelativeDateFilter,
+            onClearDate = { onSelectModifiedFilter(SearchModifiedFilter.ANY, null, null) },
+            onPickExactDate = { filter ->
+                pendingDateFilter = filter
+                pendingDateMillis = state.modifiedDateEpochMs ?: System.currentTimeMillis()
+            },
+            onSetExcludeRules = onSetExcludeRules,
+            onRecordRecentExtension = onRecordRecentExtension,
+            onResetFilters = onResetFilters,
+            onDismiss = { filtersSheetOpen = false },
+        )
     }
 
     pendingDateFilter?.let { targetFilter ->

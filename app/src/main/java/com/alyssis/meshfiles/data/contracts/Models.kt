@@ -92,11 +92,30 @@ enum class DateFilterDirection(val label: String) {
     OLDER_THAN("Older than"),
 }
 
-enum class DateFilterUnit(val label: String, val approxMs: Long) {
-    HOURS("hours", 60L * 60L * 1000L),
-    DAYS("days", 24L * 60L * 60L * 1000L),
-    MONTHS("months", 30L * 24L * 60L * 60L * 1000L),
-    YEARS("years", 365L * 24L * 60L * 60L * 1000L),
+enum class DateFilterUnit(val label: String, val shortLabel: String, val approxMs: Long) {
+    HOURS("hours", "h", 60L * 60L * 1000L),
+    DAYS("days", "d", 24L * 60L * 60L * 1000L),
+    WEEKS("weeks", "w", 7L * 24L * 60L * 60L * 1000L),
+    MONTHS("months", "mo", 30L * 24L * 60L * 60L * 1000L),
+    YEARS("years", "y", 365L * 24L * 60L * 60L * 1000L),
+}
+
+enum class ExcludeMatch(val label: String) {
+    BOTH("Ext or name"),
+    EXTENSION("Extension"),
+    NAME("Name"),
+}
+
+data class ExcludeRule(
+    val text: String,
+    val match: ExcludeMatch = ExcludeMatch.NAME,
+) {
+    val apiMode: String
+        get() = when (match) {
+            ExcludeMatch.BOTH -> "both"
+            ExcludeMatch.EXTENSION -> "extension"
+            ExcludeMatch.NAME -> "name"
+        }
 }
 
 val DEFAULT_RECENT_CATEGORIES: Set<MediaCategory> = setOf(
@@ -225,6 +244,7 @@ data class SearchRequest(
     val extensions: List<String> = emptyList(),
     val excludeQuery: String = "",
     val excludeExtensions: List<String> = emptyList(),
+    val excludeRules: List<ExcludeRule> = emptyList(),
     val noExtension: Boolean = false,
     val dateDirection: DateFilterDirection = DateFilterDirection.LAST,
     val dateAmount: Int? = null,
@@ -390,6 +410,7 @@ data class AppSettings(
     val recentCategories: Set<MediaCategory> = DEFAULT_RECENT_CATEGORIES,
     val recentMaxAgeDays: Int = 7,
     val compactSearchFilters: Boolean = false,
+    val recentSearchExtensions: List<String> = listOf("mp4", "zip", "png"),
 )
 
 val CACHE_LIMIT_STEPS_GB = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f, 8.0f)

@@ -974,7 +974,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 50,
             })
             .await;
@@ -994,7 +994,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 50,
             })
             .await
@@ -1016,7 +1016,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: true,
+                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: true,
                 limit: 50,
             })
             .await
@@ -1368,7 +1368,7 @@ mod tests {
 
         let mk = |mode, q: &str, limit| SearchQuery {
             q: q.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false, limit,
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false, limit,
         };
 
         // Literal, case-insensitive: matches all 51 report files, returns only 5, shortest name first.

@@ -185,6 +185,14 @@ class MeshHttpClient {
                     if (!request.sort.isNullOrBlank()) addQueryParameter("sort", request.sort)
                     if (request.excludeQuery.isNotBlank()) addQueryParameter("exclude", request.excludeQuery.trim())
                     if (request.excludeExtensions.isNotEmpty()) addQueryParameter("exclude_ext", request.excludeExtensions.joinToString(","))
+                    if (request.excludeRules.isNotEmpty()) {
+                        val rulesJson = JSONArray().apply {
+                            request.excludeRules.forEach { r ->
+                                put(JSONObject().put("text", r.text).put("mode", r.apiMode))
+                            }
+                        }.toString()
+                        addQueryParameter("exclude_rules", rulesJson)
+                    }
                     if (request.noExtension) addQueryParameter("no_ext", "true")
                     if (request.limit != 200) addQueryParameter("limit", request.limit.toString())
                 }

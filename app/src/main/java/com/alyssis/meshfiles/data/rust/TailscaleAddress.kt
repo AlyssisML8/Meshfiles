@@ -77,9 +77,11 @@ object TailscaleAddress {
      *  2. the detected Tailscale IPv4 address (100.64.0.0/10, works without MagicDNS), otherwise
      *  3. the local alias as an offline placeholder.
      */
-    fun advertisedHost(s: AppSettings): String {
+    fun advertisedHost(s: AppSettings, detectedMagicDns: String? = null): String {
         val override = (MagicDnsName.parseUserInput(s.magicDnsHost) as? MagicDnsName.UserHost.Valid)?.host
         if (override != null) return override
+        val autoHost = detectedMagicDns?.trim()?.trimEnd('.')?.takeIf { it.isNotEmpty() }
+        if (autoHost != null) return autoHost
         return detectIPv4() ?: s.localAlias
     }
 }

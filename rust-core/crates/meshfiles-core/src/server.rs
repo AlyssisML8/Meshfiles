@@ -74,6 +74,7 @@ struct SearchParams {
     sort: Option<String>,
     exclude: Option<String>,
     exclude_ext: Option<String>,
+    exclude_rules: Option<String>,
     no_ext: Option<bool>,
     hidden: Option<bool>,
     limit: Option<usize>,
@@ -611,6 +612,11 @@ async fn search_handler(
             .map(|s| s.trim().trim_start_matches('.').to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .collect(),
+        exclude_rules: p
+            .exclude_rules
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default(),
         no_extension: p.no_ext.unwrap_or(false),
         include_hidden: p.hidden.unwrap_or(false),
         limit: p.limit.unwrap_or(200),

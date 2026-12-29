@@ -20,6 +20,7 @@ import com.alyssis.meshfiles.data.contracts.CacheTier
 import com.alyssis.meshfiles.data.contracts.CategoryStat
 import com.alyssis.meshfiles.data.contracts.DateFilterDirection
 import com.alyssis.meshfiles.data.contracts.DateFilterUnit
+import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HomeCategory
 import com.alyssis.meshfiles.data.contracts.MediaCategory
@@ -135,6 +136,7 @@ data class SearchUiState(
     val noExtension: Boolean = false,
     val excludeQuery: String = "",
     val excludeExtensionFilter: String = "",
+    val excludeRules: List<ExcludeRule> = emptyList(),
     val maxDepth: Int? = null,
     val sort: SearchSort = SearchSort.RELEVANCE,
     val result: SearchResultState = SearchResultState(),
@@ -144,13 +146,15 @@ data class SearchUiState(
 
     val hasSearchCriteria: Boolean
         get() = query.isNotBlank() ||
-            entryFilter != SearchEntryFilter.ALL ||
+            (entryFilter != SearchEntryFilter.ALL &&
+                entryFilter != SearchEntryFilter.FOLDERS &&
+                entryFilter != SearchEntryFilter.FILES) ||
             modifiedFilter != SearchModifiedFilter.ANY ||
             extensionFilter.isNotBlank() ||
             noExtension ||
             excludeQuery.isNotBlank() ||
             excludeExtensionFilter.isNotBlank() ||
-            maxDepth != null
+            excludeRules.isNotEmpty()
 
     val activeFilterCount: Int
         get() {
@@ -162,6 +166,7 @@ data class SearchUiState(
             if (noExtension) count++
             if (excludeQuery.isNotBlank()) count++
             if (excludeExtensionFilter.isNotBlank()) count++
+            if (excludeRules.isNotEmpty()) count++
             if (maxDepth != null) count++
             return count
         }
@@ -1925,6 +1930,25 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         runSearch()
     }
 
+    fun setSearchExcludeRules(rules: List<ExcludeRule>) {
+        _search.update { it.copy(excludeRules = rules) }
+        runSearch()
+    }
+
+    fun setSearchExtensions(exts: List<String>) {
+        _search.update { it.copy(extensionFilter = exts.joinToString(", ")) }
+        runSearch()
+    }
+
+    fun recordRecentSearchExtension(rawExt: String) {
+        val ext = rawExt.trim().trimStart('.').lowercase()
+        if (ext.isEmpty()) return
+        container.updateSettings { s ->
+            val next = (listOf(ext) + s.recentSearchExtensions.filterNot { it == ext }).take(8)
+            s.copy(recentSearchExtensions = next)
+        }
+    }
+
     fun setSearchMaxDepth(depth: Int?) {
         _search.update { it.copy(maxDepth = depth) }
         runSearch()
@@ -1952,6 +1976,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 noExtension = false,
                 excludeQuery = "",
                 excludeExtensionFilter = "",
+                excludeRules = emptyList(),
                 maxDepth = null,
             )
         }
@@ -2205,6 +2230,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 extensions = SearchRequest.parseExtensionFilter(s.extensionFilter),
                 excludeQuery = s.excludeQuery,
                 excludeExtensions = SearchRequest.parseExtensionFilter(s.excludeExtensionFilter),
+                excludeRules = s.excludeRules,
                 noExtension = s.noExtension,
                 maxDepth = s.maxDepth,
                 sort = s.sort.apiValue,

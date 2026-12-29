@@ -87,6 +87,13 @@ class PreferencesStore(private val context: Context) {
                 } ?: DEFAULT_RECENT_CATEGORIES,
                 recentMaxAgeDays = o.optInt("recentMaxAgeDays", 7).coerceIn(1, 365),
                 compactSearchFilters = o.optBoolean("compactSearchFilters", false),
+                recentSearchExtensions = o.optJSONArray("recentSearchExtensions")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().trimStart('.').lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }
+                }?.takeIf { it.isNotEmpty() } ?: listOf("mp4", "zip", "png"),
             )
         }.getOrElse { freshSettings(generateToken()) }
     }
@@ -124,6 +131,7 @@ class PreferencesStore(private val context: Context) {
             put("recentCategories", JSONArray().apply { s.recentCategories.forEach { put(it.name) } })
             put("recentMaxAgeDays", s.recentMaxAgeDays)
             put("compactSearchFilters", s.compactSearchFilters)
+            put("recentSearchExtensions", JSONArray().apply { s.recentSearchExtensions.forEach { put(it) } })
         }
         prefs.edit().putString(KEY_SETTINGS, o.toString()).apply()
     }

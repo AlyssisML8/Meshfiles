@@ -178,6 +178,20 @@ pub enum ModifiedDatePreset {
     Last30Days,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExcludeRuleMode {
+    Both,
+    Extension,
+    Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludeRule {
+    pub text: String,
+    pub mode: ExcludeRuleMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub q: String,
@@ -204,6 +218,8 @@ pub struct SearchQuery {
     pub exclude: Option<String>,
     #[serde(default)]
     pub exclude_extensions: Vec<String>,
+    #[serde(default)]
+    pub exclude_rules: Vec<ExcludeRule>,
     #[serde(default)]
     pub no_extension: bool,
     pub include_hidden: bool,

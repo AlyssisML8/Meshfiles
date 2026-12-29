@@ -18,8 +18,8 @@ use crate::security::{
     is_android_duplicate_mount, is_virtual_kernel_path, load_virtual_mount_points,
 };
 use crate::types::{
-    classify_file_path, FileEntry, FileKind, HighlightSpan, MediaCategory, ModifiedDatePreset,
-    SearchHit, SearchMode, SearchQuery, SearchResponse, SearchScope, SharedRoot,
+    classify_file_path, ExcludeRuleMode, FileEntry, FileKind, HighlightSpan, MediaCategory,
+    ModifiedDatePreset, SearchHit, SearchMode, SearchQuery, SearchResponse, SearchScope, SharedRoot,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -929,6 +929,19 @@ pub(crate) fn search_entries_with_removed(
         .filter(|s| !s.is_empty())
         .map(|s| format!(".{s}"))
         .collect();
+    let prepared_exclude_rules: Vec<(String, String, ExcludeRuleMode)> = query
+        .exclude_rules
+        .iter()
+        .filter_map(|r| {
+            let t = r.text.trim().trim_matches('/');
+            if t.is_empty() {
+                return None;
+            }
+            let low = t.to_lowercase();
+            let ext_suffix = if low.starts_with('.') { low.clone() } else { format!(".{low}") };
+            Some((low, ext_suffix, r.mode))
+        })
+        .collect();
     let exclude_ext_suffixes: Vec<String> = query
         .exclude_extensions
         .iter()
@@ -1012,6 +1025,24 @@ pub(crate) fn search_entries_with_removed(
             let hay = if query.case_sensitive { e.name.as_str() } else { lower[i].as_str() };
             if exclude_terms.iter().any(|t| hay.contains(t.as_str())) {
                 return false;
+            }
+        }
+        if !prepared_exclude_rules.is_empty() {
+            let rel = if let Some(prefix_slash) = &folder_prefix_slash {
+                e.path.strip_prefix(prefix_slash.as_str()).unwrap_or(e.path.as_str())
+            } else {
+                e.path.split_once('/').map(|(_, r)| r).unwrap_or(e.path.as_str())
+            };
+            for (text_low, ext_suffix, mode) in &prepared_exclude_rules {
+                let name_hit = *mode != ExcludeRuleMode::Extension
+                    && rel.split('/').any(|seg| seg.eq_ignore_ascii_case(text_low));
+                let ext_hit = *mode != ExcludeRuleMode::Name
+                    && e.kind == FileKind::File
+                    && lower[i].len() > ext_suffix.len()
+                    && lower[i].ends_with(ext_suffix.as_str());
+                if name_hit || ext_hit {
+                    return false;
+                }
             }
         }
         if let (Some(prefix), Some(prefix_slash)) = (&folder_prefix, &folder_prefix_slash) {
@@ -1613,7 +1644,7 @@ mod tests {
             scope: SearchScope::All, path_prefix: None, category: None, kind: None,
             modified_before_ms: None, modified_after_ms: None, modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), no_extension: false,
+            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false,
             include_hidden: true, limit: 50,
         };
         // Typo tolerated by Levenshtein distance
@@ -1678,7 +1709,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
             limit: 100,
         };
         let (_, _, searched) = search_index(&index, &query).unwrap();
@@ -1740,7 +1771,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 100,
             };
             search_index(&index, &query).unwrap().2
@@ -1768,7 +1799,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: true,
+            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: true,
             limit: 100,
         };
         assert_eq!(search_index(&index, &hidden_query).unwrap().2[0].entry.child_count, Some(3));
@@ -1847,7 +1878,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
             limit: 10,
         };
         let res = runtime.block_on(indexer.search(&query)).unwrap();
@@ -1908,7 +1939,7 @@ mod tests {
                 modified_after_ms: None,
                 modified_preset: None,
                 extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
                 limit: 100,
             })
             .await
@@ -1955,7 +1986,7 @@ mod tests {
             modified_after_ms: None,
             modified_preset: None,
             extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false,
+            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false,
             limit: 100,
         };
 
@@ -2137,7 +2168,7 @@ mod bench {
 
     fn q(mode: SearchMode, text: &str) -> SearchQuery {
         SearchQuery { q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), no_extension: false, include_hidden: false, limit: 100 }
+            path_prefix: None, category: None, kind: None, modified_before_ms: None, modified_after_ms: None, modified_preset: None, extensions: Vec::new(), max_depth: None, sort: None, exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(), no_extension: false, include_hidden: false, limit: 100 }
     }
 
     /// Run with: cargo test -p meshfiles-core --release -- --ignored --nocapture bench_browse
