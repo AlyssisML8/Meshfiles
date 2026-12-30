@@ -241,8 +241,7 @@ fun FiltersSheet(
                         SearchModifiedFilter.LAST_24_HOURS -> "< 24h"
                         SearchModifiedFilter.LAST_7_DAYS -> "< 7d"
                         SearchModifiedFilter.LAST_30_DAYS -> "< 30d"
-                        SearchModifiedFilter.RELATIVE -> {
-                            val amt = state.dateAmount ?: return@let null
+                        SearchModifiedFilter.RELATIVE -> state.dateAmount?.let { amt ->
                             val dirSign = if (state.dateDirection == DateFilterDirection.OLDER_THAN) ">" else "<"
                             "$dirSign $amt${state.dateUnit.shortLabel}"
                         }

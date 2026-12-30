@@ -691,7 +691,7 @@ fun SettingsScreen(
                         SectionDivider()
                         SectionLabel("Security & power")
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
