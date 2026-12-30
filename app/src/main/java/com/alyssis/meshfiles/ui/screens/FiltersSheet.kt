@@ -89,6 +89,7 @@ import com.alyssis.meshfiles.data.contracts.DateFilterUnit
 import com.alyssis.meshfiles.data.contracts.ExcludeMatch
 import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.SearchEntryFilter
+import com.alyssis.meshfiles.data.contracts.SearchHitItem
 import com.alyssis.meshfiles.data.contracts.SearchMode
 import com.alyssis.meshfiles.data.contracts.SearchModifiedFilter
 import com.alyssis.meshfiles.data.contracts.SearchScope
@@ -126,6 +127,7 @@ private val EXT_PRESETS: List<Pair<String, List<String>>> = listOf(
 fun FiltersSheet(
     state: SearchUiState,
     recentExtensions: List<String>,
+    currentHits: List<SearchHitItem> = emptyList(),
     onModeChange: (SearchMode) -> Unit,
     onToggleCase: () -> Unit,
     onSelectScope: (SearchScope) -> Unit,
@@ -350,6 +352,7 @@ fun FiltersSheet(
                 )
                 FilterTab.EXCLUDE -> ExcludeTab(
                     rules = state.excludeRules,
+                    hits = currentHits,
                     onSetRules = onSetExcludeRules,
                 )
             }
@@ -772,87 +775,230 @@ private fun AmountEntry(
     }
 }
 
+private val QUICK_EXCLUDE_PRESETS: List<Pair<String, ExcludeMatch>> = listOf(
+    ".tmp" to ExcludeMatch.EXTENSION,
+    ".log" to ExcludeMatch.EXTENSION,
+    ".bak" to ExcludeMatch.EXTENSION,
+    "build" to ExcludeMatch.NAME,
+    "cache" to ExcludeMatch.NAME,
+    "node_modules" to ExcludeMatch.NAME,
+    ".git" to ExcludeMatch.NAME,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ExcludeTab(
     rules: List<ExcludeRule>,
+    hits: List<SearchHitItem>,
     onSetRules: (List<ExcludeRule>) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
+    var editingRule by remember { mutableStateOf<ExcludeRule?>(null) }
 
-    fun addDraft() {
-        val text = draft.trim().trim('/')
-        if (text.isNotEmpty() && rules.none { it.text.equals(text, ignoreCase = true) }) {
-            val match = if (text.startsWith(".")) ExcludeMatch.BOTH else ExcludeMatch.NAME
-            onSetRules(rules + ExcludeRule(text, match))
+    fun addRule(raw: String, forcedMatch: ExcludeMatch? = null) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        val isFolderHint = trimmed.endsWith("/")
+        val clean = trimmed.trim('/')
+        if (clean.isEmpty()) return
+        val match = forcedMatch ?: when {
+            isFolderHint -> ExcludeMatch.NAME
+            clean.startsWith(".") && clean.length > 1 -> ExcludeMatch.EXTENSION
+            else -> ExcludeMatch.NAME
         }
+        if (rules.none { it.text.equals(clean, ignoreCase = true) && it.match == match }) {
+            onSetRules(rules + ExcludeRule(clean, match))
+        }
+    }
+
+    fun commitDraft() {
+        draft.split(',', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { addRule(it) }
         draft = ""
+    }
+
+    val activeKeys = remember(rules) { rules.map { it.text.lowercase() }.toSet() }
+
+    val topResultExts = remember(hits, activeKeys) {
+        hits.asSequence()
+            .map { it.item }
+            .filter { !it.isDirectory }
+            .mapNotNull { item ->
+                item.name.substringAfterLast('.', "")
+                    .lowercase()
+                    .takeIf { ext -> ext.isNotEmpty() && ".$ext" !in activeKeys && ext !in activeKeys }
+            }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(4)
+    }
+
+    val topResultFolders = remember(hits, activeKeys) {
+        hits.asSequence()
+            .map { it.item.path.substringBeforeLast('/', "").substringAfterLast('/') }
+            .filter { seg -> seg.isNotEmpty() && seg.lowercase() !in activeKeys }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(4)
     }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        if (rules.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                rules.forEach { rule ->
+                    Box {
+                        InputChip(
+                            selected = true,
+                            onClick = { editingRule = rule },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (rule.match == ExcludeMatch.EXTENSION) {
+                                        Icons.Rounded.Description
+                                    } else {
+                                        Icons.Rounded.Folder
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                val suffix = when (rule.match) {
+                                    ExcludeMatch.EXTENSION -> " (ext)"
+                                    ExcludeMatch.BOTH -> " (both)"
+                                    ExcludeMatch.NAME -> ""
+                                }
+                                Text("${rule.text}$suffix", maxLines = 1)
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Remove ${rule.text}",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onSetRules(rules - rule) },
+                                )
+                            },
+                        )
+                        DropdownMenu(
+                            expanded = editingRule == rule,
+                            onDismissRequest = { editingRule = null },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Files ending in ${rule.text}") },
+                                onClick = {
+                                    editingRule = null
+                                    onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.EXTENSION) else it })
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Items named ${rule.text}") },
+                                onClick = {
+                                    editingRule = null
+                                    onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.NAME) else it })
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Both extension and name") },
+                                onClick = {
+                                    editingRule = null
+                                    onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.BOTH) else it })
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = draft,
-            onValueChange = { draft = it },
-            placeholder = { Text("Name or .ext (e.g. node_modules, .tmp)") },
+            onValueChange = { raw ->
+                if (raw.endsWith(" ") || raw.endsWith(",")) {
+                    draft = raw.dropLast(1)
+                    commitDraft()
+                } else {
+                    draft = raw
+                }
+            },
+            placeholder = { Text("Hide .ext, folder/, or name") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { addDraft() }),
+            keyboardActions = KeyboardActions(onDone = { commitDraft() }),
             trailingIcon = {
                 if (draft.isNotBlank()) {
-                    IconButton(onClick = { addDraft() }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { commitDraft() }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Rounded.Add, contentDescription = "Add exclude rule", modifier = Modifier.size(18.dp))
                     }
                 }
             },
             modifier = Modifier.fillMaxWidth(),
         )
-        rules.forEach { rule ->
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+
+        if (topResultExts.isNotEmpty() || topResultFolders.isNotEmpty()) {
+            Text(
+                "Hide from current results",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    rule.text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Surface(
-                    onClick = {
-                        val next = ExcludeMatch.entries[(rule.match.ordinal + 1) % ExcludeMatch.entries.size]
-                        onSetRules(rules.map { if (it == rule) it.copy(match = next) else it })
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                ) {
-                    Text(
-                        text = "${rule.match.label} ▾",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                topResultExts.forEach { (ext, count) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { addRule(".$ext", ExcludeMatch.EXTENSION) },
+                        label = { Text(".$ext ($count)") },
                     )
                 }
-                IconButton(
-                    onClick = { onSetRules(rules - rule) },
-                    modifier = Modifier.size(32.dp),
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Remove ${rule.text}", modifier = Modifier.size(18.dp))
+                topResultFolders.forEach { (folder, count) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { addRule(folder, ExcludeMatch.NAME) },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = { Text("$folder/ ($count)") },
+                    )
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
         }
-        if (rules.isEmpty()) {
-            Text(
-                "Entries starting with a dot can match extensions, exact names (like .tmp folders), or both.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-            )
+
+        Text(
+            "Quick presets",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            QUICK_EXCLUDE_PRESETS.forEach { (preset, match) ->
+                val isSelected = rules.any { it.text.equals(preset, ignoreCase = true) && it.match == match }
+                FilterChip(
+                    selected = isSelected,
+                    onClick = {
+                        if (isSelected) {
+                            onSetRules(rules.filterNot { it.text.equals(preset, ignoreCase = true) && it.match == match })
+                        } else {
+                            addRule(preset, match)
+                        }
+                    },
+                    label = { Text(if (match == ExcludeMatch.NAME) "$preset/" else preset) },
+                )
+            }
         }
     }
 }

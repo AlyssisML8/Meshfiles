@@ -123,6 +123,7 @@ data class SearchUiState(
     val mode: SearchMode = SearchMode.LITERAL,
     val caseSensitive: Boolean = false,
     val scope: SearchScope = SearchScope.ALL,
+    val scopeTargetName: String = "all devices",
     val locationLabel: String = "",
     val searchFolderOverride: String? = null,
     val entryFilter: SearchEntryFilter = SearchEntryFilter.ALL,
@@ -190,6 +191,17 @@ data class CategoryUiState(
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
     val hasMore: Boolean get() = items.size < totalCount && currentLimit < 10_000
 }
+
+@Immutable
+data class CompressConflict(
+    val nodeId: String,
+    val items: List<FileItem>,
+    val parentPath: String,
+    val archiveName: String,
+    val excludedPaths: List<String>,
+    val excludeRegex: String?,
+    val fromSearch: Boolean,
+)
 
 data class GalleryUiState(
     val open: Boolean = false,
@@ -287,6 +299,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _sendItems = MutableStateFlow<Pair<MeshNode, List<FileItem>>?>(null)
     val sendItems: StateFlow<Pair<MeshNode, List<FileItem>>?> = _sendItems.asStateFlow()
+
+    private val _compressConflict = MutableStateFlow<CompressConflict?>(null)
+    val compressConflict: StateFlow<CompressConflict?> = _compressConflict.asStateFlow()
 
     val nodes: StateFlow<List<MeshNode>> = container.nodeDiscovery.nodes
 
@@ -636,12 +651,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
         _categoryStats.value = stats
 
-        val allowedCats = settings.value.recentCategories
-        val maxAgeDays = settings.value.recentMaxAgeDays.coerceIn(1, 365)
-        if (allowedCats.isEmpty()) {
-            _recentFiles.value = emptyList()
-            return
-        }
+        val st = settings.value
+        val maxAgeDays = st.recentMaxAgeDays.coerceIn(1, 365)
+        val excludedPaths = st.recentExcludedPaths.map { it.trim('/') }.filter { it.isNotEmpty() }
         val recentRes = container.searchEngine.search(
             SearchRequest(
                 query = "",
@@ -649,13 +661,15 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 scope = SearchScope.DEVICE,
                 nodeId = local.id,
                 entryFilter = SearchEntryFilter.FILES,
+                extensions = st.recentIncludedExtensions,
+                excludeExtensions = st.recentExcludedExtensions,
                 modifiedFilter = SearchModifiedFilter.RELATIVE,
                 dateDirection = com.alyssis.meshfiles.data.contracts.DateFilterDirection.LAST,
                 dateAmount = maxAgeDays,
                 dateUnit = com.alyssis.meshfiles.data.contracts.DateFilterUnit.DAYS,
                 sort = "modified_desc",
                 includeHidden = includeHidden,
-                limit = 40,
+                limit = if (excludedPaths.isEmpty()) 20 else 80,
             ),
             local,
             "",
@@ -663,7 +677,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (recentRes.error == null) {
             _recentFiles.value = recentRes.hits
                 .map { it.item }
-                .filter { !it.isDirectory && it.category in allowedCats }
+                .filter { item ->
+                    !item.isDirectory &&
+                        excludedPaths.none { ex -> item.path == ex || item.path.startsWith("$ex/") }
+                }
                 .sortedByDescending { it.modifiedEpochMs }
                 .take(10)
         }
@@ -1205,59 +1222,178 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             .filter { it.startsWith("${node.id}::") }
             .map { it.removePrefix("${node.id}::") }
         val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
-        val parent = _browse.value.currentPath
+        // Place the archive in the common parent of selected items (not inside a selected
+        // folder the user navigated into to exclude subfolders).
+        val parent = commonParentOfItems(items).ifBlank { _browse.value.currentPath }
         if (parent.isBlank()) {
             showMessage("Open a folder before creating an archive")
             return
         }
-        val destZip = "$parent/$cleanName"
         clearSelection()
-        container.transferQueue.runSingleOperation(
-            kind = TransferKind.COMPRESS,
-            title = "Compressing to $cleanName",
-            detail = "${FormatUtils.plural(items.size, "item")}…",
-            work = {
-                container.storageEngine.compressToZip(node, items, destZip, excludedPaths, excludeRegex).getOrThrow()
-                items.size
-            },
-            onFinished = { summary ->
-                invalidateCacheFor(node.id)
-                reloadCurrentFolder()
-                showMessage(
-                    if (summary.failed > 0) summary.firstError ?: "Compression failed"
-                    else "Created $cleanName",
-                )
-            },
+        executeCompress(
+            node = node,
+            items = items,
+            parentPath = parent,
+            archiveName = cleanName,
+            excludedPaths = excludedPaths,
+            excludeRegex = excludeRegex,
+            fromSearch = false,
+            overwrite = false,
         )
     }
 
     fun compressSearchSelectedToZip(archiveName: String, excludeRegex: String? = null) {
         val items = selectedSearchItems()
         val node = items.map { it.nodeId }.distinct().singleOrNull()?.let(::nodeById) ?: return
-        val firstParent = items.firstOrNull()?.path?.substringBeforeLast('/', "") ?: ""
+        val firstParent = commonParentOfItems(items)
+            .ifBlank { items.firstOrNull()?.path?.substringBeforeLast('/', "").orEmpty() }
         if (firstParent.isBlank()) {
             showMessage("Cannot compress root items directly")
             return
         }
         val cleanName = archiveName.trim().let { if (it.endsWith(".zip", ignoreCase = true)) it else "$it.zip" }
         clearSearchSelection()
+        executeCompress(
+            node = node,
+            items = items,
+            parentPath = firstParent,
+            archiveName = cleanName,
+            excludedPaths = emptyList(),
+            excludeRegex = excludeRegex,
+            fromSearch = true,
+            overwrite = false,
+        )
+    }
+
+    fun dismissCompressConflict() {
+        _compressConflict.value = null
+    }
+
+    fun resolveCompressConflict(policy: ConflictPolicy) {
+        val req = _compressConflict.value ?: return
+        _compressConflict.value = null
+        val node = nodeById(req.nodeId) ?: return
+        when (policy) {
+            ConflictPolicy.REPLACE -> executeCompress(
+                node = node,
+                items = req.items,
+                parentPath = req.parentPath,
+                archiveName = req.archiveName,
+                excludedPaths = req.excludedPaths,
+                excludeRegex = req.excludeRegex,
+                fromSearch = req.fromSearch,
+                overwrite = true,
+            )
+            ConflictPolicy.KEEP_BOTH -> viewModelScope.launch {
+                val uniqueName = pickUniqueZipName(node, req.parentPath, req.archiveName)
+                executeCompress(
+                    node = node,
+                    items = req.items,
+                    parentPath = req.parentPath,
+                    archiveName = uniqueName,
+                    excludedPaths = req.excludedPaths,
+                    excludeRegex = req.excludeRegex,
+                    fromSearch = req.fromSearch,
+                    overwrite = false,
+                )
+            }
+            ConflictPolicy.SKIP, ConflictPolicy.ASK -> Unit
+        }
+    }
+
+    private fun executeCompress(
+        node: MeshNode,
+        items: List<FileItem>,
+        parentPath: String,
+        archiveName: String,
+        excludedPaths: List<String>,
+        excludeRegex: String?,
+        fromSearch: Boolean,
+        overwrite: Boolean,
+    ) {
+        val destZip = "$parentPath/$archiveName"
+        var conflictHit = false
         container.transferQueue.runSingleOperation(
             kind = TransferKind.COMPRESS,
-            title = "Compressing to $cleanName",
+            title = "Compressing to $archiveName",
             detail = "${FormatUtils.plural(items.size, "item")}…",
             work = {
-                container.storageEngine.compressToZip(node, items, "$firstParent/$cleanName", emptyList(), excludeRegex).getOrThrow()
-                items.size
+                val res = container.storageEngine.compressToZip(
+                    node, items, destZip, excludedPaths, excludeRegex, overwrite,
+                )
+                val err = res.exceptionOrNull()
+                if (err != null && !overwrite && isArchiveConflictError(err)) {
+                    conflictHit = true
+                    0
+                } else {
+                    res.getOrThrow()
+                    items.size
+                }
             },
             onFinished = { summary ->
+                if (conflictHit) {
+                    _compressConflict.value = CompressConflict(
+                        nodeId = node.id,
+                        items = items,
+                        parentPath = parentPath,
+                        archiveName = archiveName,
+                        excludedPaths = excludedPaths,
+                        excludeRegex = excludeRegex,
+                        fromSearch = fromSearch,
+                    )
+                    return@runSingleOperation
+                }
                 invalidateCacheFor(node.id)
-                runSearch()
+                if (fromSearch) runSearch() else reloadCurrentFolder()
                 showMessage(
                     if (summary.failed > 0) summary.firstError ?: "Compression failed"
-                    else "Created $cleanName",
+                    else if (overwrite) "Replaced $archiveName"
+                    else "Created $archiveName",
                 )
             },
         )
+    }
+
+    private fun isArchiveConflictError(t: Throwable): Boolean {
+        if (t is com.alyssis.meshfiles.data.rust.MeshHttpClient.HttpStatusException && t.code == 409) {
+            return true
+        }
+        val msg = t.message.orEmpty()
+        return msg.contains("already exists", ignoreCase = true)
+    }
+
+    private fun commonParentOfItems(items: List<FileItem>): String {
+        val parents = items.map { it.path.trim('/').substringBeforeLast('/', "") }
+            .filter { it.isNotEmpty() }
+        if (parents.isEmpty()) return ""
+        var common = parents.first().split('/').filter { it.isNotEmpty() }
+        for (p in parents.drop(1)) {
+            val parts = p.split('/').filter { it.isNotEmpty() }
+            var i = 0
+            while (i < common.size && i < parts.size && common[i] == parts[i]) i++
+            common = common.take(i)
+            if (common.isEmpty()) return ""
+        }
+        return common.joinToString("/")
+    }
+
+    private suspend fun pickUniqueZipName(node: MeshNode, parentPath: String, rawName: String): String {
+        val existing = container.storageEngine.listDirectory(node, parentPath, includeHidden = true)
+            .getOrNull()
+            ?.map { it.name.lowercase() }
+            ?.toSet()
+            .orEmpty()
+        if (rawName.lowercase() !in existing) return rawName
+        val dot = rawName.lastIndexOf('.')
+        val stem = if (dot > 0) rawName.substring(0, dot) else rawName
+        val ext = if (dot > 0) rawName.substring(dot) else ".zip"
+        var n = 1
+        while (n <= 500) {
+            val candidate = "$stem ($n)$ext"
+            if (candidate.lowercase() !in existing) return candidate
+            n++
+        }
+        return "${stem}_${System.currentTimeMillis()}$ext"
     }
 
     fun openArchiveEntry(context: Context, item: FileItem, fromList: List<FileItem>) {
@@ -1758,6 +1894,21 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         return if (formatted.startsWith("/")) "$nodeName $formatted" else "$nodeName / $formatted"
     }
 
+    private fun computeSearchTargetName(scope: SearchScope, folderOverride: String? = null): String {
+        val node = activeNode()
+        val curPath = (folderOverride ?: _browse.value.currentPath).trim('/')
+        return when (scope) {
+            SearchScope.ALL -> "all devices"
+            SearchScope.DEVICE -> if (node == null || node.isLocal) "this device" else node.alias
+            SearchScope.FOLDER -> when {
+                curPath.isEmpty() -> if (node == null || node.isLocal) "this device" else node.alias
+                curPath == "root" -> "/"
+                !curPath.contains('/') -> buildRootLabels()[curPath] ?: curPath
+                else -> curPath.substringAfterLast('/')
+            }
+        }
+    }
+
     private fun computeSearchLocationLabel(scope: SearchScope, folderOverride: String? = null): String {
         val node = activeNode()
         val curPath = folderOverride ?: _browse.value.currentPath
@@ -1775,6 +1926,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             mode = st.defaultSearchMode,
             caseSensitive = st.defaultSearchCaseSensitive,
             scope = defaultScope,
+            scopeTargetName = computeSearchTargetName(defaultScope),
             entryFilter = presetEntryFilter,
             searchFolderOverride = null,
             locationLabel = computeSearchLocationLabel(defaultScope),
@@ -1834,6 +1986,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             val override = if (scope == SearchScope.FOLDER) it.searchFolderOverride else null
             it.copy(
                 scope = scope,
+                scopeTargetName = computeSearchTargetName(scope, override),
                 searchFolderOverride = override,
                 locationLabel = computeSearchLocationLabel(scope, override),
             )
@@ -1844,9 +1997,11 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     fun navigateIntoFolderInSearch(item: FileItem) {
         if (!item.isDirectory) return
         val node = nodeById(item.nodeId)
+        val leafName = item.path.trim('/').substringAfterLast('/').ifBlank { item.name }
         _search.update {
             it.copy(
                 scope = SearchScope.FOLDER,
+                scopeTargetName = leafName,
                 searchFolderOverride = item.path,
                 locationLabel = formatPathDisplay(node, item.path),
                 selectedKeys = emptySet(),
@@ -1963,6 +2118,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         _search.update {
             it.copy(
                 scope = SearchScope.ALL,
+                scopeTargetName = computeSearchTargetName(SearchScope.ALL),
                 searchFolderOverride = null,
                 locationLabel = computeSearchLocationLabel(SearchScope.ALL),
                 entryFilter = SearchEntryFilter.ALL,
@@ -2752,6 +2908,22 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         showMessage("Excluded from indexing")
     }
 
+    fun isPathExcludedFromIndex(path: String): Boolean {
+        val clean = path.trim().trimEnd('/')
+        return settings.value.excludedIndexPaths.any { it.trim().trimEnd('/') == clean }
+    }
+
+    fun toggleExcludedIndexPath(path: String) {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isEmpty()) return
+        if (isPathExcludedFromIndex(clean)) {
+            removeExcludedIndexPath(clean)
+            showMessage("Included in indexing")
+        } else {
+            addExcludedIndexPath(clean)
+        }
+    }
+
     fun removeExcludedIndexPath(path: String) {
         val next = settings.value.excludedIndexPaths.filterNot { it == path }
         container.updateSettings { it.copy(excludedIndexPaths = next) }
@@ -2763,6 +2935,30 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setRecentCategories(categories: Set<MediaCategory>) {
         container.updateSettings { it.copy(recentCategories = categories) }
+        refreshHomeInsights()
+    }
+
+    fun setRecentIncludedExtensions(exts: List<String>) {
+        val clean = exts.map { it.trim().trimStart('.').lowercase() }.filter { it.isNotEmpty() }.distinct()
+        container.updateSettings { it.copy(recentIncludedExtensions = clean) }
+        refreshHomeInsights()
+    }
+
+    fun setRecentExcludedExtensions(exts: List<String>) {
+        val clean = exts.map { it.trim().trimStart('.').lowercase() }.filter { it.isNotEmpty() }.distinct()
+        container.updateSettings { it.copy(recentExcludedExtensions = clean) }
+        refreshHomeInsights()
+    }
+
+    fun addRecentExcludedPath(path: String) {
+        val clean = path.trim().trim('/')
+        if (clean.isEmpty() || clean in settings.value.recentExcludedPaths) return
+        container.updateSettings { it.copy(recentExcludedPaths = it.recentExcludedPaths + clean) }
+        refreshHomeInsights()
+    }
+
+    fun removeRecentExcludedPath(path: String) {
+        container.updateSettings { it.copy(recentExcludedPaths = it.recentExcludedPaths.filterNot { p -> p == path }) }
         refreshHomeInsights()
     }
 

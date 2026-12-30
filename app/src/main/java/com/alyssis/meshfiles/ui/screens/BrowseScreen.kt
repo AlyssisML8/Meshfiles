@@ -68,6 +68,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -169,6 +170,8 @@ fun BrowseScreen(
     onRemoveShortcut: (String) -> Unit,
     isFolderShortcut: (nodeId: String, path: String) -> Boolean = { _, _ -> false },
     onToggleShortcut: (nodeId: String, nodeAlias: String, path: String) -> Unit = { _, _, _ -> },
+    isPathExcludedFromIndex: (String) -> Boolean = { false },
+    onToggleExcludedFromIndex: (String) -> Unit = {},
     onClearPendingScroll: () -> Unit = {},
 ) {
     val isLocal = node?.isLocal == true
@@ -267,6 +270,7 @@ fun BrowseScreen(
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_move_to)) }, onClick = { dismiss(); onMoveSelected() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_compress_zip)) }, onClick = { dismiss(); onCompressSelected() })
                             if (singleSelected != null && !singleSelected.isDirectory && isExplorableArchiveName(singleSelected.name)) {
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.mf_explore_contents)) },
                                     onClick = { dismiss(); onClearSelection(); onOpenArchive(singleSelected, "") },
@@ -277,6 +281,7 @@ fun BrowseScreen(
                                 )
                             }
                             if (singleSelected != null && singleSelected.isDirectory && node != null) {
+                                HorizontalDivider()
                                 val pinned = isFolderShortcut(node.id, singleSelected.path)
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (pinned) R.string.mf_remove_shortcut else R.string.mf_add_shortcut)) },
@@ -286,17 +291,30 @@ fun BrowseScreen(
                                         onClearSelection()
                                     },
                                 )
+                                if (isLocal && singleSelected.path != "root" && !singleSelected.path.startsWith("root/")) {
+                                    val excluded = isPathExcludedFromIndex(singleSelected.path)
+                                    DropdownMenuItem(
+                                        text = { Text(if (excluded) "Include in indexing" else "Exclude from indexing") },
+                                        onClick = {
+                                            dismiss()
+                                            onToggleExcludedFromIndex(singleSelected.path)
+                                            onClearSelection()
+                                        },
+                                    )
+                                }
+                            }
+                            if (singleSelected != null) {
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_rename)) }, onClick = { dismiss(); onRenameSelected(singleSelected) })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_open_share)) }, onClick = { dismiss(); onShareItem(singleSelected) })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_info)) }, onClick = { dismiss(); onInfoSelected(singleSelected) })
                             }
                             if (isLocal && state.currentPath != "root" && !state.currentPath.startsWith("root/")) {
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
                                     onClick = { dismiss(); onDeleteSelectedPermanently() },
                                 )
-                            }
-                            if (singleSelected != null) {
-                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_rename)) }, onClick = { dismiss(); onRenameSelected(singleSelected) })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_open_share)) }, onClick = { dismiss(); onShareItem(singleSelected) })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.mf_info)) }, onClick = { dismiss(); onInfoSelected(singleSelected) })
                             }
                         }
                     },
@@ -453,10 +471,6 @@ fun BrowseScreen(
                                     onClick = { overflowMenuOpen = false; onGoHome() },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(if (state.gridView) R.string.mf_list_view else R.string.mf_grid_view)) },
-                                    onClick = { overflowMenuOpen = false; onToggleGrid() },
-                                )
-                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.mf_show_hidden)) },
                                     trailingIcon = if (showHiddenFiles) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                                     onClick = { overflowMenuOpen = false; onToggleShowHidden() },
@@ -468,6 +482,19 @@ fun BrowseScreen(
                                         onClick = {
                                             overflowMenuOpen = false
                                             onToggleShortcut(node.id, node.alias, state.currentPath)
+                                        },
+                                    )
+                                }
+                                if (isLocal && state.currentPath.isNotEmpty() && !state.isInArchive &&
+                                    state.currentPath != "root" && !state.currentPath.startsWith("root/")
+                                ) {
+                                    val excluded = isPathExcludedFromIndex(state.currentPath)
+                                    DropdownMenuItem(
+                                        text = { Text(if (excluded) "Include in indexing" else "Exclude from indexing") },
+                                        trailingIcon = if (excluded) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
+                                        onClick = {
+                                            overflowMenuOpen = false
+                                            onToggleExcludedFromIndex(state.currentPath)
                                         },
                                     )
                                 }
@@ -483,10 +510,6 @@ fun BrowseScreen(
                                         onClick = { overflowMenuOpen = false; onExtractArchive(arc, null) },
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.mf_settings)) },
-                                    onClick = { overflowMenuOpen = false; onOpenSettings() },
-                                )
                             }
                         }
                     },

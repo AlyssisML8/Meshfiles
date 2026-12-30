@@ -290,17 +290,20 @@ fun SearchScreen(
                         }
                     },
                     title = {
-                        val hintTarget = if (state.scope == SearchScope.FOLDER) {
-                            state.locationLabel.substringAfterLast(" / ").ifBlank { stringResource(R.string.mf_files_word) }
-                        } else {
-                            stringResource(R.string.mf_files_word)
+                        val placeholderText = when (state.scope) {
+                            SearchScope.ALL -> "Search all devices…"
+                            SearchScope.DEVICE -> "Search ${state.scopeTargetName.ifBlank { "this device" }}…"
+                            SearchScope.FOLDER -> {
+                                val target = state.scopeTargetName.ifBlank { "folder" }
+                                if (target == "/") "Search in /…" else "Search in $target…"
+                            }
                         }
                         TextField(
                             value = state.query,
                             onValueChange = onQueryChange,
                             placeholder = {
                                 Text(
-                                    stringResource(R.string.mf_search_in_hint, hintTarget),
+                                    placeholderText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -744,6 +747,7 @@ fun SearchScreen(
         FiltersSheet(
             state = state,
             recentExtensions = recentExtensions,
+            currentHits = state.result.hits,
             onModeChange = onSelectMode,
             onToggleCase = onToggleCase,
             onSelectScope = onSelectScope,

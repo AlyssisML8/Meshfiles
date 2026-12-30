@@ -85,6 +85,27 @@ class PreferencesStore(private val context: Context) {
                         }
                     }
                 } ?: DEFAULT_RECENT_CATEGORIES,
+                recentIncludedExtensions = o.optJSONArray("recentIncludedExtensions")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().trimStart('.').lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }.distinct()
+                }.orEmpty(),
+                recentExcludedExtensions = o.optJSONArray("recentExcludedExtensions")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().trimStart('.').lowercase().takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }.distinct()
+                }.orEmpty(),
+                recentExcludedPaths = o.optJSONArray("recentExcludedPaths")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).trim().trim('/').takeIf { it.isNotEmpty() }?.let(::add)
+                        }
+                    }.distinct()
+                }.orEmpty(),
                 recentMaxAgeDays = o.optInt("recentMaxAgeDays", 7).coerceIn(1, 365),
                 compactSearchFilters = o.optBoolean("compactSearchFilters", false),
                 recentSearchExtensions = o.optJSONArray("recentSearchExtensions")?.let { arr ->
@@ -129,6 +150,9 @@ class PreferencesStore(private val context: Context) {
             put("trashRetentionDays", s.trashRetentionDays)
             put("excludedIndexPaths", JSONArray().apply { s.excludedIndexPaths.forEach { put(it) } })
             put("recentCategories", JSONArray().apply { s.recentCategories.forEach { put(it.name) } })
+            put("recentIncludedExtensions", JSONArray().apply { s.recentIncludedExtensions.forEach { put(it) } })
+            put("recentExcludedExtensions", JSONArray().apply { s.recentExcludedExtensions.forEach { put(it) } })
+            put("recentExcludedPaths", JSONArray().apply { s.recentExcludedPaths.forEach { put(it) } })
             put("recentMaxAgeDays", s.recentMaxAgeDays)
             put("compactSearchFilters", s.compactSearchFilters)
             put("recentSearchExtensions", JSONArray().apply { s.recentSearchExtensions.forEach { put(it) } })

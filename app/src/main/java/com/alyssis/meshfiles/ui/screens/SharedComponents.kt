@@ -405,15 +405,30 @@ fun SelectionTopAppBar(
     onDelete: (() -> Unit)? = null,
     menuItems: @Composable (dismiss: () -> Unit) -> Unit = {},
 ) {
-    val selectedFolders = selectedItems.count { it.isDirectory }
-    val selectedFileBytes = selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+    val effectiveItems = remember(selectedItems) {
+        val dirs = selectedItems.filter { it.isDirectory }
+        selectedItems.filterNot { item ->
+            dirs.any { dir ->
+                dir !== item &&
+                    dir.nodeId == item.nodeId &&
+                    item.path.startsWith("${dir.path}/")
+            }
+        }
+    }
+    val selectedFolders = effectiveItems.count { it.isDirectory }
+    val selectedFiles = effectiveItems.size - selectedFolders
+    val totalBytes = effectiveItems.sumOf { it.sizeBytes }
     val folderWord = stringResource(if (selectedFolders == 1) R.string.mf_folder_singular else R.string.mf_folder_plural)
+    val fileWord = if (selectedFiles == 1) "file" else "files"
     val subtitle = when {
-        selectedFolders > 0 && selectedItems.size > selectedFolders ->
-            "${FormatUtils.formatBytes(selectedFileBytes)} · $selectedFolders $folderWord"
+        selectedFolders > 0 && selectedFiles > 0 ->
+            "${FormatUtils.formatBytes(totalBytes)} · $selectedFiles $fileWord, $selectedFolders $folderWord"
+        selectedFolders > 0 && totalBytes > 0L ->
+            "${FormatUtils.formatBytes(totalBytes)} · $selectedFolders $folderWord"
         selectedFolders > 0 ->
             "$selectedFolders $folderWord"
-        else -> FormatUtils.formatBytes(selectedFileBytes)
+        else ->
+            FormatUtils.formatBytes(totalBytes)
     }
     var menuOpen by remember { mutableStateOf(false) }
 

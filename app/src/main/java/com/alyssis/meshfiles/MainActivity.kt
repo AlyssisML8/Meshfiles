@@ -10,7 +10,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import com.alyssis.meshfiles.data.contracts.ConflictPolicy
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -175,6 +183,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val transferConflict by vm.transferConflict.collectAsStateWithLifecycle()
     val pendingShareUris by vm.pendingShareUris.collectAsStateWithLifecycle()
     val sendItemsState by vm.sendItems.collectAsStateWithLifecycle()
+    val compressConflict by vm.compressConflict.collectAsStateWithLifecycle()
     var sendTargetNode by remember { mutableStateOf<MeshNode?>(null) }
     var shareTargetNode by remember { mutableStateOf<MeshNode?>(null) }
 
@@ -307,6 +316,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         onRemoveShortcut = vm::removeShortcut,
                         isFolderShortcut = vm::isFolderShortcut,
                         onToggleShortcut = vm::toggleFolderShortcut,
+                        isPathExcludedFromIndex = vm::isPathExcludedFromIndex,
+                        onToggleExcludedFromIndex = vm::toggleExcludedIndexPath,
                         onClearPendingScroll = vm::clearPendingScroll,
                     )
                 }
@@ -481,7 +492,14 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetCompactDensity = vm::setCompactDensity,
                 onSetShowHidden = vm::setShowHiddenFiles,
                 onSetDynamicColor = vm::setDynamicColor,
+                localNode = nodes.firstOrNull { it.isLocal },
+                rootLabels = rootLabels,
+                onListFoldersForPicker = vm::listFoldersForPicker,
                 onSetRecentCategories = vm::setRecentCategories,
+                onSetRecentIncludedExtensions = vm::setRecentIncludedExtensions,
+                onSetRecentExcludedExtensions = vm::setRecentExcludedExtensions,
+                onAddRecentExcludedPath = vm::addRecentExcludedPath,
+                onRemoveRecentExcludedPath = vm::removeRecentExcludedPath,
                 onSetRecentMaxAgeDays = vm::setRecentMaxAgeDays,
                 onSetDefaultSearchMode = vm::setDefaultSearchMode,
                 onSetDefaultSearchCaseSensitive = vm::setDefaultSearchCaseSensitive,
@@ -761,6 +779,38 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 },
             )
         }
+    }
+
+    compressConflict?.let { conflict ->
+        AlertDialog(
+            onDismissRequest = vm::dismissCompressConflict,
+            title = { Text("Archive already exists") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "\"${conflict.archiveName}\" already exists. Would you like to replace it or keep both?",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(
+                            onClick = { vm.resolveCompressConflict(ConflictPolicy.KEEP_BOTH) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Keep both") }
+                        Button(
+                            onClick = { vm.resolveCompressConflict(ConflictPolicy.REPLACE) },
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Replace") }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = vm::dismissCompressConflict) { Text("Cancel") }
+            },
+        )
     }
 
     infoTarget?.let {

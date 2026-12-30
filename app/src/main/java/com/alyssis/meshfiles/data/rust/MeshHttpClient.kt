@@ -38,11 +38,20 @@ class MeshHttpClient {
             size > 48
     }
 
+    class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
+
     val okHttp: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
+        .build()
+
+    // Archive compress/extract are synchronous endpoints that stay silent until done.
+    private val archiveOkHttp: OkHttpClient = okHttp.newBuilder()
+        .readTimeout(10, TimeUnit.MINUTES)
+        .writeTimeout(10, TimeUnit.MINUTES)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
     fun invalidateCache(nodeId: String) {
@@ -489,9 +498,18 @@ class MeshHttpClient {
             .header("X-MeshFiles-Token", node.authToken)
             .post(requestJson.toRequestBody("application/json".toMediaType()))
             .build()
-        okHttp.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("Archive operation failed (${resp.code})")
-            resp.body?.string().orEmpty()
+        archiveOkHttp.newCall(req).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val serverMsg = runCatching { JSONObject(bodyStr).optString("error") }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                throw HttpStatusException(
+                    resp.code,
+                    serverMsg ?: "Archive operation failed (${resp.code})",
+                )
+            }
+            bodyStr
         }
     }
 

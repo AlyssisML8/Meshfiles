@@ -26,7 +26,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material3.InputChip
+import androidx.compose.ui.text.input.ImeAction
+import com.alyssis.meshfiles.data.contracts.FileItem
+import com.alyssis.meshfiles.data.contracts.MeshNode
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -142,7 +149,14 @@ fun SettingsScreen(
     onSetCompactDensity: (Boolean) -> Unit,
     onSetShowHidden: (Boolean) -> Unit,
     onSetDynamicColor: (Boolean) -> Unit,
+    localNode: MeshNode? = null,
+    rootLabels: Map<String, String> = emptyMap(),
+    onListFoldersForPicker: suspend (MeshNode, String) -> Result<List<FileItem>> = { _, _ -> Result.success(emptyList()) },
     onSetRecentCategories: (Set<MediaCategory>) -> Unit = {},
+    onSetRecentIncludedExtensions: (List<String>) -> Unit = {},
+    onSetRecentExcludedExtensions: (List<String>) -> Unit = {},
+    onAddRecentExcludedPath: (String) -> Unit = {},
+    onRemoveRecentExcludedPath: (String) -> Unit = {},
     onSetRecentMaxAgeDays: (Int) -> Unit = {},
     onSetDefaultSearchMode: (SearchMode) -> Unit,
     onSetDefaultSearchCaseSensitive: (Boolean) -> Unit = {},
@@ -187,6 +201,7 @@ fun SettingsScreen(
     var showAddRoot by remember { mutableStateOf(false) }
     var editingRoot by remember { mutableStateOf<SharedRootConfig?>(null) }
     var showAddExclude by remember { mutableStateOf(false) }
+    var showAddRecentExclude by remember { mutableStateOf(false) }
     var showEditAlias by remember { mutableStateOf(false) }
     var showEditMagicDns by remember { mutableStateOf(false) }
     var showPairingQr by remember { mutableStateOf(false) }
@@ -290,25 +305,172 @@ fun SettingsScreen(
                     )
                     SectionDivider()
                     SectionLabel("Home recent strip")
+                    val internalLabel = stringResource(R.string.mf_internal_storage)
+                    val recentPresets = remember {
+                        listOf(
+                            "Images" to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
+                            "Videos" to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
+                            "Audio" to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
+                            "Docs" to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
+                            "Code" to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
+                            "Archives" to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
+                            "APKs" to listOf("apk", "xapk", "apks", "aab"),
+                        )
+                    }
+                    var includeDraft by remember { mutableStateOf("") }
+                    var excludeExtDraft by remember { mutableStateOf("") }
+                    fun commitInclude() {
+                        val added = includeDraft.split(',', ' ')
+                            .map { it.trim().trimStart('.').lowercase() }
+                            .filter { it.isNotEmpty() }
+                        if (added.isNotEmpty()) {
+                            onSetRecentIncludedExtensions((settings.recentIncludedExtensions + added).distinct())
+                        }
+                        includeDraft = ""
+                    }
+                    fun commitExcludeExt() {
+                        val added = excludeExtDraft.split(',', ' ')
+                            .map { it.trim().trimStart('.').lowercase() }
+                            .filter { it.isNotEmpty() }
+                        if (added.isNotEmpty()) {
+                            onSetRecentExcludedExtensions((settings.recentExcludedExtensions + added).distinct())
+                        }
+                        excludeExtDraft = ""
+                    }
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Categories shown", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text("Suggested presets", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Tap a preset to add or remove its exact extensions below. Leave included extensions empty to show all file types.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            MediaCategory.entries.forEach { cat ->
-                                val active = cat in settings.recentCategories
+                            recentPresets.forEach { (label, exts) ->
+                                val allActive = exts.all { it in settings.recentIncludedExtensions }
                                 FilterChip(
-                                    selected = active,
+                                    selected = allActive,
                                     onClick = {
-                                        val next = if (active) settings.recentCategories - cat else settings.recentCategories + cat
-                                        onSetRecentCategories(next)
+                                        val next = if (allActive) {
+                                            settings.recentIncludedExtensions.filterNot { it in exts }
+                                        } else {
+                                            (settings.recentIncludedExtensions + exts).distinct()
+                                        }
+                                        onSetRecentIncludedExtensions(next)
                                     },
-                                    label = { Text(cat.name) },
+                                    label = { Text(label) },
                                 )
+                            }
+                        }
+                        Text(
+                            if (settings.recentIncludedExtensions.isEmpty()) "Included extensions (all allowed)"
+                            else "Included extensions (${settings.recentIncludedExtensions.size})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (settings.recentIncludedExtensions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                settings.recentIncludedExtensions.forEach { ext ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onSetRecentIncludedExtensions(settings.recentIncludedExtensions - ext) },
+                                        label = { Text(".$ext") },
+                                        trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Remove .$ext", modifier = Modifier.size(16.dp)) },
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = includeDraft,
+                            onValueChange = { raw ->
+                                if (raw.endsWith(" ") || raw.endsWith(",")) {
+                                    includeDraft = raw.dropLast(1); commitInclude()
+                                } else includeDraft = raw
+                            },
+                            placeholder = { Text("Add ext (e.g. jpg, pdf, raw)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitInclude() }),
+                            trailingIcon = {
+                                if (includeDraft.isNotBlank()) {
+                                    IconButton(onClick = { commitInclude() }) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Excluded extensions", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        if (settings.recentExcludedExtensions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                settings.recentExcludedExtensions.forEach { ext ->
+                                    InputChip(
+                                        selected = true,
+                                        onClick = { onSetRecentExcludedExtensions(settings.recentExcludedExtensions - ext) },
+                                        label = { Text(".$ext") },
+                                        trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = "Remove .$ext", modifier = Modifier.size(16.dp)) },
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = excludeExtDraft,
+                            onValueChange = { raw ->
+                                if (raw.endsWith(" ") || raw.endsWith(",")) {
+                                    excludeExtDraft = raw.dropLast(1); commitExcludeExt()
+                                } else excludeExtDraft = raw
+                            },
+                            placeholder = { Text("Hide ext (e.g. tmp, log, bak)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitExcludeExt() }),
+                            trailingIcon = {
+                                if (excludeExtDraft.isNotBlank()) {
+                                    IconButton(onClick = { commitExcludeExt() }) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Excluded folders", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            TextButton(onClick = { showAddRecentExclude = true }, enabled = localNode != null) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Pick folder")
+                            }
+                        }
+                        settings.recentExcludedPaths.forEach { exPath ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    FormatUtils.formatDisplayPath(exPath, rootLabels, internalLabel),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { onRemoveRecentExcludedPath(exPath) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                         Spacer(Modifier.height(4.dp))
@@ -380,14 +542,15 @@ fun SettingsScreen(
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         )
                     } else {
+                        val searchInternalLabel = stringResource(R.string.mf_internal_storage)
                         settings.excludedIndexPaths.forEach { exPath ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    exPath,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    FormatUtils.formatDisplayPath(exPath, rootLabels, searchInternalLabel),
+                                    style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -963,27 +1126,32 @@ fun SettingsScreen(
         )
     }
 
-    if (showAddExclude) {
-        var exPath by remember { mutableStateOf("internal/") }
-        AlertDialog(
-            onDismissRequest = { showAddExclude = false },
-            title = { Text("Exclude from indexing") },
-            text = {
-                OutlinedTextField(
-                    value = exPath,
-                    onValueChange = { exPath = it },
-                    label = { Text("Virtual or absolute path") },
-                    placeholder = { Text("internal/Android/data") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    if (showAddExclude && localNode != null) {
+        FolderPickerDialog(
+            title = "Exclude folder from indexing",
+            confirmText = "Exclude",
+            node = localNode,
+            initialPath = "internal",
+            onListFolders = onListFoldersForPicker,
+            onDismiss = { showAddExclude = false },
+            onConfirm = { picked ->
+                onAddExcludedPath(picked)
+                showAddExclude = false
             },
-            dismissButton = { TextButton(onClick = { showAddExclude = false }) { Text(stringResource(R.string.mf_cancel)) } },
-            confirmButton = {
-                Button(
-                    onClick = { onAddExcludedPath(exPath); showAddExclude = false },
-                    enabled = exPath.isNotBlank(),
-                ) { Text(stringResource(R.string.mf_add)) }
+        )
+    }
+
+    if (showAddRecentExclude && localNode != null) {
+        FolderPickerDialog(
+            title = "Hide folder from Recent",
+            confirmText = "Hide",
+            node = localNode,
+            initialPath = "internal",
+            onListFolders = onListFoldersForPicker,
+            onDismiss = { showAddRecentExclude = false },
+            onConfirm = { picked ->
+                onAddRecentExcludedPath(picked)
+                showAddRecentExclude = false
             },
         )
     }

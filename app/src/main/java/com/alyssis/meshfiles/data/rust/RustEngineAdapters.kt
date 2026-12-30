@@ -472,12 +472,14 @@ class RealStorageEngine(
         destinationZip: String,
         excludePaths: List<String>,
         excludeRegex: String?,
+        overwrite: Boolean,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         runCatching {
             val payload = JSONObject()
                 .put("op", "compress")
                 .put("sources", JSONArray().apply { items.forEach { put(it.path) } })
                 .put("destination_zip", destinationZip)
+                .put("overwrite", overwrite)
                 .apply {
                     if (excludePaths.isNotEmpty()) {
                         put("exclude_paths", JSONArray().apply { excludePaths.forEach { put(it) } })

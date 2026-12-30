@@ -49,6 +49,8 @@ pub enum ArchiveRequest {
         exclude_paths: Vec<String>,
         #[serde(default)]
         exclude_regex: Option<String>,
+        #[serde(default)]
+        overwrite: bool,
     },
 }
 
@@ -96,7 +98,7 @@ pub fn archive_op_with_su(
             )?;
             Ok(serde_json::to_string(&ExtractResult { extracted: count })?)
         }
-        ArchiveRequest::Compress { sources, destination_zip, exclude_paths, exclude_regex } => {
+        ArchiveRequest::Compress { sources, destination_zip, exclude_paths, exclude_regex, overwrite } => {
             if sources.is_empty() {
                 return Err(MeshError::InvalidPath("no source items selected".into()));
             }
@@ -104,8 +106,11 @@ pub fn archive_op_with_su(
             if is_virtual_kernel_path(&dest_fs) || is_protected_os_root_path(&dest_v) {
                 return Err(MeshError::InvalidPath("cannot write archive to protected path".into()));
             }
-            if dest_fs.exists() {
-                return Err(MeshError::InvalidPath("destination archive already exists".into()));
+            if dest_fs.is_dir() {
+                return Err(MeshError::InvalidPath("destination path is a directory".into()));
+            }
+            if dest_fs.exists() && !overwrite {
+                return Err(MeshError::AlreadyExists("destination archive already exists".into()));
             }
             let compiled_exclude = match exclude_regex.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(pat) => Some(Regex::new(pat).map_err(|e| MeshError::InvalidRegex(e.to_string()))?),
@@ -403,8 +408,19 @@ pub fn compress_to_zip_with_excludes(
         "{}.meshfiles_tmp",
         dest_zip.file_name().unwrap_or_default().to_string_lossy()
     ));
+    // Never include the archive being created or its sibling temp file (prevents
+    // infinite self-read/write loops when dest_zip lies inside a source folder).
+    let mut skip_paths = excluded_paths.clone();
+    skip_paths.insert(dest_zip.to_path_buf());
+    skip_paths.insert(tmp.clone());
+    if let Ok(c) = fs::canonicalize(dest_zip) {
+        skip_paths.insert(c);
+    }
     let res: Result<()> = (|| {
         let file = File::create(&tmp)?;
+        if let Ok(c) = fs::canonicalize(&tmp) {
+            skip_paths.insert(c);
+        }
         let mut writer = ZipWriter::new(BufWriter::new(file));
         let base_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for src in sources {
@@ -412,7 +428,7 @@ pub fn compress_to_zip_with_excludes(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "item".into());
-            add_path_to_zip(&mut writer, src, &base, base_opts, excluded_paths, exclude_regex)?;
+            add_path_to_zip(&mut writer, src, &base, base_opts, &skip_paths, exclude_regex)?;
         }
         writer.finish().map_err(zip_err)?;
         Ok(())
@@ -456,11 +472,11 @@ fn add_path_to_zip<W: io::Write + io::Seek>(
     excluded_paths: &HashSet<PathBuf>,
     exclude_regex: Option<&Regex>,
 ) -> Result<()> {
-    if excluded_paths.contains(src) {
+    let fname = src.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if fname.ends_with(".meshfiles_tmp") || excluded_paths.contains(src) {
         return Ok(());
     }
     if let Some(re) = exclude_regex {
-        let fname = src.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
         if re.is_match(zip_name) || re.is_match(&fname) {
             return Ok(());
         }
@@ -468,6 +484,11 @@ fn add_path_to_zip<W: io::Write + io::Seek>(
     let meta = fs::symlink_metadata(src)?;
     if meta.file_type().is_symlink() {
         return Ok(());
+    }
+    if let Ok(canon) = fs::canonicalize(src) {
+        if excluded_paths.contains(&canon) {
+            return Ok(());
+        }
     }
     let opts = base_opts.last_modified_time(zip_datetime_from_meta(&meta));
     if meta.is_dir() {
@@ -484,7 +505,17 @@ fn add_path_to_zip<W: io::Write + io::Seek>(
             )?;
         }
     } else if meta.is_file() {
-        writer.start_file(zip_name, opts).map_err(zip_err)?;
+        let ext = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let file_opts = if is_already_compressed_ext(&ext) {
+            opts.compression_method(CompressionMethod::Stored)
+        } else {
+            opts
+        };
+        writer.start_file(zip_name, file_opts).map_err(zip_err)?;
         let mut f = BufReader::new(File::open(src)?);
         io::copy(&mut f, writer)?;
     }
@@ -526,6 +557,16 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn is_already_compressed_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar"
+            | "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "heic"
+            | "mp4" | "mkv" | "webm" | "mov" | "mp3" | "m4a" | "aac" | "opus" | "flac"
+            | "apk" | "xapk" | "apks" | "jar" | "cbz" | "so" | "rlib"
+    )
 }
 
 fn zip_err(e: zip::result::ZipError) -> MeshError {
@@ -644,5 +685,72 @@ mod tests {
         assert_eq!(n_sub, 1);
         assert_eq!(fs::read(sub_dir.join("nested/hello.txt")).unwrap(), b"hello mesh");
         assert!(!sub_dir.join("folder").exists());
+    }
+
+    #[test]
+    fn compress_inside_source_never_self_includes_and_respects_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("project");
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(proj.join("src/main.rs"), b"fn main() {}").unwrap();
+        let inside_zip = proj.join("bundle.zip");
+
+        let roots = vec![SharedRoot {
+            id: "main".into(),
+            label: "Main".into(),
+            path: dir.path().to_string_lossy().to_string(),
+            read_only: false,
+        }];
+
+        // First compress directly inside the source folder must finish cleanly without self-inclusion.
+        archive_op_with_su(
+            &roots,
+            dir.path(),
+            None,
+            ArchiveRequest::Compress {
+                sources: vec!["main/project".into()],
+                destination_zip: "main/project/bundle.zip".into(),
+                exclude_paths: Vec::new(),
+                exclude_regex: None,
+                overwrite: false,
+            },
+        )
+        .unwrap();
+        let listed = list_archive(&inside_zip, "project", false).unwrap();
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].name, "src");
+
+        // Second compress with overwrite=false must return AlreadyExists (HTTP 409).
+        let err = archive_op_with_su(
+            &roots,
+            dir.path(),
+            None,
+            ArchiveRequest::Compress {
+                sources: vec!["main/project".into()],
+                destination_zip: "main/project/bundle.zip".into(),
+                exclude_paths: Vec::new(),
+                exclude_regex: None,
+                overwrite: false,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(err, MeshError::AlreadyExists(_)), "got {err:?}");
+
+        // Second compress with overwrite=true replaces atomically.
+        archive_op_with_su(
+            &roots,
+            dir.path(),
+            None,
+            ArchiveRequest::Compress {
+                sources: vec!["main/project".into()],
+                destination_zip: "main/project/bundle.zip".into(),
+                exclude_paths: Vec::new(),
+                exclude_regex: None,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        assert!(inside_zip.is_file());
+        assert!(!proj.join("bundle.zip.meshfiles_tmp").exists());
     }
 }
