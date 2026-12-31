@@ -1,7 +1,9 @@
 package com.alyssis.meshfiles.shizuku
 
 import android.content.Context
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -64,6 +66,41 @@ class ShizukuFileService() : IShizukuFileService.Stub() {
         }
         true
     }.getOrDefault(false)
+
+    override fun dirSize(absPath: String): Long {
+        val root = File(absPath)
+        if (!root.exists() || !root.isDirectory) return -1L
+        val maxEntries = 100_000
+        var visited = 0
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        val seen = HashSet<String>()
+        runCatching { root.canonicalPath }.getOrNull()?.let { seen.add(it) }
+        stack.add(root)
+        while (stack.isNotEmpty() && visited < maxEntries) {
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+            for (c in children) {
+                visited++
+                if (visited >= maxEntries) break
+                val isSymlink = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { Files.isSymbolicLink(c.toPath()) }.getOrDefault(false)
+                } else {
+                    runCatching {
+                        c.parentFile?.canonicalPath?.let { p -> c.canonicalPath != "$p/${c.name}" } == true
+                    }.getOrDefault(false)
+                }
+                if (isSymlink) continue
+                if (c.isDirectory) {
+                    val canon = runCatching { c.canonicalPath }.getOrNull() ?: continue
+                    if (seen.add(canon)) stack.add(c)
+                } else {
+                    total += c.length()
+                }
+            }
+        }
+        return total
+    }
 
     private fun copyRec(src: File, dst: File) {
         if (src.isDirectory) {

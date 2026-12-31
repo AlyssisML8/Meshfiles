@@ -21,6 +21,7 @@ import org.json.JSONArray
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.thread
 
 sealed interface ShizukuState {
@@ -43,7 +44,26 @@ object ShizukuConnector {
     @Volatile private var service: IShizukuFileService? = null
     @Volatile private var initialized = false
 
+    private data class CachedSize(val bytes: Long, val atMs: Long)
+    private val dirSizeCache = ConcurrentHashMap<String, CachedSize>()
+    private const val DIR_SIZE_TTL_MS = 60_000L
+
     val isReady: Boolean get() = service != null
+
+    fun clearSizeCache() = dirSizeCache.clear()
+
+    fun dirSize(vpath: String): Long? {
+        val svc = service ?: return null
+        val clean = vpath.trim('/')
+        val hit = dirSizeCache[clean]
+        if (hit != null && System.currentTimeMillis() - hit.atMs < DIR_SIZE_TTL_MS) {
+            return hit.bytes
+        }
+        val bytes = runCatching { svc.dirSize(toAbsPath(clean)) }.getOrNull() ?: return null
+        if (bytes < 0L) return null
+        dirSizeCache[clean] = CachedSize(bytes, System.currentTimeMillis())
+        return bytes
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -52,6 +72,7 @@ object ShizukuConnector {
         }
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
+            dirSizeCache.clear()
             _state.value = ShizukuState.NotRunning
         }
     }
@@ -59,6 +80,7 @@ object ShizukuConnector {
     private val onBinderReceived = Shizuku.OnBinderReceivedListener { refresh() }
     private val onBinderDead = Shizuku.OnBinderDeadListener {
         service = null
+        dirSizeCache.clear()
         _state.value = if (isInstalled()) ShizukuState.NotRunning else ShizukuState.NotInstalled
     }
     private val onPermResult = Shizuku.OnRequestPermissionResultListener { code, res ->
@@ -150,6 +172,7 @@ object ShizukuConnector {
                         path = "$clean/$name",
                         isDirectory = isDir,
                         sizeBytes = if (isDir) 0L else o.optLong("size", 0L),
+                        sizeKnown = !isDir,
                         modifiedEpochMs = o.optLong("mtimeMs", 0L),
                         mimeType = mime,
                         category = if (isDir) MediaCategory.Other else MediaCategory.fromName(name, mime),
@@ -164,28 +187,33 @@ object ShizukuConnector {
     fun mkdir(parentVPath: String, name: String): Result<Unit> = runCatching {
         val svc = service ?: error("Shizuku not connected")
         check(svc.mkdir("${toAbsPath(parentVPath)}/$name")) { "Shizuku mkdir failed" }
+        dirSizeCache.clear()
     }
 
     fun rename(fromVPath: String, toVPath: String): Result<Unit> = runCatching {
         val svc = service ?: error("Shizuku not connected")
         check(svc.rename(toAbsPath(fromVPath), toAbsPath(toVPath))) { "Shizuku rename failed" }
+        dirSizeCache.clear()
     }
 
     fun copy(fromVPath: String, destDirVPath: String): Result<Unit> = runCatching {
         val svc = service ?: error("Shizuku not connected")
         val name = fromVPath.trim('/').substringAfterLast('/')
         check(svc.copy(toAbsPath(fromVPath), "${toAbsPath(destDirVPath)}/$name")) { "Shizuku copy failed" }
+        dirSizeCache.clear()
     }
 
     fun move(fromVPath: String, destDirVPath: String): Result<Unit> = runCatching {
         val svc = service ?: error("Shizuku not connected")
         val name = fromVPath.trim('/').substringAfterLast('/')
         check(svc.rename(toAbsPath(fromVPath), "${toAbsPath(destDirVPath)}/$name")) { "Shizuku move failed" }
+        dirSizeCache.clear()
     }
 
     fun delete(vpath: String): Result<Unit> = runCatching {
         val svc = service ?: error("Shizuku not connected")
         check(svc.deletePath(toAbsPath(vpath))) { "Shizuku delete failed" }
+        dirSizeCache.clear()
     }
 
     fun cachedFileIfPresent(item: FileItem): File? {

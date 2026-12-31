@@ -3,6 +3,7 @@ package com.alyssis.meshfiles.data.rust
 import android.content.Context
 import android.util.Log
 import com.alyssis.meshfiles.data.contracts.AppSettings
+import com.alyssis.meshfiles.data.contracts.IndexProgressUi
 import com.alyssis.meshfiles.data.contracts.SharedRootConfig
 import org.json.JSONArray
 import org.json.JSONObject
@@ -153,6 +154,22 @@ class RustLocalServer(
 
     /** Number of entries in the standalone Rust index. */
     fun indexCount(): ULong = engineProvider().indexCount()
+
+    /** Live indexing status from Rust (building, counts, elapsed/last scan ms, truncated, error). */
+    fun indexProgress(): IndexProgressUi = runCatching {
+        val o = JSONObject(engineProvider().indexStatus())
+        IndexProgressUi(
+            building = o.optBoolean("building", false),
+            entriesFound = o.optLong("entries_found", 0L),
+            dirsScanned = o.optLong("dirs_scanned", 0L),
+            elapsedMs = o.optLong("elapsed_ms", 0L),
+            lastScanMs = o.optLong("last_scan_ms", 0L),
+            indexCount = o.optLong("index_count", 0L),
+            indexVersion = o.optLong("index_version", 0L),
+            truncated = o.optBoolean("truncated", false),
+            lastError = o.optString("last_error", "").takeIf { it.isNotBlank() && it != "null" },
+        )
+    }.getOrDefault(IndexProgressUi())
 
     /** Runs a search on the standalone Rust index; returns the `SearchResponse` JSON. */
     fun searchLocal(queryJson: String): String = engineProvider().searchLocal(queryJson)

@@ -6,6 +6,7 @@ import android.os.Environment
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import com.alyssis.meshfiles.BuildConfig
 import com.alyssis.meshfiles.data.contracts.CacheSummary
 import com.alyssis.meshfiles.data.contracts.CacheTier
 import com.alyssis.meshfiles.data.contracts.FileItem
@@ -207,6 +208,24 @@ class RealStorageEngine(
                 }.onFailure {
                     Log.w(TAG, "Rust folder counts unavailable; counts stay unset", it)
                 }.getOrDefault(emptyMap())
+            }
+        } else {
+            emptyMap()
+        }
+
+    override suspend fun fillFolderSizes(
+        node: MeshNode,
+        items: List<FileItem>,
+    ): Map<String, Long> =
+        if (node.isLocal && ShizukuConnector.isReady) withContext(Dispatchers.IO) {
+            val targets = items.filter {
+                it.isDirectory && !it.sizeKnown && ShizukuConnector.isRestrictedPath(it.path)
+            }
+            if (targets.isEmpty()) return@withContext emptyMap()
+            buildMap {
+                for (item in targets) {
+                    ShizukuConnector.dirSize(item.path)?.let { put(item.key, it) }
+                }
             }
         } else {
             emptyMap()
@@ -712,6 +731,14 @@ class RealSearchEngine(
             root.optLong("total_size_bytes", 0L)
         } else {
             hits.filter { !it.item.isDirectory }.sumOf { it.item.sizeBytes }
+        }
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                TAG,
+                "search q='${request.query}' mode=$mode scope=$scope prefix=$folderPrefix " +
+                    "idx=${runCatching { rustLocalServer.indexCount() }.getOrNull()} " +
+                    "matches=$reportedTotal hits=${hits.size} excludes=${request.excludeRules.size}",
+            )
         }
         DeviceSearchOutcome(hits, reportedTotal, reportedBytes, null)
     } catch (e: Throwable) {

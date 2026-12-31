@@ -129,6 +129,25 @@ val DEFAULT_RECENT_CATEGORIES: Set<MediaCategory> = setOf(
     MediaCategory.Other,
 )
 
+val DEFAULT_SEARCH_EXCLUSIONS: List<ExcludeRule> = listOf(
+    ExcludeRule(".git", ExcludeMatch.NAME),
+    ExcludeRule("node_modules", ExcludeMatch.NAME),
+    ExcludeRule(".thumbnails", ExcludeMatch.NAME),
+)
+
+@Immutable
+data class IndexProgressUi(
+    val building: Boolean = false,
+    val entriesFound: Long = 0L,
+    val dirsScanned: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val lastScanMs: Long = 0L,
+    val indexCount: Long = 0L,
+    val indexVersion: Long = 0L,
+    val truncated: Boolean = false,
+    val lastError: String? = null,
+)
+
 enum class StartupMode(val title: String, val subtitle: String) {
     STANDARD("Standard", "ForegroundService (specialUse), no root"),
     ASSISTED("Assisted", "Optional Shizuku-Next integration"),
@@ -177,6 +196,7 @@ data class FileItem(
     val path: String,
     val isDirectory: Boolean,
     val sizeBytes: Long,
+    val sizeKnown: Boolean = true,
     val modifiedEpochMs: Long,
     val mimeType: String,
     val category: MediaCategory,
@@ -407,6 +427,7 @@ data class AppSettings(
     val browseGridView: Boolean = false,
     val trashRetentionDays: Int = 30,
     val excludedIndexPaths: List<String> = emptyList(),
+    val defaultSearchExclusions: List<ExcludeRule> = DEFAULT_SEARCH_EXCLUSIONS,
     val recentCategories: Set<MediaCategory> = DEFAULT_RECENT_CATEGORIES,
     val recentIncludedExtensions: List<String> = emptyList(),
     val recentExcludedExtensions: List<String> = emptyList(),

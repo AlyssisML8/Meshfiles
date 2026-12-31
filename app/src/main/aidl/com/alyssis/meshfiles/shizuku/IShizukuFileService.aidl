@@ -11,4 +11,5 @@ interface IShizukuFileService {
     boolean deletePath(String absPath) = 5;
     boolean copyToFd(String srcAbs, in ParcelFileDescriptor dstFd) = 6;
     boolean copyFromFd(in ParcelFileDescriptor srcFd, String dstAbs) = 7;
+    long dirSize(String absPath) = 8;
 }

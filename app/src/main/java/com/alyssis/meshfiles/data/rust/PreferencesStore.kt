@@ -4,6 +4,9 @@ import android.content.Context
 import android.os.Environment
 import com.alyssis.meshfiles.data.contracts.AppSettings
 import com.alyssis.meshfiles.data.contracts.DEFAULT_RECENT_CATEGORIES
+import com.alyssis.meshfiles.data.contracts.DEFAULT_SEARCH_EXCLUSIONS
+import com.alyssis.meshfiles.data.contracts.ExcludeMatch
+import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.HomeCategory
 import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
@@ -78,6 +81,25 @@ class PreferencesStore(private val context: Context) {
                         }
                     }
                 }.orEmpty(),
+                defaultSearchExclusions = if (o.has("defaultSearchExclusions")) {
+                    o.optJSONArray("defaultSearchExclusions")?.let { arr ->
+                        buildList {
+                            for (i in 0 until arr.length()) {
+                                val r = arr.optJSONObject(i) ?: continue
+                                val text = r.optString("text", "").trim().trim('/')
+                                if (text.isEmpty()) continue
+                                val match = when (r.optString("match", "name")) {
+                                    "extension" -> ExcludeMatch.EXTENSION
+                                    "both" -> ExcludeMatch.BOTH
+                                    else -> ExcludeMatch.NAME
+                                }
+                                add(ExcludeRule(text, match))
+                            }
+                        }
+                    }.orEmpty()
+                } else {
+                    DEFAULT_SEARCH_EXCLUSIONS
+                },
                 recentCategories = o.optJSONArray("recentCategories")?.let { arr ->
                     buildSet {
                         for (i in 0 until arr.length()) {
@@ -149,6 +171,14 @@ class PreferencesStore(private val context: Context) {
             put("browseGridView", s.browseGridView)
             put("trashRetentionDays", s.trashRetentionDays)
             put("excludedIndexPaths", JSONArray().apply { s.excludedIndexPaths.forEach { put(it) } })
+            put(
+                "defaultSearchExclusions",
+                JSONArray().apply {
+                    s.defaultSearchExclusions.forEach { r ->
+                        put(JSONObject().put("text", r.text).put("match", r.apiMode))
+                    }
+                },
+            )
             put("recentCategories", JSONArray().apply { s.recentCategories.forEach { put(it.name) } })
             put("recentIncludedExtensions", JSONArray().apply { s.recentIncludedExtensions.forEach { put(it) } })
             put("recentExcludedExtensions", JSONArray().apply { s.recentExcludedExtensions.forEach { put(it) } })

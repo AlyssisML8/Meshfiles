@@ -23,6 +23,15 @@ interface StorageEngine {
         items: List<FileItem>,
         includeHidden: Boolean,
     ): Map<String, Int> = emptyMap()
+
+    /**
+     * Fills unknown directory sizes (e.g. `Android/data` and `Android/obb` via Shizuku)
+     * asynchronously as `item.key -> bytes` after the listing paints.
+     */
+    suspend fun fillFolderSizes(
+        node: MeshNode,
+        items: List<FileItem>,
+    ): Map<String, Long> = emptyMap()
     suspend fun createFolder(node: MeshNode, parentPath: String, folderName: String): Result<FileItem>
     suspend fun renameEntry(node: MeshNode, item: FileItem, newName: String): Result<FileItem>
     suspend fun copyEntries(node: MeshNode, items: List<FileItem>, destination: String): Result<Int>

@@ -555,6 +555,7 @@ class MeshHttpClient {
             path = o.getString("path"),
             isDirectory = kind == "directory",
             sizeBytes = o.optLong("size_bytes", 0L),
+            sizeKnown = if (o.isNull("size_known")) true else o.optBoolean("size_known", true),
             modifiedEpochMs = o.optLong("modified_epoch_ms", 0L),
             mimeType = mime,
             category = category,
