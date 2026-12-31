@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, master, rust-opt]
+    branches: [main, master, opt-rust]
   pull_request:
   workflow_dispatch:
 
