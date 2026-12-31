@@ -565,7 +565,7 @@ fn is_already_compressed_ext(ext: &str) -> bool {
         "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar"
             | "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "heic"
             | "mp4" | "mkv" | "webm" | "mov" | "mp3" | "m4a" | "aac" | "opus" | "flac"
-            | "apk" | "xapk" | "apks" | "jar" | "cbz" | "so" | "rlib"
+            | "apk" | "xapk" | "apks" | "jar" | "cbz"
     )
 }
 
