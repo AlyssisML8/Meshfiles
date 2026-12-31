@@ -30,5 +30,6 @@ class MeshFilesApp : Application() {
                 .build(),
         )
         container = AppContainer(this)
+        com.alyssis.meshfiles.service.ShizukuConnector.init(this)
     }
 }

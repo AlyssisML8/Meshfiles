@@ -343,7 +343,7 @@ fun VideoPlayBadge(modifier: Modifier = Modifier) {
     ) {
         Icon(
             imageVector = Icons.Rounded.PlayArrow,
-            contentDescription = "Video",
+            contentDescription = stringResource(R.string.mf_video_cd),
             tint = Color.White,
             modifier = Modifier.size(20.dp),
         )
@@ -427,8 +427,8 @@ fun SelectionTopAppBar(
     val selectedFiles = effectiveItems.size - selectedFolders
     val totalBytes = (effectiveItems.sumOf { it.sizeBytes } - excludedBytes).coerceAtLeast(0L)
     val folderWord = stringResource(if (selectedFolders == 1) R.string.mf_folder_singular else R.string.mf_folder_plural)
-    val fileWord = if (selectedFiles == 1) "file" else "files"
-    val exSuffix = if (excludedCount > 0) " ($excludedCount excluded)" else ""
+    val fileWord = stringResource(if (selectedFiles == 1) R.string.mf_file_singular else R.string.mf_file_plural)
+    val exSuffix = if (excludedCount > 0) stringResource(R.string.mf_excluded_count_suffix, excludedCount) else ""
     val subtitle = when {
         selectedFolders > 0 && selectedFiles > 0 ->
             "${FormatUtils.formatBytes(totalBytes)} · $selectedFiles $fileWord, $selectedFolders $folderWord$exSuffix"
@@ -809,6 +809,7 @@ fun FolderPickerDialog(
     val internalLabel = stringResource(R.string.mf_internal_storage)
     val nodeDisplayName = if (node.isLocal) stringResource(R.string.mf_this_device) else node.alias
     val loadErrFallback = stringResource(R.string.mf_unable_load_folders)
+    val errFallbackCreate = stringResource(R.string.mf_create_folder_failed)
 
     LaunchedEffect(node.id, currentPath, refreshTick) {
         loading = true
@@ -944,7 +945,7 @@ fun FolderPickerDialog(
                         currentPath = created.path
                         refreshTick++
                     }.onFailure { err ->
-                        error = err.message ?: "Failed to create folder"
+                        error = err.message ?: run { errFallbackCreate }
                     }
                 }
             },
@@ -966,21 +967,19 @@ fun ConfirmDeleteDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                if (offerTrash) "Move $count $itemWord to Trash?"
-                else "Delete $count $itemWord permanently?",
+                stringResource(if (offerTrash) R.string.mf_trash_confirm_title else R.string.mf_delete_perm_confirm_title, count, itemWord),
             )
         },
         text = {
             Text(
-                if (offerTrash) "You can restore items from Trash later, or delete them permanently."
-                else "This will permanently remove the selected ${if (count == 1) "item" else "items"} and cannot be undone.",
+                stringResource(when { offerTrash -> R.string.mf_trash_confirm_body; count == 1 -> R.string.mf_delete_perm_confirm_body_one; else -> R.string.mf_delete_perm_confirm_body_many }),
             )
         },
         dismissButton = {
             Row {
                 if (offerTrash) {
                     TextButton(onClick = onDeletePermanently!!) {
-                        Text("Delete permanently", color = MaterialTheme.colorScheme.error)
+                        Text(stringResource(R.string.mf_delete_permanently), color = MaterialTheme.colorScheme.error)
                     }
                 }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) }
@@ -999,7 +998,7 @@ fun ConfirmDeleteDialog(
                 },
                 modifier = Modifier.testTag("confirm_delete_button"),
             ) {
-                Text(if (offerTrash) "Move to Trash" else "Delete")
+                Text(stringResource(if (offerTrash) R.string.mf_move_to_trash else R.string.mf_delete))
             }
         },
     )
@@ -1171,14 +1170,14 @@ fun CompressZipDialog(
                 OutlinedTextField(
                     value = excludeRegex,
                     onValueChange = { excludeRegex = it },
-                    label = { Text("Exclude pattern (regex, optional)") },
+                    label = { Text(stringResource(R.string.mf_compress_exclude_regex)) },
                     placeholder = { Text("\\.(tmp|log)$") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (excludedCount > 0) {
                     Text(
-                        text = "$excludedCount excluded ${if (excludedCount == 1) "item" else "items"} from selected folders will be skipped.",
+                        text = stringResource(R.string.mf_compress_excluded_hint, excludedCount, stringResource(if (excludedCount == 1) R.string.mf_item_singular else R.string.mf_item_plural)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

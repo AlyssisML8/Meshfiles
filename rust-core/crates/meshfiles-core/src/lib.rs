@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod client;
+pub mod duplicates;
 pub mod error;
 pub mod fs_ops;
 pub mod indexer;
@@ -428,6 +429,16 @@ impl MeshFilesEngine {
             .map(|r| disk_usage(Path::new(&r.path)))
             .unwrap_or((0, 0));
         Ok(serde_json::json!({ "used": used, "total": total }).to_string())
+    }
+
+    /// Finds exact duplicate files using size buckets -> partial SHA-256 -> full SHA-256.
+    pub fn find_duplicates(&self, request_json: String) -> Result<String, EngineError> {
+        let req: duplicates::DuplicatesRequest = serde_json::from_str(&request_json)
+            .map_err(|e| EngineError::InvalidInput { reason: e.to_string() })?;
+        let indexer = self.shared_indexer()?;
+        let roots = indexer.roots();
+        let res = self.runtime.block_on(duplicates::find_duplicates(&indexer, &roots, &req))?;
+        serde_json::to_string(&res).map_err(|e| EngineError::Failed { reason: e.to_string() })
     }
 
     /// Runs an archive operation (`list`, `extract_entry`, `extract`, `compress`) from JSON.

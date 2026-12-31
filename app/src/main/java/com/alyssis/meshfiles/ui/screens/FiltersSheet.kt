@@ -88,6 +88,8 @@ import com.alyssis.meshfiles.data.contracts.DateFilterDirection
 import com.alyssis.meshfiles.data.contracts.DateFilterUnit
 import com.alyssis.meshfiles.data.contracts.ExcludeMatch
 import com.alyssis.meshfiles.data.contracts.ExcludeRule
+import androidx.compose.ui.res.stringResource
+import com.alyssis.meshfiles.R
 import com.alyssis.meshfiles.data.contracts.SearchEntryFilter
 import com.alyssis.meshfiles.data.contracts.SearchHitItem
 import com.alyssis.meshfiles.data.contracts.SearchMode
@@ -99,27 +101,38 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-private enum class FilterTab(val label: String) {
-    WHERE("Where"),
-    TYPE("Type"),
-    DATE("Date"),
-    EXCLUDE("Exclude"),
+private enum class FilterTab(val labelRes: Int) {
+    WHERE(R.string.mf_filter_tab_where),
+    TYPE(R.string.mf_filter_tab_type),
+    DATE(R.string.mf_filter_tab_date),
+    EXCLUDE(R.string.mf_filter_tab_exclude),
 }
 
-private enum class AgeMode(val label: String) {
-    ANY("Any time"),
-    NEWER("Newer than"),
-    OLDER("Older than"),
+private enum class AgeMode(val labelRes: Int) {
+    ANY(R.string.mf_mod_any),
+    NEWER(R.string.mf_age_newer),
+    OLDER(R.string.mf_age_older),
 }
+
+@Composable
+private fun dateUnitLabel(unit: DateFilterUnit): String = stringResource(
+    when (unit) {
+        DateFilterUnit.HOURS -> R.string.mf_unit_hours
+        DateFilterUnit.DAYS -> R.string.mf_unit_days
+        DateFilterUnit.WEEKS -> R.string.mf_unit_weeks
+        DateFilterUnit.MONTHS -> R.string.mf_unit_months
+        DateFilterUnit.YEARS -> R.string.mf_unit_years
+    },
+)
 
 private val EXT_PRESETS: List<Pair<String, List<String>>> = listOf(
-    "Images" to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
-    "Videos" to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
-    "Audio" to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
-    "Documents" to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
-    "Code & config" to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
-    "Archives" to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
-    "APKs" to listOf("apk", "xapk", "apks", "aab"),
+    R.string.mf_images to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
+    R.string.mf_videos to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
+    R.string.mf_audio to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
+    R.string.mf_docs to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
+    R.string.mf_code to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
+    R.string.mf_archives to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
+    R.string.mf_apks to listOf("apk", "xapk", "apks", "aab"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -195,9 +208,9 @@ fun FiltersSheet(
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 listOf(
-                    SearchMode.REGEX to "Regex",
-                    SearchMode.LITERAL to "Exact",
-                    SearchMode.FUZZY to "Fuzzy",
+                    SearchMode.REGEX to stringResource(R.string.mf_mode_regex),
+                    SearchMode.LITERAL to stringResource(R.string.mf_mode_literal),
+                    SearchMode.FUZZY to stringResource(R.string.mf_mode_fuzzy),
                 ).forEach { (m, label) ->
                     ModeTogglePill(label, state.mode == m) { onModeChange(m) }
                 }
@@ -209,7 +222,7 @@ fun FiltersSheet(
                 onClick = onResetFilters,
                 enabled = state.activeFilterCount > 0,
             ) {
-                Text("Reset")
+                Text(stringResource(R.string.mf_reset))
             }
         }
 
@@ -223,19 +236,19 @@ fun FiltersSheet(
                     FilterTab.WHERE -> {
                         val scopePart = when (state.scope) {
                             SearchScope.ALL -> null
-                            SearchScope.DEVICE -> "Device"
-                            SearchScope.FOLDER -> "Folder"
+                            SearchScope.DEVICE -> stringResource(R.string.mf_scope_short_device)
+                            SearchScope.FOLDER -> stringResource(R.string.mf_scope_short_folder)
                         }
                         val depthPart = state.maxDepth?.let { "d$it" }
                         listOfNotNull(scopePart, depthPart).joinToString(" · ").takeIf { it.isNotEmpty() }
                     }
                     FilterTab.TYPE -> when {
-                        showFolders && !showFiles -> "Folders"
-                        !showFolders && showFiles && extList.isEmpty() && !state.noExtension -> "Files"
+                        showFolders && !showFiles -> stringResource(R.string.mf_folders)
+                        !showFolders && showFiles && extList.isEmpty() && !state.noExtension -> stringResource(R.string.mf_files_pill)
                         extList.size == 1 && !state.noExtension -> ".${extList.first()}"
-                        extList.isNotEmpty() && state.noExtension -> "${extList.size} + none"
-                        extList.isNotEmpty() -> "${extList.size} exts"
-                        state.noExtension -> "No ext"
+                        extList.isNotEmpty() && state.noExtension -> stringResource(R.string.mf_exts_plus_none, extList.size)
+                        extList.isNotEmpty() -> stringResource(R.string.mf_exts_count, extList.size)
+                        state.noExtension -> stringResource(R.string.mf_no_ext_short)
                         else -> null
                     }
                     FilterTab.DATE -> when (state.modifiedFilter) {
@@ -264,7 +277,7 @@ fun FiltersSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = t.label,
+                        text = stringResource(t.labelRes),
                         color = fg,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -416,21 +429,21 @@ private fun WhereTab(
     Column {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                Triple(SearchScope.ALL, "All devices", Icons.Rounded.Devices),
-                Triple(SearchScope.DEVICE, "This device", Icons.Rounded.Smartphone),
-                Triple(SearchScope.FOLDER, "Current folder", Icons.Rounded.FolderOpen),
+                Triple(SearchScope.ALL, stringResource(R.string.mf_scope_all), Icons.Rounded.Devices),
+                Triple(SearchScope.DEVICE, stringResource(R.string.mf_scope_device), Icons.Rounded.Smartphone),
+                Triple(SearchScope.FOLDER, stringResource(R.string.mf_scope_folder), Icons.Rounded.FolderOpen),
             ).forEach { (sc, label, icon) ->
                 SelectTile(label, icon, scope == sc, Modifier.weight(1f)) { onSelectScope(sc) }
             }
         }
         Spacer(Modifier.height(12.dp))
-        val topLabel = if (scope == SearchScope.FOLDER) "This folder only" else "Top level only"
+        val topLabel = stringResource(if (scope == SearchScope.FOLDER) R.string.mf_depth_this_folder else R.string.mf_depth_top_level)
         val levels = listOf(
             0 to topLabel,
-            1 to "1 folder down",
-            2 to "2 folders down",
-            3 to "3 folders down",
-            null to "Everything inside",
+            1 to stringResource(R.string.mf_depth_1_down),
+            2 to stringResource(R.string.mf_depth_2_down),
+            3 to stringResource(R.string.mf_depth_3_down),
+            null to stringResource(R.string.mf_depth_everything),
         )
         val picked = levels.indexOfFirst { it.first == depth }.takeIf { it >= 0 } ?: levels.lastIndex
         val colors = MaterialTheme.colorScheme
@@ -499,8 +512,8 @@ private fun TypeTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SelectTile("Folders", Icons.Rounded.Folder, showFolders, Modifier.weight(1f), onToggleFolders)
-            SelectTile("Files", Icons.Rounded.Description, showFiles, Modifier.weight(1f), onToggleFiles)
+            SelectTile(stringResource(R.string.mf_folders), Icons.Rounded.Folder, showFolders, Modifier.weight(1f), onToggleFolders)
+            SelectTile(stringResource(R.string.mf_files_pill), Icons.Rounded.Description, showFiles, Modifier.weight(1f), onToggleFiles)
         }
         if (!showFiles) return@Column
 
@@ -511,7 +524,7 @@ private fun TypeTab(
                         selected = true,
                         onClick = { onSetExtensions(extensions - ext) },
                         label = { Text(".$ext") },
-                        trailingIcon = { Icon(Icons.Rounded.Close, "Remove $ext", Modifier.size(16.dp)) },
+                        trailingIcon = { Icon(Icons.Rounded.Close, stringResource(R.string.mf_remove_item_cd, ext), Modifier.size(16.dp)) },
                     )
                 }
             }
@@ -527,7 +540,7 @@ private fun TypeTab(
                     draft = raw
                 }
             },
-            placeholder = { Text("Add extension (e.g. pdf)") },
+            placeholder = { Text(stringResource(R.string.mf_add_ext_hint)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { addDraft() }),
@@ -535,17 +548,17 @@ private fun TypeTab(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (draft.isNotBlank()) {
                         IconButton(onClick = { addDraft() }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Add extension", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add_ext_cd), modifier = Modifier.size(18.dp))
                         }
                     }
                     Box {
                         IconButton(onClick = { presetsOpen = true }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Rounded.FilterList, contentDescription = "Extension presets", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.FilterList, contentDescription = stringResource(R.string.mf_ext_presets_cd), modifier = Modifier.size(18.dp))
                         }
                         DropdownMenu(expanded = presetsOpen, onDismissRequest = { presetsOpen = false }) {
-                            EXT_PRESETS.forEach { (label, exts) ->
+                            EXT_PRESETS.forEach { (labelRes, exts) ->
                                 DropdownMenuItem(
-                                    text = { Text(label) },
+                                    text = { Text(stringResource(labelRes)) },
                                     onClick = {
                                         presetsOpen = false
                                         onSetExtensions((extensions + exts).distinct())
@@ -570,7 +583,7 @@ private fun TypeTab(
             FilterChip(
                 selected = noExtension,
                 onClick = onToggleNoExtension,
-                label = { Text("No extension") },
+                label = { Text(stringResource(R.string.mf_no_extension)) },
             )
         }
     }
@@ -602,36 +615,36 @@ private fun DateTab(
             if (exactDateMs != null) {
                 val tm = exactTimeMinutes?.let { String.format(Locale.US, " %02d:%02d", it / 60, it % 60) }.orEmpty()
                 Text(
-                    text = (if (exactIsBefore) "Older than " else "Newer than ") + formatShortUtcDate(exactDateMs) + tm,
+                    text = stringResource(if (exactIsBefore) R.string.mf_older_than_fmt else R.string.mf_newer_than_fmt, formatShortUtcDate(exactDateMs) + tm),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
             } else {
                 Text(
-                    text = if (off) "Tap $amount to type" else "Scroll or tap $amount to type",
+                    text = stringResource(if (off) R.string.mf_tap_amount_hint else R.string.mf_scroll_or_tap_amount, amount),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (exactDateMs != null || mode != AgeMode.ANY) {
-                    TextButton(onClick = onClearExactDate) { Text("Clear") }
+                    TextButton(onClick = onClearExactDate) { Text(stringResource(R.string.mf_clear)) }
                 }
                 Box {
                     IconButton(onClick = { calMenuOpen = true }, modifier = Modifier.size(36.dp)) {
                         Icon(
                             Icons.Rounded.CalendarMonth,
-                            contentDescription = "Exact date / time",
+                            contentDescription = stringResource(R.string.mf_exact_datetime_cd),
                             tint = if (exactDateMs != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     DropdownMenu(expanded = calMenuOpen, onDismissRequest = { calMenuOpen = false }) {
                         DropdownMenuItem(
-                            text = { Text("After date / time…") },
+                            text = { Text(stringResource(R.string.mf_after_datetime)) },
                             onClick = { calMenuOpen = false; onPickExactDate(SearchModifiedFilter.AFTER_DATE) },
                         )
                         DropdownMenuItem(
-                            text = { Text("Before date / time…") },
+                            text = { Text(stringResource(R.string.mf_before_datetime)) },
                             onClick = { calMenuOpen = false; onPickExactDate(SearchModifiedFilter.BEFORE_DATE) },
                         )
                     }
@@ -650,7 +663,7 @@ private fun DateTab(
             )
             Row {
                 Wheel(
-                    items = AgeMode.entries.map { it.label },
+                    items = AgeMode.entries.map { stringResource(it.labelRes) },
                     selected = mode.ordinal,
                     modifier = Modifier.weight(1.35f),
                 ) { onModeChange(AgeMode.entries[it]) }
@@ -661,7 +674,7 @@ private fun DateTab(
                     onCenterTap = onTapAmount,
                 ) { onChangeAmountUnit(it + 1, unit) }
                 Wheel(
-                    items = DateFilterUnit.entries.map { it.label },
+                    items = DateFilterUnit.entries.map { dateUnitLabel(it) },
                     selected = unit.ordinal,
                     modifier = Modifier.weight(1f).alpha(if (off) 0.35f else 1f),
                 ) { onChangeAmountUnit(amount, DateFilterUnit.entries[it]) }
@@ -743,8 +756,8 @@ private fun AmountEntry(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(mode.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDone) { Text("Done") }
+            Text(stringResource(mode.labelRes), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onDone) { Text(stringResource(R.string.mf_done)) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicTextField(
@@ -769,7 +782,7 @@ private fun AmountEntry(
                     .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
                     .padding(vertical = 12.dp),
             )
-            Text(unit.label, modifier = Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleLarge)
+            Text(dateUnitLabel(unit), modifier = Modifier.padding(start = 14.dp), style = MaterialTheme.typography.titleLarge)
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -875,8 +888,8 @@ private fun ExcludeTab(
                             },
                             label = {
                                 val suffix = when (rule.match) {
-                                    ExcludeMatch.EXTENSION -> " (ext)"
-                                    ExcludeMatch.BOTH -> " (both)"
+                                    ExcludeMatch.EXTENSION -> stringResource(R.string.mf_suffix_ext)
+                                    ExcludeMatch.BOTH -> stringResource(R.string.mf_suffix_both)
                                     ExcludeMatch.NAME -> ""
                                 }
                                 Text("${rule.text}$suffix", maxLines = 1)
@@ -884,7 +897,7 @@ private fun ExcludeTab(
                             trailingIcon = {
                                 Icon(
                                     Icons.Rounded.Close,
-                                    contentDescription = "Remove ${rule.text}",
+                                    contentDescription = stringResource(R.string.mf_remove_item_cd, rule.text),
                                     modifier = Modifier
                                         .size(16.dp)
                                         .clickable { onSetRules(rules - rule) },
@@ -896,21 +909,21 @@ private fun ExcludeTab(
                             onDismissRequest = { editingRule = null },
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Files ending in ${rule.text}") },
+                                text = { Text(stringResource(R.string.mf_exclude_mode_ext_fmt, rule.text)) },
                                 onClick = {
                                     editingRule = null
                                     onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.EXTENSION) else it })
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Items named ${rule.text}") },
+                                text = { Text(stringResource(R.string.mf_exclude_mode_name_fmt, rule.text)) },
                                 onClick = {
                                     editingRule = null
                                     onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.NAME) else it })
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Both extension and name") },
+                                text = { Text(stringResource(R.string.mf_exclude_mode_both)) },
                                 onClick = {
                                     editingRule = null
                                     onSetRules(rules.map { if (it == rule) it.copy(match = ExcludeMatch.BOTH) else it })
@@ -932,14 +945,14 @@ private fun ExcludeTab(
                     draft = raw
                 }
             },
-            placeholder = { Text("Hide .ext, folder/, or name") },
+            placeholder = { Text(stringResource(R.string.mf_exclude_hint)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { commitDraft() }),
             trailingIcon = {
                 if (draft.isNotBlank()) {
                     IconButton(onClick = { commitDraft() }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add exclude rule", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add_exclude_cd), modifier = Modifier.size(18.dp))
                     }
                 }
             },
@@ -948,7 +961,7 @@ private fun ExcludeTab(
 
         if (topResultExts.isNotEmpty() || topResultFolders.isNotEmpty()) {
             Text(
-                "Hide from current results",
+                stringResource(R.string.mf_exclude_from_results),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -977,7 +990,7 @@ private fun ExcludeTab(
         }
 
         Text(
-            "Quick presets",
+            stringResource(R.string.mf_exclude_quick_presets),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

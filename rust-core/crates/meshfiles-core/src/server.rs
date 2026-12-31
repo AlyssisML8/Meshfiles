@@ -110,6 +110,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/delete", delete(delete_handler))
         .route("/upload", put(upload_handler))
         .route("/archive", post(archive_handler))
+        .route("/duplicates", post(duplicates_handler))
         .route("/archive/entry", get(archive_entry_handler))
         .layer(middleware::from_fn_with_state(state.clone(), tailscale_only_middleware))
         .with_state(state)
@@ -880,6 +881,20 @@ async fn rebuild_handler(State(state): State<AppState>, headers: HeaderMap) -> R
 struct ArchiveEntryQuery {
     archive: String,
     inner: String,
+}
+
+async fn duplicates_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<crate::duplicates::DuplicatesRequest>,
+) -> Response {
+    if let Err(resp) = require_auth(&state, &headers) {
+        return resp;
+    }
+    match crate::duplicates::find_duplicates(&state.indexer, &state.config.shared_roots, &req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => map_mesh_err(e),
+    }
 }
 
 async fn archive_handler(

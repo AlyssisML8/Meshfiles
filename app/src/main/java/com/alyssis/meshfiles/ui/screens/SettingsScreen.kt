@@ -102,20 +102,23 @@ import com.alyssis.meshfiles.data.contracts.StartupMode
 import com.alyssis.meshfiles.data.pairing.MagicDnsName
 import com.alyssis.meshfiles.data.rust.TailscaleAddress
 import com.alyssis.meshfiles.service.BackgroundKeepAlive
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.alyssis.meshfiles.service.ShizukuConnector
 import com.alyssis.meshfiles.service.ShizukuHelper
+import com.alyssis.meshfiles.service.ShizukuState
 import com.alyssis.meshfiles.ui.LocalPairingUi
 import com.alyssis.meshfiles.ui.util.FormatUtils
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class SettingsPage(val title: String) {
-    ROOT("Settings"),
-    APPEARANCE("Appearance"),
-    BROWSING("Browsing"),
-    SEARCHING("Searching"),
-    STORAGE("Storage"),
-    SHARING("Sharing"),
-    ADVANCED("Advanced"),
+enum class SettingsPage(val titleRes: Int) {
+    ROOT(R.string.mf_settings),
+    APPEARANCE(R.string.mf_settings_page_appearance),
+    BROWSING(R.string.mf_settings_page_browsing),
+    SEARCHING(R.string.mf_settings_page_searching),
+    STORAGE(R.string.mf_settings_page_storage),
+    SHARING(R.string.mf_settings_page_sharing),
+    ADVANCED(R.string.mf_settings_page_advanced),
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -224,7 +227,7 @@ fun SettingsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                     }
                 },
-                title = { Text(page.title, fontWeight = FontWeight.SemiBold) },
+                title = { Text(stringResource(page.titleRes), fontWeight = FontWeight.SemiBold) },
             )
         },
     ) { innerPadding ->
@@ -234,37 +237,37 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("General")
-                    NavRow(Icons.Rounded.Palette, "Appearance", "Density, dynamic color", "settings_nav_appearance") {
+                    SectionLabel(stringResource(R.string.mf_settings_sec_general))
+                    NavRow(Icons.Rounded.Palette, stringResource(R.string.mf_settings_page_appearance), stringResource(R.string.mf_settings_sub_appearance), "settings_nav_appearance") {
                         page = SettingsPage.APPEARANCE
                     }
-                    NavRow(Icons.Rounded.FolderOpen, "Browsing", "Hidden files, Home recent strip", "settings_nav_browsing") {
+                    NavRow(Icons.Rounded.FolderOpen, stringResource(R.string.mf_settings_page_browsing), stringResource(R.string.mf_settings_sub_browsing), "settings_nav_browsing") {
                         page = SettingsPage.BROWSING
                     }
                     NavRow(
                         Icons.Rounded.Search,
-                        "Searching",
-                        "${settings.defaultSearchMode.label} default · ${settings.excludedIndexPaths.size} excluded",
+                        stringResource(R.string.mf_settings_page_searching),
+                        stringResource(R.string.mf_settings_sub_searching, stringResource(when (settings.defaultSearchMode) { SearchMode.FUZZY -> R.string.mf_mode_fuzzy; SearchMode.REGEX -> R.string.mf_mode_regex; SearchMode.LITERAL -> R.string.mf_mode_literal }), settings.excludedIndexPaths.size),
                         "settings_nav_searching",
                     ) { page = SettingsPage.SEARCHING }
                     SectionDivider()
-                    SectionLabel("Data & network")
-                    val trashSub = if (settings.trashRetentionDays <= 0) "never auto-delete" else "trash ${settings.trashRetentionDays}d"
+                    SectionLabel(stringResource(R.string.mf_settings_sec_data_network))
+                    val trashSub = if (settings.trashRetentionDays <= 0) stringResource(R.string.mf_settings_trash_never) else stringResource(R.string.mf_settings_trash_days, settings.trashRetentionDays)
                     NavRow(
                         Icons.Rounded.Storage,
-                        "Storage",
+                        stringResource(R.string.mf_settings_page_storage),
                         "${FormatUtils.formatBytes(usedCache)} / ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · $trashSub",
                         "settings_nav_storage",
                     ) { page = SettingsPage.STORAGE }
                     NavRow(
                         Icons.Rounded.Hub,
-                        "Sharing",
-                        if (serverStatus.running) "Active · port ${settings.serverPort}" else "Off · QR pairing & shared folders",
+                        stringResource(R.string.mf_settings_page_sharing),
+                        if (serverStatus.running) stringResource(R.string.mf_settings_sharing_active, settings.serverPort) else stringResource(R.string.mf_settings_sharing_inactive),
                         "settings_nav_sharing",
                     ) { page = SettingsPage.SHARING }
                     SectionDivider()
-                    SectionLabel("System")
-                    NavRow(Icons.Rounded.Build, "Advanced", "Root access, startup mode", "settings_nav_advanced") {
+                    SectionLabel(stringResource(R.string.mf_settings_sec_system))
+                    NavRow(Icons.Rounded.Build, stringResource(R.string.mf_settings_page_advanced), stringResource(R.string.mf_settings_sub_advanced), "settings_nav_advanced") {
                         page = SettingsPage.ADVANCED
                     }
                 }
@@ -275,7 +278,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("Display")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_display))
                     SwitchRow(
                         title = stringResource(R.string.mf_compact_density),
                         subtitle = stringResource(R.string.mf_compact_density_desc),
@@ -296,7 +299,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("Files & folders")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_files_folders))
                     SwitchRow(
                         title = stringResource(R.string.mf_show_hidden),
                         subtitle = stringResource(R.string.mf_show_hidden_desc),
@@ -304,17 +307,17 @@ fun SettingsScreen(
                         onCheckedChange = onSetShowHidden,
                     )
                     SectionDivider()
-                    SectionLabel("Home recent strip")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_recent_strip))
                     val internalLabel = stringResource(R.string.mf_internal_storage)
                     val recentPresets = remember {
                         listOf(
-                            "Images" to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
-                            "Videos" to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
-                            "Audio" to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
-                            "Docs" to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
-                            "Code" to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
-                            "Archives" to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
-                            "APKs" to listOf("apk", "xapk", "apks", "aab"),
+                            stringResource(R.string.mf_images) to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
+                            stringResource(R.string.mf_videos) to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
+                            stringResource(R.string.mf_audio) to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
+                            stringResource(R.string.mf_docs) to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
+                            stringResource(R.string.mf_code) to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
+                            stringResource(R.string.mf_archives) to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
+                            stringResource(R.string.mf_apks) to listOf("apk", "xapk", "apks", "aab"),
                         )
                     }
                     var includeDraft by remember { mutableStateOf("") }
@@ -341,9 +344,9 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Suggested presets", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.mf_recent_presets), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(
-                            "Tap a preset to add or remove its exact extensions below. Leave included extensions empty to show all file types.",
+                            stringResource(R.string.mf_recent_presets_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -368,8 +371,8 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            if (settings.recentIncludedExtensions.isEmpty()) "Included extensions (all allowed)"
-                            else "Included extensions (${settings.recentIncludedExtensions.size})",
+                            if (settings.recentIncludedExtensions.isEmpty()) stringResource(R.string.mf_recent_inc_all)
+                            else stringResource(R.string.mf_recent_inc_count, settings.recentIncludedExtensions.size),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                         )
@@ -395,20 +398,20 @@ fun SettingsScreen(
                                     includeDraft = raw.dropLast(1); commitInclude()
                                 } else includeDraft = raw
                             },
-                            placeholder = { Text("Add ext (e.g. jpg, pdf, raw)") },
+                            placeholder = { Text(stringResource(R.string.mf_recent_add_ext_hint)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { commitInclude() }),
                             trailingIcon = {
                                 if (includeDraft.isNotBlank()) {
                                     IconButton(onClick = { commitInclude() }) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add))
                                     }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("Excluded extensions", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.mf_recent_exc_ext), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         if (settings.recentExcludedExtensions.isNotEmpty()) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -431,14 +434,14 @@ fun SettingsScreen(
                                     excludeExtDraft = raw.dropLast(1); commitExcludeExt()
                                 } else excludeExtDraft = raw
                             },
-                            placeholder = { Text("Hide ext (e.g. tmp, log, bak)") },
+                            placeholder = { Text(stringResource(R.string.mf_recent_hide_ext_hint)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(onDone = { commitExcludeExt() }),
                             trailingIcon = {
                                 if (excludeExtDraft.isNotBlank()) {
                                     IconButton(onClick = { commitExcludeExt() }) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "Add")
+                                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add))
                                     }
                                 }
                             },
@@ -449,11 +452,11 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Excluded folders", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(stringResource(R.string.mf_recent_exc_folders), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             TextButton(onClick = { showAddRecentExclude = true }, enabled = localNode != null) {
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Pick folder")
+                                Text(stringResource(R.string.mf_pick_folder))
                             }
                         }
                         settings.recentExcludedPaths.forEach { exPath ->
@@ -469,13 +472,13 @@ fun SettingsScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(onClick = { onRemoveRecentExcludedPath(exPath) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.mf_remove), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
                         Spacer(Modifier.height(4.dp))
-                        Text("Lookback window", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                        val options = listOf(1 to "1d", 7 to "7d", 14 to "14d", 30 to "30d")
+                        Text(stringResource(R.string.mf_lookback_window), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        val options = listOf(1, 7, 14, 30).map { it to stringResource(R.string.mf_days_short_fmt, it) }
                         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                             options.forEachIndexed { idx, (days, label) ->
                                 SegmentedButton(
@@ -496,7 +499,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("Defaults")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_defaults))
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -510,14 +513,14 @@ fun SettingsScreen(
                                     onClick = { onSetDefaultSearchMode(mode) },
                                     shape = SegmentedButtonDefaults.itemShape(index = idx, count = modes.size),
                                     icon = {},
-                                    label = { Text(mode.label, maxLines = 1) },
+                                    label = { Text(stringResource(when (mode) { SearchMode.FUZZY -> R.string.mf_mode_fuzzy; SearchMode.REGEX -> R.string.mf_mode_regex; SearchMode.LITERAL -> R.string.mf_mode_literal }), maxLines = 1) },
                                 )
                             }
                         }
                     }
                     SwitchRow(
-                        title = "Case sensitive by default",
-                        subtitle = "Distinguish uppercase and lowercase in searches",
+                        title = stringResource(R.string.mf_case_sensitive_default),
+                        subtitle = stringResource(R.string.mf_case_sensitive_default_desc),
                         checked = settings.defaultSearchCaseSensitive,
                         onCheckedChange = onSetDefaultSearchCaseSensitive,
                     )
@@ -527,16 +530,16 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Exclude from indexing", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.mf_exclude_from_indexing), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         TextButton(onClick = { showAddExclude = true }) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Add")
+                            Text(stringResource(R.string.mf_add))
                         }
                     }
                     if (settings.excludedIndexPaths.isEmpty()) {
                         Text(
-                            "No excluded folders. Skip noisy paths like internal/Android/data.",
+                            stringResource(R.string.mf_no_excluded_folders),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -556,7 +559,7 @@ fun SettingsScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(onClick = { onRemoveExcludedPath(exPath) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.mf_remove), tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -569,7 +572,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("Offline & cache")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_offline_cache))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -583,7 +586,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(stringResource(R.string.mf_manage_offline), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(
-                                "${FormatUtils.formatBytes(usedCache)} / ${FormatUtils.formatBytes(cacheSummary.limitBytes)} · ${cacheSummary.pinnedCount} pinned",
+                                stringResource(R.string.mf_cache_pinned_summary, FormatUtils.formatBytes(usedCache), FormatUtils.formatBytes(cacheSummary.limitBytes), cacheSummary.pinnedCount),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -620,8 +623,8 @@ fun SettingsScreen(
                         )
                     }
                     SectionDivider()
-                    SectionLabel("Trash auto-delete")
-                    listOf(0 to "Never", 7 to "7 days", 14 to "14 days", 30 to "30 days", 60 to "60 days", 90 to "90 days").forEach { (days, label) ->
+                    SectionLabel(stringResource(R.string.mf_settings_sec_trash_auto))
+                    listOf(0 to stringResource(R.string.mf_never), 7 to stringResource(R.string.mf_days_fmt, 7), 14 to stringResource(R.string.mf_days_fmt, 14), 30 to stringResource(R.string.mf_days_fmt, 30), 60 to stringResource(R.string.mf_days_fmt, 60), 90 to stringResource(R.string.mf_days_fmt, 90)).forEach { (days, label) ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -673,8 +676,8 @@ fun SettingsScreen(
                                         )
                                         Text(
                                             text = when {
-                                                serverStatus.running -> "Running · ${FormatUtils.formatUptime(serverStatus.uptimeSecs)}"
-                                                detectedIp == null && manualHost == null && !localPairing.detecting -> "Tailscale offline · port ${settings.serverPort}"
+                                                serverStatus.running -> stringResource(R.string.mf_running_uptime, FormatUtils.formatUptime(serverStatus.uptimeSecs))
+                                                detectedIp == null && manualHost == null && !localPairing.detecting -> stringResource(R.string.mf_tailscale_offline_port, settings.serverPort)
                                                 else -> stringResource(R.string.mf_stopped)
                                             },
                                             style = MaterialTheme.typography.bodySmall,
@@ -751,10 +754,10 @@ fun SettingsScreen(
                     }
 
                     item {
-                        SectionLabel("Identity & address")
+                        SectionLabel(stringResource(R.string.mf_settings_sec_identity_addr))
                         ClickableRow(
                             title = stringResource(R.string.mf_device_name),
-                            subtitle = settings.localAlias + if (settings.customLocalAlias) " (custom)" else " (auto)",
+                            subtitle = settings.localAlias + stringResource(if (settings.customLocalAlias) R.string.mf_alias_custom_suffix else R.string.mf_alias_auto_suffix),
                             onClick = { showEditAlias = true },
                         )
                         Row(
@@ -764,11 +767,11 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = when {
-                                        manualHost != null -> "Manual MagicDNS"
-                                        localPairing.detecting -> "Detecting Tailscale…"
-                                        detectedIp == null -> "Tailscale offline"
-                                        detectedHost != null -> "MagicDNS connected"
-                                        else -> "Connected via IP"
+                                        manualHost != null -> stringResource(R.string.mf_status_manual_magicdns)
+                                        localPairing.detecting -> stringResource(R.string.mf_status_detecting)
+                                        detectedIp == null -> stringResource(R.string.mf_status_tailscale_offline)
+                                        detectedHost != null -> stringResource(R.string.mf_status_magicdns_detected)
+                                        else -> stringResource(R.string.mf_status_connected_ip)
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
@@ -776,7 +779,7 @@ fun SettingsScreen(
                                 val details = buildList {
                                     detectedIp?.let { add(it) }
                                     (manualHost ?: detectedHost)?.let { add(it) }
-                                    add("port ${settings.serverPort}")
+                                    add(context.getString(R.string.mf_port_fmt, settings.serverPort))
                                 }.joinToString(" · ")
                                 Text(
                                     text = details,
@@ -795,8 +798,8 @@ fun SettingsScreen(
                             }
                         }
                         ClickableRow(
-                            title = "MagicDNS override",
-                            subtitle = manualHost ?: "Automatic",
+                            title = stringResource(R.string.mf_magicdns_override),
+                            subtitle = manualHost ?: stringResource(R.string.mf_automatic),
                             onClick = { showEditMagicDns = true },
                         )
                     }
@@ -824,7 +827,7 @@ fun SettingsScreen(
                         sharedRoots.forEach { root ->
                             val covered = internalEnabled && root.id != "internal" &&
                                 internalPath != null && root.path.trimEnd('/').startsWith("$internalPath/")
-                            val accessTag = if (!root.enabled) "Off" else if (root.readOnly) "Read-only" else "Read & write"
+                            val accessTag = stringResource(when { !root.enabled -> R.string.mf_off; root.readOnly -> R.string.mf_read_only; else -> R.string.mf_read_write })
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -835,7 +838,7 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                     Text(root.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                     Text(
-                                        text = "$accessTag · ${if (covered) "inside Internal Storage" else root.path}",
+                                        text = "$accessTag · ${if (covered) stringResource(R.string.mf_inside_internal) else root.path}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -852,7 +855,7 @@ fun SettingsScreen(
 
                     item {
                         SectionDivider()
-                        SectionLabel("Security & power")
+                        SectionLabel(stringResource(R.string.mf_settings_sec_security_power))
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -884,7 +887,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 item {
-                    SectionLabel("Privileged access")
+                    SectionLabel(stringResource(R.string.mf_settings_sec_privileged))
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -909,6 +912,36 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                     )
+                    val shizukuState by ShizukuConnector.state.collectAsStateWithLifecycle()
+                    LaunchedEffect(page) {
+                        if (page == SettingsPage.ADVANCED) ShizukuConnector.refresh()
+                    }
+                    val shizukuSub = when (val st = shizukuState) {
+                        ShizukuState.NotInstalled -> stringResource(R.string.mf_shizuku_not_installed)
+                        ShizukuState.NotRunning -> stringResource(R.string.mf_shizuku_not_running)
+                        ShizukuState.NeedsPermission -> stringResource(R.string.mf_shizuku_needs_perm)
+                        ShizukuState.Connecting -> stringResource(R.string.mf_shizuku_connecting)
+                        ShizukuState.Ready -> stringResource(R.string.mf_shizuku_ready)
+                        is ShizukuState.Error -> stringResource(R.string.mf_shizuku_error_fmt, st.message)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(stringResource(R.string.mf_shizuku_title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(shizukuSub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (shizukuState is ShizukuState.NeedsPermission || shizukuState is ShizukuState.Error) {
+                            TextButton(onClick = { ShizukuConnector.requestPermission() }) {
+                                Text(stringResource(R.string.mf_shizuku_authorize))
+                            }
+                        } else if (shizukuState is ShizukuState.NotRunning) {
+                            IconButton(onClick = { ShizukuConnector.refresh() }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.mf_retry))
+                            }
+                        }
+                    }
                     SectionDivider()
                     SectionLabel(stringResource(R.string.mf_startup_mode))
                     StartupMode.entries.forEach { mode ->
@@ -921,8 +954,8 @@ fun SettingsScreen(
                         ) {
                             RadioButton(selected = settings.startupMode == mode, onClick = { onSetStartupMode(mode) })
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(mode.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                Text(mode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(when (mode) { StartupMode.STANDARD -> R.string.mf_startup_standard_title; StartupMode.ASSISTED -> R.string.mf_startup_assisted_title; StartupMode.ADVANCED -> R.string.mf_startup_advanced_title }), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(stringResource(when (mode) { StartupMode.STANDARD -> R.string.mf_startup_standard_sub; StartupMode.ASSISTED -> R.string.mf_startup_assisted_sub; StartupMode.ADVANCED -> R.string.mf_startup_advanced_sub }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (mode == StartupMode.ASSISTED) {
                                     Text(shizukuStatus.summary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
@@ -980,7 +1013,7 @@ fun SettingsScreen(
         var magicError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showEditMagicDns = false },
-            title = { Text("MagicDNS override") },
+            title = { Text(stringResource(R.string.mf_magicdns_override)) },
             text = {
                 OutlinedTextField(
                     value = magicField,
@@ -1091,7 +1124,7 @@ fun SettingsScreen(
         var readOnly by remember(root.id) { mutableStateOf(root.readOnly) }
         AlertDialog(
             onDismissRequest = { editingRoot = null },
-            title = { Text("Edit shared folder") },
+            title = { Text(stringResource(R.string.mf_edit_shared_folder)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text(stringResource(R.string.mf_label)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -1101,7 +1134,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text("Read-only for peers", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.mf_read_only_peers), style = MaterialTheme.typography.bodyMedium)
                         Switch(checked = readOnly, onCheckedChange = { readOnly = it })
                     }
                 }
@@ -1128,8 +1161,8 @@ fun SettingsScreen(
 
     if (showAddExclude && localNode != null) {
         FolderPickerDialog(
-            title = "Exclude folder from indexing",
-            confirmText = "Exclude",
+            title = stringResource(R.string.mf_exclude_folder_title),
+            confirmText = stringResource(R.string.mf_exclude_action),
             node = localNode,
             initialPath = "internal",
             onListFolders = onListFoldersForPicker,
@@ -1143,8 +1176,8 @@ fun SettingsScreen(
 
     if (showAddRecentExclude && localNode != null) {
         FolderPickerDialog(
-            title = "Hide folder from Recent",
-            confirmText = "Hide",
+            title = stringResource(R.string.mf_hide_folder_recent_title),
+            confirmText = stringResource(R.string.mf_hide_action),
             node = localNode,
             initialPath = "internal",
             onListFolders = onListFoldersForPicker,

@@ -27,6 +27,7 @@ import com.alyssis.meshfiles.data.contracts.ServerController
 import com.alyssis.meshfiles.data.contracts.ServerStatus
 import com.alyssis.meshfiles.data.contracts.StorageEngine
 import com.alyssis.meshfiles.service.MeshServerService
+import com.alyssis.meshfiles.service.ShizukuConnector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -167,6 +168,9 @@ class RealStorageEngine(
         includeHidden: Boolean,
     ): Result<List<FileItem>> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
+            if (ShizukuConnector.isRestrictedPath(path) && ShizukuConnector.isReady) {
+                return@withContext ShizukuConnector.listDir(node, path, includeHidden)
+            }
             // Listed without counts so the folder paints immediately; the
             // ViewModel fills counts afterwards via fillFolderCounts (Rust).
             runCatching {
@@ -214,6 +218,17 @@ class RealStorageEngine(
         folderName: String,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
+            if (ShizukuConnector.isRestrictedPath(parentPath) && ShizukuConnector.isReady) {
+                return@withContext ShizukuConnector.mkdir(parentPath, folderName).map {
+                    FileItem(
+                        nodeId = node.id, nodeAlias = node.alias, name = folderName,
+                        path = "$parentPath/$folderName", isDirectory = true, sizeBytes = 0L,
+                        modifiedEpochMs = System.currentTimeMillis(), mimeType = "inode/directory",
+                        category = com.alyssis.meshfiles.data.contracts.MediaCategory.Other,
+                        isHidden = folderName.startsWith('.'), isLocal = true,
+                    )
+                }
+            }
             runCatching {
                 parseLocalEntry(node, JSONObject(rustLocalServer.createLocalFolder(parentPath, folderName)))
             }
@@ -243,9 +258,14 @@ class RealStorageEngine(
         newName: String,
     ): Result<FileItem> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
+            val parent = item.path.substringBeforeLast('/', "")
+            val dest = if (parent.isEmpty()) newName else "$parent/$newName"
+            if (ShizukuConnector.isRestrictedPath(item.path) && ShizukuConnector.isReady) {
+                return@withContext ShizukuConnector.rename(item.path, dest).map {
+                    item.copy(name = newName, path = dest)
+                }
+            }
             runCatching {
-                val parent = item.path.substringBeforeLast('/', "")
-                val dest = if (parent.isEmpty()) newName else "$parent/$newName"
                 parseLocalEntry(node, JSONObject(rustLocalServer.renameLocal(item.path, dest)))
             }
         } else {
@@ -263,6 +283,14 @@ class RealStorageEngine(
         destination: String,
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
+            if (ShizukuConnector.isReady && (ShizukuConnector.isRestrictedPath(destination) ||
+                    items.any { ShizukuConnector.isRestrictedPath(it.path) })
+            ) {
+                return@withContext runCatching {
+                    items.forEach { ShizukuConnector.copy(it.path, destination).getOrThrow() }
+                    items.size
+                }
+            }
             runCatching {
                 items.forEach { item -> rustLocalServer.copyLocal(item.path, destination) }
                 items.size
@@ -283,6 +311,14 @@ class RealStorageEngine(
         destination: String,
     ): Result<Int> = withContext(Dispatchers.IO) {
         if (node.isLocal) {
+            if (ShizukuConnector.isReady && (ShizukuConnector.isRestrictedPath(destination) ||
+                    items.any { ShizukuConnector.isRestrictedPath(it.path) })
+            ) {
+                return@withContext runCatching {
+                    items.forEach { ShizukuConnector.move(it.path, destination).getOrThrow() }
+                    items.size
+                }
+            }
             runCatching {
                 items.forEach { item -> rustLocalServer.moveLocal(item.path, destination) }
                 items.size
@@ -300,6 +336,14 @@ class RealStorageEngine(
     override suspend fun deleteEntries(node: MeshNode, items: List<FileItem>): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (node.isLocal) {
+                if (ShizukuConnector.isReady && items.any { ShizukuConnector.isRestrictedPath(it.path) }) {
+                    return@withContext runCatching {
+                        items.forEach { item ->
+                            if (ShizukuConnector.isRestrictedPath(item.path)) ShizukuConnector.delete(item.path).getOrThrow()
+                            else rustLocalServer.deleteLocal(item.path)
+                        }
+                    }
+                }
                 runCatching {
                     items.forEach { rustLocalServer.deleteLocal(it.path) }
                 }

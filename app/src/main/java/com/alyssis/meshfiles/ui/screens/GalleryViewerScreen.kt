@@ -229,10 +229,10 @@ fun GalleryViewerScreen(
                         value = res.fold(
                             onSuccess = { u ->
                                 if (u.isNotBlank()) u to null
-                                else null to "Unable to extract archive entry"
+                                else null to context.getString(R.string.mf_extract_entry_error)
                             },
                             onFailure = { e ->
-                                null to (e.message ?: "Unable to extract archive entry")
+                                null to (e.message ?: context.getString(R.string.mf_extract_entry_error))
                             },
                         )
                     }
@@ -475,7 +475,7 @@ private fun PrefetchWindowStrip(
                 Box(contentAlignment = Alignment.Center) {
                     if (isNow) {
                         Text(
-                            "NOW",
+                            stringResource(R.string.mf_now_badge),
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,

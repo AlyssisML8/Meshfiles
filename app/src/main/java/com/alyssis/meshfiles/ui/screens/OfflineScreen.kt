@@ -208,7 +208,7 @@ fun OfflineScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "${preloadState.itemsDone}/${preloadState.itemsTotal} items · ${FormatUtils.formatBytes(preloadState.bytesDone)}",
+                                stringResource(R.string.mf_offline_progress_fmt, preloadState.itemsDone, preloadState.itemsTotal, FormatUtils.formatBytes(preloadState.bytesDone)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )

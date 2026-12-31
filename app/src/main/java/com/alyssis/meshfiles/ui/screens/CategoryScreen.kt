@@ -137,7 +137,7 @@ fun CategoryScreen(
                     onDelete = { confirmDelete = true },
                     menuItems = { dismiss ->
                         DropdownMenuItem(
-                            text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                            text = { Text(stringResource(R.string.mf_delete_permanently), color = MaterialTheme.colorScheme.error) },
                             onClick = { dismiss(); confirmPermanentDelete = true },
                         )
                         if (singleSelected != null) {

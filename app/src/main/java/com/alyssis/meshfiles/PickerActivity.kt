@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
@@ -115,17 +116,17 @@ class PickerActivity : ComponentActivity() {
         val mimes = if (extras.isNotEmpty()) extras else listOfNotNull(intent.type?.takeIf { it.isNotBlank() })
         if (mimes.isEmpty() || mimes.any { it == "*/*" }) return null
         return when {
-            mimes.all { it.startsWith("image/") } -> "Select image"
-            mimes.all { it.startsWith("video/") } -> "Select video"
-            mimes.all { it.startsWith("audio/") } -> "Select audio"
-            else -> "Select file"
+            mimes.all { it.startsWith("image/") } -> getString(R.string.mf_pick_image)
+            mimes.all { it.startsWith("video/") } -> getString(R.string.mf_pick_video)
+            mimes.all { it.startsWith("audio/") } -> getString(R.string.mf_pick_audio)
+            else -> getString(R.string.mf_pick_file)
         }
     }
 
     private fun returnPickedItems(items: List<FileItem>) {
         val files = items.filter { !it.isDirectory }
         if (files.isEmpty()) {
-            vm.showMessage("Select at least one file")
+            vm.showMessage(getString(R.string.mf_pick_at_least_one))
             return
         }
         val toReturn = if (allowMultiple) files else listOf(files.first())
@@ -135,9 +136,9 @@ class PickerActivity : ComponentActivity() {
             val resolved = mutableListOf<Pair<String, Uri>>()
             try {
                 for (item in toReturn) {
-                    fetchingLabel = if (item.isLocal) "Preparing ${item.name}…" else "Fetching ${item.name}…"
+                    fetchingLabel = getString(if (item.isLocal) R.string.mf_pick_preparing else R.string.mf_pick_fetching, item.name)
                     val file = withContext(Dispatchers.IO) { resolveToReadableFile(item) }
-                        ?: throw IllegalStateException("Cannot read ${item.name}")
+                        ?: throw IllegalStateException(getString(R.string.mf_pick_cannot_read, item.name))
                     val uri = FileProvider.getUriForFile(
                         this@PickerActivity,
                         "${packageName}.fileprovider",
@@ -147,7 +148,7 @@ class PickerActivity : ComponentActivity() {
                 }
             } catch (t: Throwable) {
                 fetchingLabel = null
-                vm.showMessage(t.message ?: "Unable to share selected file")
+                vm.showMessage(t.message ?: getString(R.string.mf_pick_share_error))
                 return@launch
             }
             fetchingLabel = null
@@ -226,6 +227,7 @@ private fun PickerRoot(
     val localPairing by vm.localPairing.collectAsStateWithLifecycle()
     val snackbarMsg by vm.snackbar.collectAsStateWithLifecycle()
 
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMsg) {
         val msg = snackbarMsg ?: return@LaunchedEffect
@@ -278,7 +280,7 @@ private fun PickerRoot(
                             resolveThumbnailUrl = vm::resolveThumbnailUrl,
                             resolveMediaUrl = vm::resolveMediaUrl,
                             onOpenSearchAll = { vm.openSearch(SearchScope.ALL) },
-                            onOpenSettings = { vm.showMessage(requestedMimeLabel ?: "Pick a file to return") },
+                            onOpenSettings = { vm.showMessage(requestedMimeLabel ?: ctx.getString(R.string.mf_pick_hint_return)) },
                             onOpenCategory = vm::openCategory,
                             rootBrowsingEnabled = settings.rootBrowsingEnabled,
                             onOpenInternalStorage = { vm.openFolder("local", "internal") },
@@ -287,7 +289,7 @@ private fun PickerRoot(
                             onOpenOtherStorage = { vm.setOtherStorageOpen(true) },
                             trashCount = 0,
                             trashSizeBytes = 0L,
-                            onOpenTrash = { vm.showMessage("Trash is disabled while picking files") },
+                            onOpenTrash = { vm.showMessage(ctx.getString(R.string.mf_pick_trash_note)) },
                             onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
                             onOpenRecentFile = pickSingleOrToggle,
                         )
@@ -307,7 +309,7 @@ private fun PickerRoot(
                         onOpenSearchFolder = { vm.openSearch(SearchScope.FOLDER) },
                         onRefreshFolder = vm::refreshCurrentFolder,
                         onOpenFolder = vm::openFolder,
-                        onOpenArchive = { _, _ -> vm.showMessage("Pick the archive file itself or open it in MeshFiles") },
+                        onOpenArchive = { _, _ -> vm.showMessage(ctx.getString(R.string.mf_pick_archive_note)) },
                         onOpenMedia = pickSingleOrToggle,
                         resolveThumbnailUrl = vm::resolveThumbnailUrl,
                         resolveMediaUrl = vm::resolveMediaUrl,
@@ -315,7 +317,7 @@ private fun PickerRoot(
                         onToggleGrid = vm::toggleGridView,
                         onToggleCompact = { vm.setCompactDensity(!settings.compactDensity) },
                         onToggleShowHidden = { vm.setShowHiddenFiles(!settings.showHiddenFiles) },
-                        onOpenSettings = { vm.showMessage("Open MeshFiles to change settings") },
+                        onOpenSettings = { vm.showMessage(ctx.getString(R.string.mf_pick_settings_note)) },
                         onSetSort = vm::setSort,
                         onToggleSelect = { item ->
                             if (allowMultiple || !item.isDirectory) vm.toggleSelection(item)
@@ -351,7 +353,7 @@ private fun PickerRoot(
                             vm.setOtherStorageOpen(false)
                             vm.openFolder(it.id, "")
                         },
-                        onOpenTailscaleSettings = { vm.showMessage("Open MeshFiles to edit sharing settings") },
+                        onOpenTailscaleSettings = { vm.showMessage(ctx.getString(R.string.mf_pick_sharing_note)) },
                         onTestPeer = vm::testPeer,
                         onUpsertPeer = vm::upsertPeer,
                         onRemovePeer = vm::removePeer,
@@ -457,9 +459,9 @@ private fun PickerRoot(
                 ) {
                     Text(
                         text = if (pickBarVisible) {
-                            "${selectedFiles.size} file${if (selectedFiles.size == 1) "" else "s"} ready"
+                            stringResource(R.string.mf_pick_ready_fmt, selectedFiles.size, stringResource(if (selectedFiles.size == 1) R.string.mf_file_singular else R.string.mf_file_plural))
                         } else {
-                            requestedMimeLabel ?: "Pick a file"
+                            requestedMimeLabel ?: stringResource(R.string.mf_pick_file)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
@@ -468,12 +470,12 @@ private fun PickerRoot(
                         modifier = Modifier.weight(1f),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = onCancel) { Text("Cancel") }
+                        TextButton(onClick = onCancel) { Text(stringResource(R.string.mf_cancel)) }
                         if (pickBarVisible) {
                             Button(onClick = { onPickItems(selectedFiles) }) {
                                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Select")
+                                Text(stringResource(R.string.mf_pick_select))
                             }
                         }
                     }

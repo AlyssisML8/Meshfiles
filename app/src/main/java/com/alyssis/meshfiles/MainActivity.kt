@@ -54,6 +54,7 @@ import com.alyssis.meshfiles.ui.AppTab
 import com.alyssis.meshfiles.ui.MeshViewModel
 import com.alyssis.meshfiles.ui.screens.BrowseScreen
 import com.alyssis.meshfiles.ui.screens.CategoryScreen
+import com.alyssis.meshfiles.ui.screens.DuplicatesScreen
 import com.alyssis.meshfiles.ui.screens.CompressZipDialog
 import com.alyssis.meshfiles.ui.screens.ConfirmDeleteDialog
 import com.alyssis.meshfiles.ui.screens.FileInfoDialog
@@ -143,7 +144,7 @@ class MainActivity : ComponentActivity() {
         if (!PairingLink.SCHEME.equals(data.scheme, ignoreCase = true)) return
         val error = vm.startPairing(data.toString())
         intent.data = null // consumed
-        if (error != null) vm.showMessage("Invalid pairing link: $error")
+        if (error != null) vm.showMessage(getString(R.string.mf_invalid_pairing_link_fmt, error))
     }
 }
 
@@ -184,6 +185,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val pendingShareUris by vm.pendingShareUris.collectAsStateWithLifecycle()
     val sendItemsState by vm.sendItems.collectAsStateWithLifecycle()
     val compressConflict by vm.compressConflict.collectAsStateWithLifecycle()
+    val duplicatesState by vm.duplicates.collectAsStateWithLifecycle()
     var sendTargetNode by remember { mutableStateOf<MeshNode?>(null) }
     var shareTargetNode by remember { mutableStateOf<MeshNode?>(null) }
 
@@ -244,6 +246,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             trashCount = trashItems.size,
                             trashSizeBytes = trashItems.filter { !it.isDirectory }.sumOf { it.sizeBytes },
                             onOpenTrash = { vm.setTrashOpen(true) },
+                            onOpenDuplicates = vm::openDuplicates,
                             onOpenShortcut = { vm.openFolder(it.nodeId, it.path) },
                             onOpenRecentFile = { item ->
                                 val lower = item.name.lowercase()
@@ -514,6 +517,24 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             )
         }
 
+        if (duplicatesState.open) {
+            DuplicatesScreen(
+                state = duplicatesState,
+                rootLabels = rootLabels,
+                onClose = vm::closeDuplicates,
+                onScan = vm::scanDuplicates,
+                onSetMinSize = vm::setDuplicatesMinSize,
+                onToggleSelect = vm::toggleDuplicateSelection,
+                onKeepInGroup = vm::keepOneInDuplicateGroup,
+                onSelectAllExtras = vm::selectAllDuplicateExtras,
+                onDeleteSelected = vm::deleteSelectedDuplicates,
+                onGoToPath = { item ->
+                    vm.closeDuplicates()
+                    vm.goToItemPath(item)
+                },
+            )
+        }
+
         if (trashOpen) {
             TrashScreen(
                 items = trashItems,
@@ -725,7 +746,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     sendItemsState?.let { (srcNode, items) ->
         if (sendTargetNode == null) {
             SendToDeviceDialog(
-                title = "Send ${items.size} item(s) to…",
+                title = stringResource(R.string.mf_send_items_to_title, items.size, stringResource(if (items.size == 1) R.string.mf_item_singular else R.string.mf_item_plural)),
                 nodes = nodes.filter { it.id != srcNode.id && (it.isLocal || it.isOnline) },
                 onSelectNode = { sendTargetNode = it },
                 onDismiss = { vm.closeSendToDevice() },
@@ -733,8 +754,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         } else {
             val dstNode = sendTargetNode!!
             FolderPickerDialog(
-                title = if (dstNode.isLocal) "Copy to This device" else "Send to ${dstNode.alias}",
-                confirmText = if (dstNode.isLocal) "Copy here" else "Send here",
+                title = if (dstNode.isLocal) stringResource(R.string.mf_copy_to_this_device) else stringResource(R.string.mf_send_to_alias, dstNode.alias),
+                confirmText = stringResource(if (dstNode.isLocal) R.string.mf_copy_here else R.string.mf_send_here),
                 node = dstNode,
                 initialPath = "",
                 onListFolders = vm::listFoldersForPicker,
@@ -754,7 +775,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     if (pendingShareUris.isNotEmpty()) {
         if (shareTargetNode == null) {
             SendToDeviceDialog(
-                title = "Send ${pendingShareUris.size} shared file(s) to…",
+                title = stringResource(R.string.mf_send_shared_to_title, pendingShareUris.size, stringResource(if (pendingShareUris.size == 1) R.string.mf_file_singular else R.string.mf_file_plural)),
                 nodes = nodes.filter { !it.isLocal && it.isOnline },
                 onSelectNode = { shareTargetNode = it },
                 onDismiss = { vm.clearPendingShareUris() },
@@ -762,8 +783,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
         } else {
             val dstNode = shareTargetNode!!
             FolderPickerDialog(
-                title = "Send to ${dstNode.alias}",
-                confirmText = "Send here",
+                title = stringResource(R.string.mf_send_to_alias, dstNode.alias),
+                confirmText = stringResource(R.string.mf_send_here),
                 node = dstNode,
                 initialPath = "",
                 onListFolders = vm::listFoldersForPicker,
@@ -784,11 +805,11 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     compressConflict?.let { conflict ->
         AlertDialog(
             onDismissRequest = vm::dismissCompressConflict,
-            title = { Text("Archive already exists") },
+            title = { Text(stringResource(R.string.mf_archive_exists_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "\"${conflict.archiveName}\" already exists. Would you like to replace it or keep both?",
+                        stringResource(R.string.mf_archive_exists_body, conflict.archiveName),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Row(
@@ -798,17 +819,17 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                         TextButton(
                             onClick = { vm.resolveCompressConflict(ConflictPolicy.KEEP_BOTH) },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Keep both") }
+                        ) { Text(stringResource(R.string.mf_keep_both)) }
                         Button(
                             onClick = { vm.resolveCompressConflict(ConflictPolicy.REPLACE) },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Replace") }
+                        ) { Text(stringResource(R.string.mf_replace)) }
                     }
                 }
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = vm::dismissCompressConflict) { Text("Cancel") }
+                TextButton(onClick = vm::dismissCompressConflict) { Text(stringResource(R.string.mf_cancel)) }
             },
         )
     }

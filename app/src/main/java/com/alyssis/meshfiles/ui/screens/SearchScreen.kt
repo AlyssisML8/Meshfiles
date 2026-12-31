@@ -231,11 +231,11 @@ fun SearchScreen(
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_pin_offline)) }, onClick = { dismiss(); onPreloadSelected(true) })
                         }
                         DropdownMenuItem(
-                            text = { Text("Send to device…") },
+                            text = { Text(stringResource(R.string.mf_send_to_device)) },
                             onClick = {
                                 dismiss()
                                 if (singleNode != null) onSendSelected()
-                                else onShowMessage("Select items from a single device to send")
+                                else onShowMessage(context.getString(R.string.mf_single_device_send))
                             },
                         )
                         DropdownMenuItem(
@@ -264,7 +264,7 @@ fun SearchScreen(
                         )
                         if (selectedItems.any { it.isLocal && it.path.contains('/') && !it.path.startsWith("root/") && it.path != "root" }) {
                             DropdownMenuItem(
-                                text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                                text = { Text(stringResource(R.string.mf_delete_permanently), color = MaterialTheme.colorScheme.error) },
                                 onClick = { dismiss(); confirmPermanentDeleteOpen = true },
                             )
                         }
@@ -290,12 +290,16 @@ fun SearchScreen(
                         }
                     },
                     title = {
+                        val thisDeviceLabel = stringResource(R.string.mf_this_device)
                         val placeholderText = when (state.scope) {
-                            SearchScope.ALL -> "Search all devices…"
-                            SearchScope.DEVICE -> "Search ${state.scopeTargetName.ifBlank { "this device" }}…"
+                            SearchScope.ALL -> stringResource(R.string.mf_search_all_devices)
+                            SearchScope.DEVICE -> stringResource(
+                                R.string.mf_search_device_fmt,
+                                state.scopeTargetName.ifBlank { thisDeviceLabel },
+                            )
                             SearchScope.FOLDER -> {
-                                val target = state.scopeTargetName.ifBlank { "folder" }
-                                if (target == "/") "Search in /…" else "Search in $target…"
+                                val target = state.scopeTargetName.ifBlank { stringResource(R.string.mf_folder_word) }
+                                stringResource(R.string.mf_search_in_hint, target)
                             }
                         }
                         TextField(
@@ -394,9 +398,9 @@ fun SearchScreen(
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     val modeTag = when (state.mode) {
-                        SearchMode.REGEX -> "Regex"
-                        SearchMode.LITERAL -> "Exact"
-                        SearchMode.FUZZY -> "Fuzzy"
+                        SearchMode.REGEX -> stringResource(R.string.mf_mode_regex)
+                        SearchMode.LITERAL -> stringResource(R.string.mf_mode_literal)
+                        SearchMode.FUZZY -> stringResource(R.string.mf_mode_fuzzy)
                     }
                     Text(
                         text = if (state.caseSensitive) "$modeTag · Aa" else modeTag,
@@ -455,16 +459,16 @@ fun SearchScreen(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = when (state.entryFilter) {
-                            SearchEntryFilter.FOLDERS -> "Type to search folders"
-                            SearchEntryFilter.FILES -> "Type to search files"
-                            else -> "Type to search files and folders"
+                            SearchEntryFilter.FOLDERS -> stringResource(R.string.mf_type_to_search_folders)
+                            SearchEntryFilter.FILES -> stringResource(R.string.mf_type_to_search_files)
+                            else -> stringResource(R.string.mf_type_to_search_all)
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Use the filters button for regex, fuzzy, extensions, dates, or exclusions.",
+                        text = stringResource(R.string.mf_type_to_search_tip),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                     )
@@ -480,7 +484,7 @@ fun SearchScreen(
                         var prevBucket: String? = null
                         val nowMs = System.currentTimeMillis()
                         for (hit in state.result.hits) {
-                            val bucket = dateSectionBucket(hit.item.modifiedEpochMs, nowMs)
+                            val bucket = dateSectionBucket(context, hit.item.modifiedEpochMs, nowMs)
                             if (bucket != prevBucket) {
                                 out.add(SearchListRow.DateHeader(bucket, "hdr_${out.size}_$bucket"))
                                 prevBucket = bucket
@@ -657,7 +661,7 @@ fun SearchScreen(
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.ManageSearch,
-                                                        contentDescription = "Search inside ${item.name}",
+                                                        contentDescription = stringResource(R.string.mf_search_inside_cd, item.name),
                                                         tint = MaterialTheme.colorScheme.primary,
                                                         modifier = Modifier.size(20.dp),
                                                     )
@@ -696,7 +700,7 @@ fun SearchScreen(
 
     if (sortSheetOpen) {
         val sortOptions = listOf(
-            "Relevance" to SearchSort.RELEVANCE,
+            stringResource(R.string.mf_sort_relevance) to SearchSort.RELEVANCE,
             stringResource(R.string.mf_sort_newest) to SearchSort.MODIFIED_DESC,
             stringResource(R.string.mf_sort_oldest) to SearchSort.MODIFIED_ASC,
             stringResource(R.string.mf_sort_largest) to SearchSort.SIZE_DESC,
@@ -786,7 +790,7 @@ fun SearchScreen(
                         },
                         enabled = datePickerState.selectedDateMillis != null,
                     ) {
-                        Text("+ Time")
+                        Text(stringResource(R.string.mf_add_time))
                     }
                     TextButton(
                         onClick = {
@@ -819,7 +823,7 @@ fun SearchScreen(
         val timeState = rememberTimePickerState(initialHour = initHour, initialMinute = initMin)
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
-            title = { Text("Time") },
+            title = { Text(stringResource(R.string.mf_time_title)) },
             text = {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     TimePicker(state = timeState)
@@ -1461,8 +1465,8 @@ private fun EndAnchoredPathText(
     }
 }
 
-private fun dateSectionBucket(epochMs: Long, nowMs: Long): String {
-    if (epochMs <= 0L) return "Unknown date"
+private fun dateSectionBucket(context: android.content.Context, epochMs: Long, nowMs: Long): String {
+    if (epochMs <= 0L) return context.getString(R.string.mf_date_unknown)
     val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
     val calItem = Calendar.getInstance().apply { timeInMillis = epochMs }
 
@@ -1476,13 +1480,13 @@ private fun dateSectionBucket(epochMs: Long, nowMs: Long): String {
     val dayMs = 24L * 60L * 60L * 1000L
 
     return when {
-        epochMs >= startOfToday + dayMs -> if (epochMs < startOfToday + 2L * dayMs) "Tomorrow" else "Future"
-        nowMs - epochMs in 0L..(60L * 60L * 1000L) -> "Last hour"
-        epochMs >= startOfToday -> "Today"
-        epochMs >= startOfToday - dayMs -> "Yesterday"
-        epochMs >= startOfToday - 7L * dayMs -> "Last 7 days"
-        epochMs >= startOfToday - 30L * dayMs -> "Last 30 days"
-        calItem.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) -> "Earlier this year"
+        epochMs >= startOfToday + dayMs -> context.getString(if (epochMs < startOfToday + 2L * dayMs) R.string.mf_date_tomorrow else R.string.mf_date_future)
+        nowMs - epochMs in 0L..(60L * 60L * 1000L) -> context.getString(R.string.mf_date_last_hour)
+        epochMs >= startOfToday -> context.getString(R.string.mf_date_today)
+        epochMs >= startOfToday - dayMs -> context.getString(R.string.mf_date_yesterday)
+        epochMs >= startOfToday - 7L * dayMs -> context.getString(R.string.mf_mod_7d)
+        epochMs >= startOfToday - 30L * dayMs -> context.getString(R.string.mf_mod_30d)
+        calItem.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) -> context.getString(R.string.mf_date_earlier_year)
         else -> calItem.get(Calendar.YEAR).toString()
     }
 }

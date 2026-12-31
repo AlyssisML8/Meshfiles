@@ -221,6 +221,11 @@ class RustLocalServer(
         null
     }
 
+    fun findDuplicates(requestJson: String): String {
+        configureIndexer()
+        return engineProvider().findDuplicates(requestJson)
+    }
+
     fun archiveOp(requestJson: String): String {
         configureIndexer()
         return engineProvider().archiveOp(requestJson)

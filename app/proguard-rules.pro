@@ -30,3 +30,7 @@
 # PreferencesStore) and sent over the wire (e.g. MediaCategory), so
 # they must not be obfuscated or the stored/wire values would change.
 -keepclassmembernames enum * { *; }
+
+# --- Shizuku UserService & Binder ---
+-keep class com.alyssis.meshfiles.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }

@@ -1369,6 +1369,46 @@ impl FileIndexer {
             .collect()
     }
 
+    /// Stage 1 duplicate candidate grouping in memory (returns only size buckets with >= 2 files).
+    pub(crate) async fn duplicate_size_candidates(
+        &self,
+        path_prefix: Option<&str>,
+        min_size_bytes: u64,
+        include_hidden: bool,
+    ) -> Vec<(u64, Vec<String>)> {
+        let index = self.index.read().await.clone();
+        let ids: Vec<u32> = match path_prefix.map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()) {
+            Some(prefix) => match index.resolve_dir_id(prefix) {
+                Some(dir_id) => index.subtree_entry_ids(dir_id, None),
+                None => return Vec::new(),
+            },
+            None => (0..index.entries.len() as u32).collect(),
+        };
+        let mut buckets: HashMap<u64, Vec<u32>> = HashMap::new();
+        for eid in ids {
+            let idx = eid as usize;
+            if index.is_removed(idx) {
+                continue;
+            }
+            let e = index.entries[idx];
+            if e.is_dir() || (!include_hidden && e.is_hidden()) || e.size_bytes < min_size_bytes {
+                continue;
+            }
+            buckets.entry(e.size_bytes).or_default().push(eid);
+        }
+        buckets
+            .into_iter()
+            .filter(|(_, list)| list.len() >= 2)
+            .map(|(size, list)| {
+                let paths = list
+                    .into_iter()
+                    .map(|eid| index.reconstruct_entry_path(index.entries[eid as usize]))
+                    .collect();
+                (size, paths)
+            })
+            .collect()
+    }
+
     pub async fn remove_prefix(&self, virtual_path: &str) {
         let target = virtual_path.trim_matches('/');
         if target.is_empty() {

@@ -271,7 +271,7 @@ fun BrowseScreen(
                                 DropdownMenuItem(text = { Text(stringResource(R.string.mf_preload_temp)) }, onClick = { dismiss(); onPreloadSelected(false) })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.mf_pin_offline)) }, onClick = { dismiss(); onPreloadSelected(true) })
                             }
-                            DropdownMenuItem(text = { Text("Send to device…") }, onClick = { dismiss(); onSendSelected() })
+                            DropdownMenuItem(text = { Text(stringResource(R.string.mf_send_to_device)) }, onClick = { dismiss(); onSendSelected() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_copy_to)) }, onClick = { dismiss(); onCopySelected() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_move_to)) }, onClick = { dismiss(); onMoveSelected() })
                             DropdownMenuItem(text = { Text(stringResource(R.string.mf_compress_zip)) }, onClick = { dismiss(); onCompressSelected() })
@@ -300,7 +300,7 @@ fun BrowseScreen(
                                 if (isLocal && singleSelected.path != "root" && !singleSelected.path.startsWith("root/")) {
                                     val excluded = isPathExcludedFromIndex(singleSelected.path)
                                     DropdownMenuItem(
-                                        text = { Text(if (excluded) "Include in indexing" else "Exclude from indexing") },
+                                        text = { Text(stringResource(if (excluded) R.string.mf_include_in_indexing else R.string.mf_exclude_from_indexing)) },
                                         onClick = {
                                             dismiss()
                                             onToggleExcludedFromIndex(singleSelected.path)
@@ -318,7 +318,7 @@ fun BrowseScreen(
                             if (isLocal && state.currentPath != "root" && !state.currentPath.startsWith("root/")) {
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                                    text = { Text(stringResource(R.string.mf_delete_permanently), color = MaterialTheme.colorScheme.error) },
                                     onClick = { dismiss(); onDeleteSelectedPermanently() },
                                 )
                             }
@@ -425,7 +425,7 @@ fun BrowseScreen(
                                         compactDensity -> Icons.Rounded.ViewCompact
                                         else -> Icons.AutoMirrored.Rounded.ViewList
                                     },
-                                    contentDescription = "View mode",
+                                    contentDescription = stringResource(R.string.mf_view_mode),
                                 )
                             }
                             DropdownMenu(expanded = viewMenuOpen, onDismissRequest = { viewMenuOpen = false }) {
@@ -440,7 +440,7 @@ fun BrowseScreen(
                                     },
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Compact list") },
+                                    text = { Text(stringResource(R.string.mf_compact_list)) },
                                     leadingIcon = { Icon(Icons.Rounded.ViewCompact, contentDescription = null) },
                                     trailingIcon = if (!state.gridView && compactDensity) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                                     onClick = {
@@ -496,7 +496,7 @@ fun BrowseScreen(
                                 ) {
                                     val excluded = isPathExcludedFromIndex(state.currentPath)
                                     DropdownMenuItem(
-                                        text = { Text(if (excluded) "Include in indexing" else "Exclude from indexing") },
+                                        text = { Text(stringResource(if (excluded) R.string.mf_include_in_indexing else R.string.mf_exclude_from_indexing)) },
                                         trailingIcon = if (excluded) ({ Icon(Icons.Rounded.Check, contentDescription = null) }) else null,
                                         onClick = {
                                             overflowMenuOpen = false
@@ -1160,13 +1160,13 @@ private fun FileListRow(
                 when (cacheTier) {
                     CacheTier.PINNED -> Icon(
                         Icons.Rounded.PushPin,
-                        contentDescription = "Pinned offline",
+                        contentDescription = stringResource(R.string.mf_pinned),
                         tint = StatusPinned,
                         modifier = Modifier.size(18.dp),
                     )
                     CacheTier.TEMP_CACHED -> Icon(
                         Icons.Rounded.CloudDone,
-                        contentDescription = "Cached",
+                        contentDescription = stringResource(R.string.mf_cached),
                         tint = StatusCached,
                         modifier = Modifier.size(18.dp),
                     )
@@ -1239,7 +1239,7 @@ private fun FileGridTile(
                 if (!isLocal && cacheTier == CacheTier.PINNED) {
                     Icon(
                         Icons.Rounded.PushPin,
-                        contentDescription = "Pinned",
+                        contentDescription = stringResource(R.string.mf_pinned),
                         tint = StatusPinned,
                         modifier = Modifier.size(14.dp).align(Alignment.TopEnd),
                     )

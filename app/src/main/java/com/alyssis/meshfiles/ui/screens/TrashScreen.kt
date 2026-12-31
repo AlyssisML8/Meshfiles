@@ -91,13 +91,13 @@ fun TrashScreen(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = onClearSelection) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel selection")
+                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.mf_cancel_selection))
                         }
                     },
                     title = {
                         val selBytes = selectedItems.filter { !it.isDirectory }.sumOf { it.sizeBytes }
                         Column {
-                            Text("${selectedItems.size} selected", maxLines = 1)
+                            Text(stringResource(R.string.mf_selected_count, selectedItems.size), maxLines = 1)
                             if (selBytes > 0L) {
                                 Text(
                                     FormatUtils.formatBytes(selBytes),
@@ -109,15 +109,15 @@ fun TrashScreen(
                     },
                     actions = {
                         IconButton(onClick = onSelectAll) {
-                            Icon(Icons.Rounded.SelectAll, contentDescription = "Select all")
+                            Icon(Icons.Rounded.SelectAll, contentDescription = stringResource(R.string.mf_select_all))
                         }
                         IconButton(onClick = { onRestoreItems(selectedItems) }) {
-                            Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore")
+                            Icon(Icons.Rounded.RestoreFromTrash, contentDescription = stringResource(R.string.mf_restore))
                         }
                         IconButton(onClick = { confirmDeleteList = selectedItems }) {
                             Icon(
                                 Icons.Rounded.DeleteForever,
-                                contentDescription = "Delete permanently",
+                                contentDescription = stringResource(R.string.mf_delete_permanently),
                                 tint = MaterialTheme.colorScheme.error,
                             )
                         }
@@ -127,14 +127,14 @@ fun TrashScreen(
                 TopAppBar(
                     navigationIcon = {
                         IconButton(onClick = onClose) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.mf_back))
                         }
                     },
                     title = {
                         Column {
-                            Text("Trash", fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.mf_trash), fontWeight = FontWeight.Bold)
                             val sub = when {
-                                items.isEmpty() -> "Empty"
+                                items.isEmpty() -> stringResource(R.string.mf_empty)
                                 totalSize > 0L -> "${FormatUtils.plural(items.size, "item")} · ${FormatUtils.formatBytes(totalSize)}"
                                 else -> FormatUtils.plural(items.size, "item")
                             }
@@ -148,7 +148,7 @@ fun TrashScreen(
                     actions = {
                         if (items.isNotEmpty()) {
                             TextButton(onClick = { confirmEmpty = true }) {
-                                Text("Empty", color = MaterialTheme.colorScheme.error)
+                                Text(stringResource(R.string.mf_empty_action), color = MaterialTheme.colorScheme.error)
                             }
                         }
                     },
@@ -181,13 +181,13 @@ fun TrashScreen(
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "Trash is empty",
+                    stringResource(R.string.mf_trash_empty_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Files you move to Trash appear here until you restore or delete them permanently.",
+                    stringResource(R.string.mf_trash_empty_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -229,7 +229,7 @@ fun TrashScreen(
                                 when {
                                     selected -> Icon(
                                         Icons.Rounded.CheckCircle,
-                                        contentDescription = "Selected",
+                                        contentDescription = stringResource(R.string.mf_selected),
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(28.dp),
                                     )
@@ -269,9 +269,9 @@ fun TrashScreen(
                                     rootLabels,
                                     internalLabel,
                                 )
-                                val sizePart = if (item.isDirectory) "Folder" else FormatUtils.formatBytes(item.sizeBytes)
+                                val sizePart = if (item.isDirectory) stringResource(R.string.mf_folder_word) else FormatUtils.formatBytes(item.sizeBytes)
                                 Text(
-                                    text = "$sizePart · Deleted ${FormatUtils.formatDateOrTime(item.deletedAtEpochMs)}",
+                                    text = stringResource(R.string.mf_deleted_meta_fmt, sizePart, FormatUtils.formatDateOrTime(item.deletedAtEpochMs)),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -289,14 +289,14 @@ fun TrashScreen(
                             if (!isSelecting) {
                                 Box {
                                     IconButton(onClick = { menuOpen = true }) {
-                                        Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                                        Icon(Icons.Rounded.MoreVert, contentDescription = stringResource(R.string.mf_more_actions))
                                     }
                                     DropdownMenu(
                                         expanded = menuOpen,
                                         onDismissRequest = { menuOpen = false },
                                     ) {
                                         DropdownMenuItem(
-                                            text = { Text("Restore") },
+                                            text = { Text(stringResource(R.string.mf_restore)) },
                                             leadingIcon = { Icon(Icons.Rounded.RestoreFromTrash, contentDescription = null) },
                                             onClick = {
                                                 menuOpen = false
@@ -304,7 +304,7 @@ fun TrashScreen(
                                             },
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Delete permanently", color = MaterialTheme.colorScheme.error) },
+                                            text = { Text(stringResource(R.string.mf_delete_permanently), color = MaterialTheme.colorScheme.error) },
                                             leadingIcon = {
                                                 Icon(
                                                     Icons.Rounded.DeleteForever,
@@ -342,15 +342,15 @@ fun TrashScreen(
     if (confirmEmpty) {
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
-            title = { Text("Empty Trash?") },
+            title = { Text(stringResource(R.string.mf_empty_trash_title)) },
             text = {
                 Text(
-                    "This will permanently delete all ${FormatUtils.plural(items.size, "item")} in Trash. This cannot be undone.",
+                    stringResource(R.string.mf_empty_trash_body, items.size, stringResource(if (items.size == 1) R.string.mf_item_singular else R.string.mf_item_plural)),
                 )
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmpty = false }) {
-                    Text("Cancel")
+                    Text(stringResource(R.string.mf_cancel))
                 }
             },
             confirmButton = {
@@ -364,7 +364,7 @@ fun TrashScreen(
                         contentColor = MaterialTheme.colorScheme.onError,
                     ),
                 ) {
-                    Text("Empty Trash")
+                    Text(stringResource(R.string.mf_empty_trash_confirm))
                 }
             },
         )

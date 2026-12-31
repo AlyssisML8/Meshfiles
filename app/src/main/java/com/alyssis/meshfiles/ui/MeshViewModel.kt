@@ -195,6 +195,29 @@ data class CategoryUiState(
 }
 
 @Immutable
+@Immutable
+data class DuplicateGroup(
+    val hash: String,
+    val sizeBytes: Long,
+    val wastedBytes: Long,
+    val files: List<FileItem>,
+)
+
+@Immutable
+data class DuplicatesUiState(
+    val open: Boolean = false,
+    val hasScanned: Boolean = false,
+    val isScanning: Boolean = false,
+    val minSizeBytes: Long = 1024L * 1024L,
+    val groups: List<DuplicateGroup> = emptyList(),
+    val totalGroups: Int = 0,
+    val totalWastedBytes: Long = 0L,
+    val filesHashed: Int = 0,
+    val durationMs: Long = 0L,
+    val selectedKeys: Set<String> = emptySet(),
+    val error: String? = null,
+)
+
 data class CompressConflict(
     val nodeId: String,
     val items: List<FileItem>,
@@ -304,6 +327,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _compressConflict = MutableStateFlow<CompressConflict?>(null)
     val compressConflict: StateFlow<CompressConflict?> = _compressConflict.asStateFlow()
+
+    private val _duplicates = MutableStateFlow(DuplicatesUiState())
+    val duplicates: StateFlow<DuplicatesUiState> = _duplicates.asStateFlow()
 
     val nodes: StateFlow<List<MeshNode>> = container.nodeDiscovery.nodes
 
@@ -434,6 +460,137 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun selectAllTrash() {
         _trashSelectedKeys.value = _trashItems.value.map { it.key }.toSet()
+    }
+
+    fun openDuplicates() {
+        _duplicates.update { it.copy(open = true) }
+    }
+
+    fun closeDuplicates() {
+        _duplicates.update { it.copy(open = false, selectedKeys = emptySet()) }
+    }
+
+    fun setDuplicatesMinSize(minSizeBytes: Long) {
+        _duplicates.update { it.copy(minSizeBytes = minSizeBytes) }
+        if (_duplicates.value.hasScanned) scanDuplicates()
+    }
+
+    fun scanDuplicates() {
+        val local = nodeById("local") ?: return
+        val minBytes = _duplicates.value.minSizeBytes
+        val includeHidden = settings.value.showHiddenFiles
+        viewModelScope.launch {
+            _duplicates.update { it.copy(isScanning = true, error = null, selectedKeys = emptySet()) }
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val reqJson = org.json.JSONObject()
+                        .put("min_size_bytes", minBytes)
+                        .put("include_hidden", includeHidden)
+                        .put("max_groups", 200)
+                        .toString()
+                    val root = org.json.JSONObject(container.rustLocalServer.findDuplicates(reqJson))
+                    val groupsArr = root.optJSONArray("groups") ?: org.json.JSONArray()
+                    val groups = buildList {
+                        for (i in 0 until groupsArr.length()) {
+                            val g = groupsArr.getJSONObject(i)
+                            val filesArr = g.optJSONArray("files") ?: org.json.JSONArray()
+                            val files = buildList {
+                                for (j in 0 until filesArr.length()) {
+                                    add(container.httpClient.parseEntry(local, filesArr.getJSONObject(j)).copy(isLocal = true))
+                                }
+                            }
+                            add(
+                                DuplicateGroup(
+                                    hash = g.getString("hash"),
+                                    sizeBytes = g.optLong("size_bytes", 0L),
+                                    wastedBytes = g.optLong("wasted_bytes", 0L),
+                                    files = files,
+                                ),
+                            )
+                        }
+                    }
+                    Triple(
+                        groups,
+                        Triple(root.optInt("total_groups", groups.size), root.optLong("total_wasted_bytes", 0L), root.optInt("files_hashed", 0)),
+                        root.optLong("duration_ms", 0L),
+                    )
+                }
+            }
+            result.onSuccess { (groups, meta, durationMs) ->
+                _duplicates.update {
+                    it.copy(
+                        hasScanned = true,
+                        isScanning = false,
+                        groups = groups,
+                        totalGroups = meta.first,
+                        totalWastedBytes = meta.second,
+                        filesHashed = meta.third,
+                        durationMs = durationMs,
+                        error = null,
+                    )
+                }
+            }.onFailure { err ->
+                _duplicates.update {
+                    it.copy(hasScanned = true, isScanning = false, error = err.message ?: "Scan failed")
+                }
+            }
+        }
+    }
+
+    fun toggleDuplicateSelection(item: FileItem) {
+        _duplicates.update { s ->
+            val next = if (item.key in s.selectedKeys) s.selectedKeys - item.key else s.selectedKeys + item.key
+            s.copy(selectedKeys = next)
+        }
+    }
+
+    fun keepOneInDuplicateGroup(group: DuplicateGroup, keepNewest: Boolean) {
+        val sorted = if (keepNewest) {
+            group.files.sortedByDescending { it.modifiedEpochMs }
+        } else {
+            group.files.sortedBy { it.modifiedEpochMs }
+        }
+        val groupKeys = group.files.map { it.key }.toSet()
+        val extras = sorted.drop(1).map { it.key }.toSet()
+        _duplicates.update { s -> s.copy(selectedKeys = (s.selectedKeys - groupKeys) + extras) }
+    }
+
+    fun selectAllDuplicateExtras(keepNewest: Boolean) {
+        val selected = buildSet {
+            for (group in _duplicates.value.groups) {
+                val sorted = if (keepNewest) {
+                    group.files.sortedByDescending { it.modifiedEpochMs }
+                } else {
+                    group.files.sortedBy { it.modifiedEpochMs }
+                }
+                sorted.drop(1).forEach { add(it.key) }
+            }
+        }
+        _duplicates.update { it.copy(selectedKeys = selected) }
+    }
+
+    fun deleteSelectedDuplicates() {
+        val st = _duplicates.value
+        val items = st.groups.flatMap { it.files }.filter { it.key in st.selectedKeys }
+        if (items.isEmpty()) return
+        _duplicates.update { it.copy(selectedKeys = emptySet()) }
+        container.transferQueue.runBatchOperation(
+            kind = TransferKind.TRASH,
+            title = "Moving ${FormatUtils.plural(items.size, "item")} to Trash",
+            items = items,
+            labelOf = { it.name },
+            sizeOf = { it.sizeBytes },
+            work = { item ->
+                if (canMoveToTrash(item)) moveOneToTrash(item)
+                else container.storageEngine.deleteEntries(nodeById("local") ?: error("local missing"), listOf(item)).getOrThrow()
+            },
+            onFinished = { summary ->
+                invalidateCacheFor("local")
+                refreshHomeInsights()
+                scanDuplicates()
+                showMessage(formatTransferSummary("Moved to Trash", summary))
+            },
+        )
     }
 
     fun clearTrashSelection() {

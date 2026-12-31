@@ -35,6 +35,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
+import com.alyssis.meshfiles.R
 import com.alyssis.meshfiles.data.contracts.ConflictPolicy
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.data.contracts.TransferConflict
@@ -96,12 +98,12 @@ fun TransferProgressBanner(
                     )
                 }
                 if (progress.active) {
-                    TextButton(onClick = onCancel) { Text("Cancel") }
+                    TextButton(onClick = onCancel) { Text(stringResource(R.string.mf_cancel)) }
                 } else {
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                         Icon(
                             Icons.Rounded.Close,
-                            contentDescription = "Dismiss",
+                            contentDescription = stringResource(R.string.mf_dismiss),
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(18.dp),
                         )
@@ -136,11 +138,11 @@ fun TransferConflictDialog(
     var applyAll by remember(conflict) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("File already exists") },
+        title = { Text(stringResource(R.string.mf_file_exists_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "\"${conflict.itemName}\" already exists in ${conflict.destinationLabel}. What would you like to do?",
+                    stringResource(R.string.mf_file_exists_body, conflict.itemName, conflict.destinationLabel),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (conflict.isBatch) {
@@ -152,7 +154,7 @@ fun TransferConflictDialog(
                             .clickable { applyAll = !applyAll },
                     ) {
                         Checkbox(checked = applyAll, onCheckedChange = { applyAll = it })
-                        Text("Apply to remaining items", style = MaterialTheme.typography.bodySmall)
+                        Text(stringResource(R.string.mf_apply_remaining), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Row(
@@ -162,21 +164,21 @@ fun TransferConflictDialog(
                     TextButton(
                         onClick = { onResolve(ConflictPolicy.SKIP, applyAll) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Skip") }
+                    ) { Text(stringResource(R.string.mf_skip)) }
                     TextButton(
                         onClick = { onResolve(ConflictPolicy.KEEP_BOTH, applyAll) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Keep both") }
+                    ) { Text(stringResource(R.string.mf_keep_both)) }
                     Button(
                         onClick = { onResolve(ConflictPolicy.REPLACE, applyAll) },
                         modifier = Modifier.weight(1f),
-                    ) { Text("Replace") }
+                    ) { Text(stringResource(R.string.mf_replace)) }
                 }
             }
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onCancel) { Text("Cancel transfer") }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.mf_cancel_transfer)) }
         },
     )
 }
@@ -195,7 +197,7 @@ fun SendToDeviceDialog(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (nodes.isEmpty()) {
                     Text(
-                        "No other online devices available. Connect Tailscale and pair a device under Other storage.",
+                        stringResource(R.string.mf_no_online_devices),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -216,14 +218,14 @@ fun SendToDeviceDialog(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    if (target.isLocal) "This device" else target.alias,
+                                    if (target.isLocal) stringResource(R.string.mf_this_device) else target.alias,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    if (target.isLocal) "Internal storage" else target.address,
+                                    if (target.isLocal) stringResource(R.string.mf_internal_storage) else target.address,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -237,7 +239,7 @@ fun SendToDeviceDialog(
         },
         confirmButton = {},
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.mf_cancel)) }
         },
     )
 }

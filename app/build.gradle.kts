@@ -16,8 +16,8 @@ android {
     applicationId = "com.alyssis.meshfiles"
     minSdk = 24
     targetSdk = 37
-    versionCode = 9
-    versionName = "1.4.0"
+    versionCode = 10
+    versionName = "1.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,6 +64,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
@@ -131,6 +132,8 @@ dependencies {
   // Unused (org.json is used instead); moshi-kotlin also pulls in kotlin-reflect.
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation("dev.rikka.shizuku:api:13.1.5")
+  implementation("dev.rikka.shizuku:provider:13.1.5")
   // JNA is required by the UniFFI-generated Kotlin bindings for the Rust core (must be the @aar).
   implementation("net.java.dev.jna:jna:5.17.0@aar")
   // implementation(libs.play.services.location)

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
@@ -110,6 +111,7 @@ fun HomeScreen(
     trashCount: Int = 0,
     trashSizeBytes: Long = 0L,
     onOpenTrash: () -> Unit = {},
+    onOpenDuplicates: () -> Unit = {},
     onOpenShortcut: (PinnedShortcut) -> Unit,
     onOpenRecentFile: (FileItem) -> Unit,
 ) {
@@ -529,15 +531,24 @@ fun HomeScreen(
                         }
                         add { mod ->
                             StorageMiniCard(
-                                title = "Trash",
+                                title = stringResource(R.string.mf_trash),
                                 subtitle = when {
-                                    trashCount == 0 -> "Empty"
+                                    trashCount == 0 -> stringResource(R.string.mf_empty)
                                     trashSizeBytes > 0L -> "${FormatUtils.formatBytes(trashSizeBytes)} · $trashCount"
                                     else -> FormatUtils.plural(trashCount, "item")
                                 },
                                 icon = Icons.Rounded.DeleteOutline,
                                 modifier = mod.testTag("home_trash"),
                                 onClick = onOpenTrash,
+                            )
+                        }
+                        add { mod ->
+                            StorageMiniCard(
+                                title = stringResource(R.string.mf_duplicates),
+                                subtitle = stringResource(R.string.mf_duplicates_sub),
+                                icon = Icons.Rounded.FileCopy,
+                                modifier = mod.testTag("home_duplicates"),
+                                onClick = onOpenDuplicates,
                             )
                         }
                     }
