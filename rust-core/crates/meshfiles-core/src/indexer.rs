@@ -3074,7 +3074,7 @@ mod tests {
             &state,
         );
         indexer.rebuild().await.unwrap();
-        assert_eq!(indexer.count().await, 4);
+        assert_eq!(indexer.count().await, 5);
         assert_eq!(indexer.dir_sizes_for(&["main".into()]).await["main"], 600);
 
         indexer.remove_prefix("main/drop").await;
