@@ -1,11 +1,16 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
+use futures_util::StreamExt;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::types::PreloadProgress;
+
+const DEFAULT_WINDOW_CONCURRENCY: usize = 2;
 
 /// Computes adjacent indices around `active_index` inside `[0, total_len)`
 /// ordered from closest distance outward (`+1, -1, +2, -2, ...`).
@@ -28,12 +33,14 @@ pub fn window_order(active_index: usize, total_len: usize, radius: usize) -> Vec
     order
 }
 
-/// Manages cancellable sliding-window prefetch jobs and folder preload progress.
+/// Manages cancellable sliding-window prefetch jobs (bounded concurrency)
+/// and folder preload progress with throughput & ETA tracking.
 #[derive(Clone, Default)]
 pub struct PrefetchCoordinator {
     active_window_token: Arc<RwLock<Option<CancellationToken>>>,
     preload_tokens: Arc<RwLock<HashMap<String, CancellationToken>>>,
     preload_states: Arc<RwLock<HashMap<String, PreloadProgress>>>,
+    preload_started: Arc<RwLock<HashMap<String, Instant>>>,
 }
 
 impl PrefetchCoordinator {
@@ -41,7 +48,6 @@ impl PrefetchCoordinator {
         Self::default()
     }
 
-    /// Cancels any previous sliding-window run and returns a fresh token for the new focus index.
     pub async fn begin_window(&self) -> CancellationToken {
         let mut guard = self.active_window_token.write().await;
         if let Some(prev) = guard.take() {
@@ -52,7 +58,7 @@ impl PrefetchCoordinator {
         next
     }
 
-    /// Executes a sliding-window prefetch calling `fetcher` for each adjacent item
+    /// Executes a sliding-window prefetch with bounded concurrency (2 in flight)
     /// closest-first until all finish or a newer swipe cancels `token`.
     pub async fn run_window<F, Fut>(
         &self,
@@ -67,21 +73,36 @@ impl PrefetchCoordinator {
     {
         let token = self.begin_window().await;
         let order = window_order(active_index, items.len(), radius);
-        let mut completed = 0usize;
-        for idx in order {
-            if token.is_cancelled() {
-                break;
-            }
-            if fetcher(items[idx].clone(), token.clone()).await {
-                completed += 1;
-            }
-        }
-        completed
+        let completed = Arc::new(AtomicUsize::new(0));
+        futures_util::stream::iter(order)
+            .for_each_concurrent(DEFAULT_WINDOW_CONCURRENCY, |idx| {
+                let item = items[idx].clone();
+                let token = token.clone();
+                let fetcher = &fetcher;
+                let completed = completed.clone();
+                async move {
+                    if token.is_cancelled() {
+                        return;
+                    }
+                    if fetcher(item, token).await {
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+            .await;
+        completed.load(Ordering::Relaxed)
     }
 
-    pub async fn register_preload(&self, task_id: String, folder_path: String, total_items: usize, total_bytes: u64) -> CancellationToken {
+    pub async fn register_preload(
+        &self,
+        task_id: String,
+        folder_path: String,
+        total_items: usize,
+        total_bytes: u64,
+    ) -> CancellationToken {
         let token = CancellationToken::new();
         self.preload_tokens.write().await.insert(task_id.clone(), token.clone());
+        self.preload_started.write().await.insert(task_id.clone(), Instant::now());
         self.preload_states.write().await.insert(
             task_id.clone(),
             PreloadProgress {
@@ -91,6 +112,8 @@ impl PrefetchCoordinator {
                 items_total: total_items,
                 bytes_done: 0,
                 bytes_total: total_bytes,
+                bytes_per_sec: 0,
+                eta_secs: None,
                 errors: 0,
                 finished: false,
                 cancelled: false,
@@ -103,22 +126,57 @@ impl PrefetchCoordinator {
     where
         F: FnOnce(&mut PreloadProgress),
     {
+        let elapsed_secs = self
+            .preload_started
+            .read()
+            .await
+            .get(task_id)
+            .map(|t| t.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
         if let Some(state) = self.preload_states.write().await.get_mut(task_id) {
             f(state);
+            if elapsed_secs > 0.1 && state.bytes_done > 0 {
+                let bps = (state.bytes_done as f64 / elapsed_secs) as u64;
+                state.bytes_per_sec = bps;
+                state.eta_secs = if bps > 0 && state.bytes_total > state.bytes_done {
+                    Some((state.bytes_total - state.bytes_done) / bps)
+                } else {
+                    Some(0)
+                };
+            }
         }
     }
 
     pub async fn cancel_preload(&self, task_id: &str) -> bool {
+        self.preload_started.write().await.remove(task_id);
         if let Some(token) = self.preload_tokens.write().await.remove(task_id) {
             token.cancel();
             self.update_preload(task_id, |s| {
                 s.cancelled = true;
                 s.finished = true;
+                s.eta_secs = None;
             })
             .await;
             return true;
         }
         false
+    }
+
+    pub async fn cancel_all_preloads(&self) -> usize {
+        let tokens: Vec<(String, CancellationToken)> =
+            self.preload_tokens.write().await.drain().collect();
+        self.preload_started.write().await.clear();
+        let count = tokens.len();
+        let mut states = self.preload_states.write().await;
+        for (id, token) in tokens {
+            token.cancel();
+            if let Some(s) = states.get_mut(&id) {
+                s.cancelled = true;
+                s.finished = true;
+                s.eta_secs = None;
+            }
+        }
+        count
     }
 
     pub async fn get_preload(&self, task_id: &str) -> Option<PreloadProgress> {

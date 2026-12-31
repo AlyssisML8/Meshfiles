@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,13 +29,19 @@ struct CacheManifest {
 /// Two-tier disk cache:
 /// - Tier 1: Temporary LRU cache bounded by `limit_bytes`.
 /// - Tier 2: Pinned offline items protected from LRU eviction.
+///
+/// Cache hits (`get_path`) take only a read lock on `manifest`, buffer LRU timestamps
+/// in memory, and never rewrite `manifest.json` on disk.
 #[derive(Clone)]
 pub struct TwoTierCache {
     temp_dir: PathBuf,
     pinned_dir: PathBuf,
     manifest_path: PathBuf,
-    limit_bytes: Arc<RwLock<u64>>,
+    limit_bytes: Arc<AtomicU64>,
+    temp_total: Arc<AtomicU64>,
     manifest: Arc<RwLock<CacheManifest>>,
+    access_times: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    manifest_dirty: Arc<AtomicBool>,
 }
 
 impl TwoTierCache {
@@ -46,24 +53,33 @@ impl TwoTierCache {
         fs::create_dir_all(&pinned_dir)?;
         let manifest_path = base.join("manifest.json");
 
-        let manifest = if manifest_path.exists() {
+        let manifest: CacheManifest = if manifest_path.exists() {
             let raw = fs::read_to_string(&manifest_path).unwrap_or_default();
             serde_json::from_str(&raw).unwrap_or_default()
         } else {
             CacheManifest::default()
         };
+        let initial_temp_total: u64 = manifest
+            .records
+            .values()
+            .filter(|r| !r.pinned)
+            .map(|r| r.size_bytes)
+            .sum();
 
         Ok(Self {
             temp_dir,
             pinned_dir,
             manifest_path,
-            limit_bytes: Arc::new(RwLock::new(limit_bytes)),
+            limit_bytes: Arc::new(AtomicU64::new(limit_bytes)),
+            temp_total: Arc::new(AtomicU64::new(initial_temp_total)),
             manifest: Arc::new(RwLock::new(manifest)),
+            access_times: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            manifest_dirty: Arc::new(AtomicBool::new(false)),
         })
     }
 
     pub async fn set_limit_bytes(&self, limit_bytes: u64) -> Result<()> {
-        *self.limit_bytes.write().await = limit_bytes;
+        self.limit_bytes.store(limit_bytes, Ordering::Relaxed);
         self.evict_temp_if_needed().await?;
         Ok(())
     }
@@ -79,18 +95,26 @@ impl TwoTierCache {
     }
 
     pub async fn get_path(&self, key: &str) -> Option<(PathBuf, bool)> {
-        let mut guard = self.manifest.write().await;
-        let rec = guard.records.get_mut(key)?;
-        let dir = if rec.pinned { &self.pinned_dir } else { &self.temp_dir };
-        let path = dir.join(&rec.file_name);
+        let (path, pinned) = {
+            let guard = self.manifest.read().await;
+            let rec = guard.records.get(key)?;
+            let dir = if rec.pinned { &self.pinned_dir } else { &self.temp_dir };
+            (dir.join(&rec.file_name), rec.pinned)
+        };
         if !path.exists() {
-            guard.records.remove(key);
+            let mut guard = self.manifest.write().await;
+            if let Some(removed) = guard.records.remove(key) {
+                if !removed.pinned {
+                    self.sub_temp(removed.size_bytes);
+                }
+                self.manifest_dirty.store(true, Ordering::Release);
+            }
             return None;
         }
-        rec.last_access_ms = now_ms();
-        let pinned = rec.pinned;
-        drop(guard);
-        let _ = self.save_manifest().await;
+        if let Ok(mut at) = self.access_times.lock() {
+            at.insert(key.to_owned(), now_ms());
+        }
+        self.manifest_dirty.store(true, Ordering::Release);
         Some((path, pinned))
     }
 
@@ -102,7 +126,6 @@ impl TwoTierCache {
         fs::write(&tmp, bytes)?;
         fs::rename(&tmp, &dest)?;
 
-        // If previously stored in the opposite tier, remove the old copy.
         let other_path = if pinned {
             self.temp_dir.join(&file_name)
         } else {
@@ -110,23 +133,35 @@ impl TwoTierCache {
         };
         let _ = fs::remove_file(other_path);
 
+        let new_size = bytes.len() as u64;
         {
             let mut guard = self.manifest.write().await;
-            guard.records.insert(
+            if let Some(prev) = guard.records.insert(
                 key.to_string(),
                 CacheRecord {
                     key: key.to_string(),
                     file_name,
-                    size_bytes: bytes.len() as u64,
+                    size_bytes: new_size,
                     last_access_ms: now_ms(),
                     pinned,
                 },
-            );
+            ) {
+                if !prev.pinned {
+                    self.sub_temp(prev.size_bytes);
+                }
+            }
+            if !pinned {
+                self.temp_total.fetch_add(new_size, Ordering::Relaxed);
+            }
+        }
+        if let Ok(mut at) = self.access_times.lock() {
+            at.remove(key);
         }
 
         if !pinned {
             self.evict_temp_if_needed().await?;
         }
+        self.manifest_dirty.store(true, Ordering::Release);
         self.save_manifest().await?;
         Ok(dest)
     }
@@ -152,12 +187,19 @@ impl TwoTierCache {
         if src.exists() {
             fs::rename(&src, &dst)?;
         }
+        let size = rec.size_bytes;
         rec.pinned = pinned;
         rec.last_access_ms = now_ms();
+        if pinned {
+            self.sub_temp(size);
+        } else {
+            self.temp_total.fetch_add(size, Ordering::Relaxed);
+        }
         drop(guard);
         if !pinned {
             self.evict_temp_if_needed().await?;
         }
+        self.manifest_dirty.store(true, Ordering::Release);
         self.save_manifest().await?;
         Ok(true)
     }
@@ -175,7 +217,12 @@ impl TwoTierCache {
                 let _ = fs::remove_file(self.temp_dir.join(&rec.file_name));
             }
         }
+        self.temp_total.store(0, Ordering::Relaxed);
         drop(guard);
+        if let Ok(mut at) = self.access_times.lock() {
+            at.clear();
+        }
+        self.manifest_dirty.store(true, Ordering::Release);
         self.save_manifest().await
     }
 
@@ -185,12 +232,25 @@ impl TwoTierCache {
             let _ = fs::remove_file(self.temp_dir.join(&rec.file_name));
             let _ = fs::remove_file(self.pinned_dir.join(&rec.file_name));
         }
+        self.temp_total.store(0, Ordering::Relaxed);
         drop(guard);
+        if let Ok(mut at) = self.access_times.lock() {
+            at.clear();
+        }
+        self.manifest_dirty.store(true, Ordering::Release);
+        self.save_manifest().await
+    }
+
+    /// Flushes buffered LRU timestamps to disk if dirty.
+    pub async fn flush_manifest(&self) -> Result<()> {
+        if !self.manifest_dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.save_manifest().await
     }
 
     pub async fn stats(&self) -> CacheStats {
-        let limit_bytes = *self.limit_bytes.read().await;
+        let limit_bytes = self.limit_bytes.load(Ordering::Relaxed);
         let guard = self.manifest.read().await;
         let mut temp_bytes = 0u64;
         let mut pinned_bytes = 0u64;
@@ -214,9 +274,35 @@ impl TwoTierCache {
         }
     }
 
+    fn sub_temp(&self, bytes: u64) {
+        let _ = self.temp_total.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_sub(bytes))
+        });
+    }
+
+    fn merge_access_times(&self, manifest: &mut CacheManifest) {
+        let pending: Vec<(String, u64)> = self
+            .access_times
+            .lock()
+            .map(|mut at| at.drain().collect())
+            .unwrap_or_default();
+        for (key, ts) in pending {
+            if let Some(rec) = manifest.records.get_mut(&key) {
+                if ts > rec.last_access_ms {
+                    rec.last_access_ms = ts;
+                }
+            }
+        }
+    }
+
     async fn evict_temp_if_needed(&self) -> Result<()> {
-        let limit = *self.limit_bytes.read().await;
+        let limit = self.limit_bytes.load(Ordering::Relaxed);
+        if self.temp_total.load(Ordering::Relaxed) <= limit {
+            return Ok(());
+        }
+
         let mut guard = self.manifest.write().await;
+        self.merge_access_times(&mut guard);
 
         let mut temp_total: u64 = guard
             .records
@@ -224,8 +310,8 @@ impl TwoTierCache {
             .filter(|r| !r.pinned)
             .map(|r| r.size_bytes)
             .sum();
-
         if temp_total <= limit {
+            self.temp_total.store(temp_total, Ordering::Relaxed);
             return Ok(());
         }
 
@@ -235,7 +321,6 @@ impl TwoTierCache {
             .filter(|r| !r.pinned)
             .map(|r| (r.key.clone(), r.last_access_ms, r.size_bytes, r.file_name.clone()))
             .collect();
-        // Oldest access first (strict LRU eviction). Pinned records are never candidates.
         candidates.sort_by_key(|c| c.1);
 
         for (key, _, size, fname) in candidates {
@@ -246,12 +331,17 @@ impl TwoTierCache {
             let _ = fs::remove_file(self.temp_dir.join(fname));
             temp_total = temp_total.saturating_sub(size);
         }
+        self.temp_total.store(temp_total, Ordering::Relaxed);
+        self.manifest_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
     async fn save_manifest(&self) -> Result<()> {
-        let guard = self.manifest.read().await;
-        let json = serde_json::to_vec_pretty(&*guard)?;
+        let mut guard = self.manifest.write().await;
+        self.merge_access_times(&mut guard);
+        let json = serde_json::to_vec(&*guard)?;
+        self.manifest_dirty.store(false, Ordering::Release);
+        drop(guard);
         let tmp = self.manifest_path.with_extension("tmp");
         fs::write(&tmp, json)?;
         fs::rename(&tmp, &self.manifest_path)?;

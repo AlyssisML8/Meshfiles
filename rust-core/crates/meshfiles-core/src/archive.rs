@@ -229,6 +229,7 @@ pub fn list_archive(archive_file: &Path, inner_path: &str, include_hidden: bool)
                     path: child_vpath,
                     kind: if is_dir { FileKind::Directory } else { FileKind::File },
                     size_bytes: size,
+                    size_known: Some(true),
                     modified_epoch_ms: mtime,
                     mime_type: mime.clone(),
                     category: MediaCategory::from_name_and_mime(child_name, &mime),
@@ -449,6 +450,7 @@ pub fn compress_to_zip_with_excludes(
         path: dest_virtual.to_string(),
         kind: FileKind::File,
         size_bytes: meta.len(),
+        size_known: Some(true),
         modified_epoch_ms: meta
             .modified()
             .ok()

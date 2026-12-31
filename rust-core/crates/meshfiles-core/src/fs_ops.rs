@@ -378,6 +378,7 @@ pub fn stat_entry(fs_path: &Path, virtual_path: &str) -> Result<FileEntry> {
         path: virtual_path.to_string(),
         kind,
         size_bytes: if is_dir { 0 } else { meta.len() },
+        size_known: Some(!is_dir),
         modified_epoch_ms,
         mime_type: mime,
         category,

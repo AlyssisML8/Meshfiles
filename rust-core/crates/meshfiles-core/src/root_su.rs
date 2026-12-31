@@ -230,7 +230,7 @@ impl RootSu {
         .map(PathBuf::from)
         .collect();
         prune_paths.extend(load_virtual_mount_points());
-        let mut prune_expr = String::from("-name .thumbnails -o -name node_modules -o -name .git");
+        let mut prune_expr = String::from("-name .MeshFilesTrash");
         let mut seen_prune: HashSet<PathBuf> = HashSet::new();
         for p in prune_paths {
             if p != abs_dir && p.starts_with(abs_dir) && seen_prune.insert(p.clone()) {
@@ -587,6 +587,7 @@ pub(crate) fn parse_raw_stat_line(
         path: vpath,
         kind,
         size_bytes: if is_dir { 0 } else { size_bytes },
+        size_known: Some(!is_dir),
         modified_epoch_ms: mtime_secs.saturating_mul(1000),
         mime_type: mime,
         category,
@@ -642,6 +643,7 @@ pub(crate) fn parse_stat_line(line: &str, virtual_dir: &str, ancestor_hidden: bo
         path: vpath,
         kind,
         size_bytes: if is_dir { 0 } else { size_bytes },
+        size_known: Some(!is_dir),
         modified_epoch_ms: mtime_secs.saturating_mul(1000),
         mime_type: mime,
         category,

@@ -1038,6 +1038,7 @@ pub(crate) fn build_entry(path: &Path, meta: &fs::Metadata, name: String, virtua
         path: virtual_path,
         kind,
         size_bytes: if kind == FileKind::File { meta.len() } else { 0 },
+        size_known: Some(kind == FileKind::File),
         modified_epoch_ms,
         mime_type: mime,
         category,

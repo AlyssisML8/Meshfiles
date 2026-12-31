@@ -256,6 +256,13 @@ impl MeshFilesEngine {
         Ok(())
     }
 
+    /// Returns serialized `IndexProgress` JSON for the shared local index.
+    pub fn index_status(&self) -> Result<String, EngineError> {
+        let indexer = self.shared_indexer()?;
+        let progress = self.runtime.block_on(indexer.progress());
+        serde_json::to_string(&progress).map_err(|e| EngineError::Failed { reason: e.to_string() })
+    }
+
     /// Runs a search against the shared local index. `query_json` is a serialized
     /// `SearchQuery`; the result is a serialized `SearchResponse`.
     pub fn search_local(&self, query_json: String) -> Result<String, EngineError> {
@@ -635,11 +642,13 @@ pub(crate) async fn list_live_directory(
             } else {
                 (None, None, None)
             };
+            let known_size = dir_sizes.get(&root.id).copied();
             entries.push(FileEntry {
                 name: root.label.clone(),
                 path: root.id.clone(),
                 kind: FileKind::Directory,
-                size_bytes: dir_sizes.get(&root.id).copied().unwrap_or(0),
+                size_bytes: known_size.unwrap_or(0),
+                size_known: Some(known_size.is_some()),
                 modified_epoch_ms,
                 mime_type: "inode/directory".into(),
                 category: MediaCategory::Other,
@@ -708,20 +717,35 @@ pub(crate) async fn list_live_directory(
             continue;
         }
         let path = child.path();
-        let Ok(meta) = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path)) else {
-            continue;
+        let (meta, is_dir) = match child.file_type() {
+            Ok(ft) if ft.is_symlink() => {
+                let Ok(m) = std::fs::metadata(&path).or_else(|_| std::fs::symlink_metadata(&path)) else {
+                    continue;
+                };
+                let d = m.is_dir();
+                (m, d)
+            }
+            Ok(ft) => {
+                let d = ft.is_dir();
+                let Ok(m) = child.metadata() else {
+                    continue;
+                };
+                (m, d)
+            }
+            Err(_) => {
+                let Ok(m) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                let d = m.is_dir();
+                (m, d)
+            }
         };
-        let is_dir = meta.is_dir();
         let is_virtual = is_virtual_kernel_path(&path);
         let kind = if is_dir { FileKind::Directory } else { FileKind::File };
-        let raw_mime = if is_dir {
-            "inode/directory".to_string()
-        } else {
-            mime_guess::from_path(&path).first_or_octet_stream().to_string()
-        };
         let (category, mime) = if is_dir {
-            (MediaCategory::Other, raw_mime)
+            (MediaCategory::Other, "inode/directory".to_string())
         } else {
+            let raw_mime = mime_guess::from_path(&name).first_or_octet_stream().to_string();
             classify_file_path(&path, &name, &raw_mime)
         };
         let child_virtual = format!("{virtual_path}/{name}");
@@ -734,6 +758,7 @@ pub(crate) async fn list_live_directory(
             path: child_virtual,
             kind,
             size_bytes: if is_dir || is_virtual { 0 } else { meta.len() },
+            size_known: Some(!is_dir && !is_virtual),
             modified_epoch_ms: modified_ms(&meta),
             mime_type: mime,
             category,
@@ -752,6 +777,9 @@ pub(crate) async fn list_live_directory(
         if entry.kind == FileKind::Directory {
             if let Some(&bytes) = dir_sizes.get(&entry.path) {
                 entry.size_bytes = bytes;
+                entry.size_known = Some(true);
+            } else {
+                entry.size_known = Some(false);
             }
             if with_child_counts {
                 if let Some((visible, total)) = resolve_child_counts(roots, indexer, &entry.path).await {

@@ -125,6 +125,8 @@ pub struct FileEntry {
     pub path: String,
     pub kind: FileKind,
     pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_known: Option<bool>,
     pub modified_epoch_ms: i64,
     pub mime_type: String,
     pub category: MediaCategory,
@@ -280,6 +282,20 @@ pub struct CacheStats {
     pub pinned_count: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexProgress {
+    pub building: bool,
+    pub entries_found: u64,
+    pub dirs_scanned: u64,
+    pub elapsed_ms: u64,
+    pub last_scan_ms: u64,
+    pub index_count: u64,
+    pub index_version: u64,
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreloadProgress {
     pub task_id: String,
@@ -288,6 +304,10 @@ pub struct PreloadProgress {
     pub items_total: usize,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    #[serde(default)]
+    pub bytes_per_sec: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_secs: Option<u64>,
     pub errors: usize,
     pub finished: bool,
     pub cancelled: bool,

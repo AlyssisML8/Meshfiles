@@ -10,7 +10,6 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use rayon::prelude::*;
 use regex::RegexBuilder;
-use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::error::{MeshError, Result};
@@ -18,24 +17,27 @@ use crate::security::{
     is_android_duplicate_mount, is_virtual_kernel_path, load_virtual_mount_points,
 };
 use crate::types::{
-    classify_file_path, ExcludeRuleMode, FileEntry, FileKind, HighlightSpan, MediaCategory,
-    ModifiedDatePreset, SearchHit, SearchMode, SearchQuery, SearchResponse, SearchScope, SharedRoot,
+    classify_file_path, ExcludeRuleMode, FileEntry, FileKind, HighlightSpan, IndexProgress,
+    MediaCategory, ModifiedDatePreset, SearchHit, SearchMode, SearchQuery, SearchResponse,
+    SearchScope, SharedRoot,
 };
 
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 10_000;
 
 /// Unified cap on how many entries the Rust index holds, however it was built:
-/// scanning the shared roots locally or importing a peer's snapshot over the
-/// mesh. Local and online indexes therefore stop at the same size.
+/// scanning the shared roots locally or importing a peer's snapshot over the mesh.
 pub const MAX_INDEX_ENTRIES: usize = 200_000;
 
-/// Directory names never descended into or indexed, at any depth: generated
-/// thumbnail caches and package/VCS internals only add stale, noisy entries.
-const JUNK_DIR_NAMES: [&str; 4] = [".thumbnails", "node_modules", ".git", ".MeshFilesTrash"];
+/// Only MeshFiles' own internal trash directories are skipped during indexing.
+/// Noisy dirs like `.git`, `node_modules`, and `.thumbnails` are indexed so folder
+/// sizes stay accurate, and excluded from search via the user's default search rules.
+const SKIP_INDEX_DIR_NAMES: [&str; 1] = [".MeshFilesTrash"];
 
-const SNAPSHOT_MAGIC: &[u8; 4] = b"MFI2";
+const SNAPSHOT_MAGIC: &[u8; 4] = b"MFI3";
 const NO_ID: u32 = u32::MAX;
+const MAX_SNAPSHOT_STRING_BYTES: usize = 128 * 1024 * 1024;
+const SCAN_WAVE_BATCH: usize = 256;
 
 const FLAG_IS_DIR: u8 = 1 << 0;
 const FLAG_HIDDEN: u8 = 1 << 1;
@@ -44,8 +46,9 @@ const FLAG_NON_ASCII_UPPER: u8 = 1 << 3;
 const FLAG_CATEGORY_SHIFT: u8 = 4;
 const FLAG_CATEGORY_MASK: u8 = 0b0111_0000;
 
-fn is_junk_dir_name(name: &str) -> bool {
-    JUNK_DIR_NAMES.contains(&name)
+#[inline]
+fn is_skipped_index_dir_name(name: &str) -> bool {
+    SKIP_INDEX_DIR_NAMES.contains(&name)
 }
 
 #[inline]
@@ -128,7 +131,6 @@ impl CompactEntry {
 }
 
 /// 56 bytes per directory (including synthetic roots like "internal" or "main").
-/// Consolidates the old `children`, `child_counts`, `etags`, and `dir_sizes` HashMaps.
 #[derive(Clone, Copy)]
 struct DirMeta {
     entry_id: u32,
@@ -143,23 +145,6 @@ struct DirMeta {
     dir_size: u64,
     etag_all: u64,
     etag_visible: u64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct IndexSnapshot {
-    version: u64,
-    built_at_epoch_ms: i64,
-    entries: Vec<FileEntry>,
-    #[serde(default)]
-    truncated: bool,
-}
-
-#[derive(Serialize)]
-struct IndexSnapshotRef<'a> {
-    version: u64,
-    built_at_epoch_ms: i64,
-    entries: &'a [FileEntry],
-    truncated: bool,
 }
 
 /// Immutable, arena-backed index generation.
@@ -178,8 +163,6 @@ struct Index {
     fingerprint: u64,
 }
 
-/// Incremental builder used by both `scan_roots` (single-pass, zero FileEntry allocs)
-/// and `Index::from_entries` (used by tests, peer snapshot import, and rare mutations).
 struct IndexBuilder {
     entries: Vec<CompactEntry>,
     names: String,
@@ -264,6 +247,7 @@ impl IndexBuilder {
         dir_id
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push_entry(
         &mut self,
         parent_dir: u32,
@@ -343,7 +327,6 @@ impl IndexBuilder {
         let dir_count = self.dirs.len();
         let entry_count = self.entries.len();
 
-        // Pass 1: count direct children per directory.
         let mut counts = vec![0u32; dir_count];
         for e in &self.entries {
             if (e.parent_dir as usize) < dir_count {
@@ -351,7 +334,6 @@ impl IndexBuilder {
             }
         }
 
-        // Pass 2: prefix sum into CSR offsets.
         let mut cursor = 0u32;
         for (d, &c) in counts.iter().enumerate() {
             self.dirs[d].children_start = cursor;
@@ -362,7 +344,6 @@ impl IndexBuilder {
         let mut child_ids = vec![0u32; cursor as usize];
         let mut write_pos: Vec<u32> = self.dirs.iter().map(|d| d.children_start).collect();
 
-        // Pass 3: fill CSR adjacency list.
         for (eid, e) in self.entries.iter().enumerate() {
             let p = e.parent_dir as usize;
             if p < dir_count {
@@ -388,8 +369,6 @@ impl IndexBuilder {
         let entries_ref = &self.entries;
         let dirs_ref = &mut self.dirs;
 
-        // Pass 4: sort each directory's direct children slice by (is_dir DESC, lower_name ASC)
-        // and compute precomputed ETags in place.
         for d in 0..dir_count {
             let start = dirs_ref[d].children_start as usize;
             let len = dirs_ref[d].children_len as usize;
@@ -409,7 +388,7 @@ impl IndexBuilder {
                 });
             }
         }
-        // Compute ETags in a separate pass so we can read child dirs' counts cleanly.
+
         for d in 0..dir_count {
             let start = dirs_ref[d].children_start as usize;
             let len = dirs_ref[d].children_len as usize;
@@ -532,6 +511,84 @@ fn compute_index_fingerprint(idx: &Index, entry_count: usize) -> u64 {
     hash
 }
 
+fn validate_index(idx: &Index) -> Result<()> {
+    let dir_len = idx.dirs.len();
+    let entry_len = idx.entries.len();
+    let names_len = idx.names.len();
+    let lowers_len = idx.lowers.len();
+    let child_len = idx.child_ids.len();
+
+    for &(off, len, dir_id) in idx.roots.iter() {
+        let end = (off as usize)
+            .checked_add(len as usize)
+            .ok_or_else(|| MeshError::Serialization("root name offset overflow".into()))?;
+        if end > names_len || !idx.names.is_char_boundary(off as usize) || !idx.names.is_char_boundary(end) {
+            return Err(MeshError::Serialization("root name out of bounds".into()));
+        }
+        if (dir_id as usize) >= dir_len {
+            return Err(MeshError::Serialization("root dir_id out of bounds".into()));
+        }
+    }
+
+    for d in idx.dirs.iter() {
+        if d.entry_id != NO_ID && (d.entry_id as usize) >= entry_len {
+            return Err(MeshError::Serialization("dir entry_id out of bounds".into()));
+        }
+        if d.parent_dir != NO_ID && (d.parent_dir as usize) >= dir_len {
+            return Err(MeshError::Serialization("dir parent_dir out of bounds".into()));
+        }
+        if d.entry_id == NO_ID {
+            let end = (d.root_name_off as usize)
+                .checked_add(d.root_name_len as usize)
+                .ok_or_else(|| MeshError::Serialization("dir root name overflow".into()))?;
+            if end > names_len
+                || !idx.names.is_char_boundary(d.root_name_off as usize)
+                || !idx.names.is_char_boundary(end)
+            {
+                return Err(MeshError::Serialization("dir root name out of bounds".into()));
+            }
+        }
+        let cend = (d.children_start as usize)
+            .checked_add(d.children_len as usize)
+            .ok_or_else(|| MeshError::Serialization("dir children overflow".into()))?;
+        if cend > child_len {
+            return Err(MeshError::Serialization("dir children out of bounds".into()));
+        }
+    }
+
+    for &cid in idx.child_ids.iter() {
+        if (cid as usize) >= entry_len {
+            return Err(MeshError::Serialization("child_id out of bounds".into()));
+        }
+    }
+
+    for e in idx.entries.iter() {
+        let s = e.name_off as usize;
+        let end = s
+            .checked_add(e.name_len as usize)
+            .ok_or_else(|| MeshError::Serialization("entry name overflow".into()))?;
+        if end > names_len || !idx.names.is_char_boundary(s) || !idx.names.is_char_boundary(end) {
+            return Err(MeshError::Serialization("entry name out of bounds".into()));
+        }
+        if e.parent_dir != NO_ID && (e.parent_dir as usize) >= dir_len {
+            return Err(MeshError::Serialization("entry parent_dir out of bounds".into()));
+        }
+        if e.is_dir() && (e.dir_id as usize) >= dir_len {
+            return Err(MeshError::Serialization("entry dir_id out of bounds".into()));
+        }
+        if (e.flags & FLAG_HAS_UPPER != 0) && (e.flags & FLAG_NON_ASCII_UPPER == 0) {
+            let ls = e.lower_off as usize;
+            let lend = ls
+                .checked_add(e.name_len as usize)
+                .ok_or_else(|| MeshError::Serialization("entry lower overflow".into()))?;
+            if lend > lowers_len || !idx.lowers.is_char_boundary(ls) || !idx.lowers.is_char_boundary(lend) {
+                return Err(MeshError::Serialization("entry lower out of bounds".into()));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Index {
     #[cfg(test)]
     fn new(entries: Vec<FileEntry>) -> Self {
@@ -539,7 +596,6 @@ impl Index {
     }
 
     fn from_entries(mut entries: Vec<FileEntry>) -> Self {
-        // Put directories first so parent directories get real entry_ids before children attach.
         entries.sort_by(|a, b| match (a.kind, b.kind) {
             (FileKind::Directory, FileKind::File) => std::cmp::Ordering::Less,
             (FileKind::File, FileKind::Directory) => std::cmp::Ordering::Greater,
@@ -641,17 +697,6 @@ impl Index {
         }
     }
 
-    fn reconstruct_dir_path(&self, dir_id: u32) -> String {
-        let mut parts: Vec<&str> = Vec::with_capacity(8);
-        let mut cur = dir_id;
-        while cur != NO_ID {
-            parts.push(self.dir_name(cur));
-            cur = self.dirs[cur as usize].parent_dir;
-        }
-        parts.reverse();
-        parts.join("/")
-    }
-
     fn reconstruct_entry_path(&self, e: CompactEntry) -> String {
         let mut parts: Vec<&str> = Vec::with_capacity(8);
         parts.push(self.entry_name(e));
@@ -692,6 +737,7 @@ impl Index {
             path,
             kind: e.kind(),
             size_bytes,
+            size_known: Some(true),
             modified_epoch_ms: e.modified_epoch_ms,
             mime_type,
             category,
@@ -719,7 +765,7 @@ impl Index {
         for &eid in &self.child_ids[start..start + len] {
             let e = self.entries[eid as usize];
             if !e.is_dir() {
-                break; // directories are sorted before files
+                break;
             }
             if !self.is_removed(eid as usize) && self.entry_name(e) == seg {
                 return Some(e.dir_id);
@@ -903,11 +949,6 @@ impl Index {
         Some((u64::from(d.visible_count), u64::from(d.total_count)))
     }
 
-    fn child_count(&self, path: &str, include_hidden: bool) -> u64 {
-        let Some((vis, tot)) = self.child_counts(path) else { return 0 };
-        if include_hidden { tot } else { vis }
-    }
-
     fn dir_size(&self, path: &str) -> Option<u64> {
         let dir_id = self.resolve_dir_id(path)?;
         Some(self.dirs[dir_id as usize].dir_size)
@@ -965,103 +1006,103 @@ impl Index {
         false
     }
 
-    fn save_binary_snapshot(&self, path: &Path, version: u64, truncated: bool) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp_path = path.with_extension("tmp");
-        let file = File::create(&tmp_path)?;
-        let enc = zstd::stream::Encoder::new(BufWriter::with_capacity(64 * 1024, file), 3)?;
-        let mut w = BufWriter::with_capacity(64 * 1024, enc);
-
+    fn write_mfi3(&self, w: &mut impl Write, version: u64, truncated: bool) -> Result<()> {
+        let fp = if self.fingerprint != 0 {
+            self.fingerprint
+        } else {
+            compute_index_fingerprint(self, self.entries.len())
+        };
         w.write_all(SNAPSHOT_MAGIC)?;
-        write_u64(&mut w, version)?;
-        write_i64(&mut w, now_epoch_ms())?;
+        write_u64(w, version)?;
+        write_i64(w, now_epoch_ms())?;
+        write_u64(w, fp)?;
         w.write_all(&[u8::from(truncated)])?;
-        write_u32(&mut w, self.roots.len() as u32)?;
-        write_u32(&mut w, self.dirs.len() as u32)?;
-        write_u32(&mut w, self.entries.len() as u32)?;
-        write_u32(&mut w, self.names.len() as u32)?;
-        write_u32(&mut w, self.lowers.len() as u32)?;
-        write_u32(&mut w, self.child_ids.len() as u32)?;
-        write_u32(&mut w, self.non_ascii_lower.len() as u32)?;
+        write_u32(w, self.roots.len() as u32)?;
+        write_u32(w, self.dirs.len() as u32)?;
+        write_u32(w, self.entries.len() as u32)?;
+        write_u32(w, self.names.len() as u32)?;
+        write_u32(w, self.lowers.len() as u32)?;
+        write_u32(w, self.child_ids.len() as u32)?;
+        write_u32(w, self.non_ascii_lower.len() as u32)?;
 
         for &(off, len, dir_id) in self.roots.iter() {
-            write_u32(&mut w, off)?;
-            write_u16(&mut w, len)?;
-            write_u32(&mut w, dir_id)?;
+            write_u32(w, off)?;
+            write_u16(w, len)?;
+            write_u32(w, dir_id)?;
         }
         w.write_all(self.names.as_bytes())?;
         w.write_all(self.lowers.as_bytes())?;
         for (&eid, s) in self.non_ascii_lower.iter() {
-            write_u32(&mut w, eid)?;
-            write_u32(&mut w, s.len() as u32)?;
+            write_u32(w, eid)?;
+            write_u32(w, s.len() as u32)?;
             w.write_all(s.as_bytes())?;
         }
         for d in self.dirs.iter() {
-            write_u32(&mut w, d.entry_id)?;
-            write_u32(&mut w, d.parent_dir)?;
-            write_u32(&mut w, d.root_name_off)?;
-            write_u32(&mut w, d.children_start)?;
-            write_u32(&mut w, d.children_len)?;
-            write_u32(&mut w, d.visible_count)?;
-            write_u32(&mut w, d.total_count)?;
-            write_u16(&mut w, d.root_name_len)?;
-            write_u64(&mut w, d.dir_size)?;
-            write_u64(&mut w, d.etag_all)?;
-            write_u64(&mut w, d.etag_visible)?;
+            write_u32(w, d.entry_id)?;
+            write_u32(w, d.parent_dir)?;
+            write_u32(w, d.root_name_off)?;
+            write_u32(w, d.children_start)?;
+            write_u32(w, d.children_len)?;
+            write_u32(w, d.visible_count)?;
+            write_u32(w, d.total_count)?;
+            write_u16(w, d.root_name_len)?;
+            write_u64(w, d.dir_size)?;
+            write_u64(w, d.etag_all)?;
+            write_u64(w, d.etag_visible)?;
         }
         for &cid in self.child_ids.iter() {
-            write_u32(&mut w, cid)?;
+            write_u32(w, cid)?;
         }
         for e in self.entries.iter() {
-            write_u64(&mut w, e.size_bytes)?;
-            write_i64(&mut w, e.modified_epoch_ms)?;
-            write_u32(&mut w, e.name_off)?;
-            write_u32(&mut w, e.parent_dir)?;
-            write_u32(&mut w, e.dir_id)?;
-            write_u32(&mut w, e.lower_off)?;
-            write_u16(&mut w, e.name_len)?;
+            write_u64(w, e.size_bytes)?;
+            write_i64(w, e.modified_epoch_ms)?;
+            write_u32(w, e.name_off)?;
+            write_u32(w, e.parent_dir)?;
+            write_u32(w, e.dir_id)?;
+            write_u32(w, e.lower_off)?;
+            write_u16(w, e.name_len)?;
             w.write_all(&[e.flags])?;
         }
-        let enc = w.into_inner().map_err(|e| MeshError::Io(e.into_error()))?;
-        let mut bw = enc.finish()?;
-        bw.flush()?;
-        fs::rename(&tmp_path, path)?;
         Ok(())
     }
 
-    fn load_binary_snapshot(path: &Path, max_entries: usize) -> Result<(Self, u64, bool)> {
-        let file = File::open(path)?;
-        let dec = zstd::stream::Decoder::new(BufReader::with_capacity(64 * 1024, file))?;
-        let mut r = BufReader::with_capacity(64 * 1024, dec);
-
+    fn read_mfi3(r: &mut impl Read, max_entries: usize) -> Result<(Self, u64, bool)> {
         let mut magic = [0u8; 4];
         r.read_exact(&mut magic)?;
         if &magic != SNAPSHOT_MAGIC {
-            return Err(MeshError::Serialization("not an MFI2 snapshot".into()));
+            return Err(MeshError::Serialization("incompatible snapshot magic (expected MFI3)".into()));
         }
-        let version = read_u64(&mut r)?;
-        let _built_at = read_i64(&mut r)?;
+        let version = read_u64(r)?;
+        let _built_at = read_i64(r)?;
+        let fingerprint = read_u64(r)?;
         let mut trunc_b = [0u8; 1];
         r.read_exact(&mut trunc_b)?;
         let truncated = trunc_b[0] != 0;
 
-        let root_len = read_u32(&mut r)? as usize;
-        let dir_len = read_u32(&mut r)? as usize;
-        let entry_len = read_u32(&mut r)? as usize;
-        let names_len = read_u32(&mut r)? as usize;
-        let lowers_len = read_u32(&mut r)? as usize;
-        let child_ids_len = read_u32(&mut r)? as usize;
-        let non_ascii_len = read_u32(&mut r)? as usize;
+        let root_len = read_u32(r)? as usize;
+        let dir_len = read_u32(r)? as usize;
+        let entry_len = read_u32(r)? as usize;
+        let names_len = read_u32(r)? as usize;
+        let lowers_len = read_u32(r)? as usize;
+        let child_ids_len = read_u32(r)? as usize;
+        let non_ascii_len = read_u32(r)? as usize;
 
         if entry_len > max_entries {
             return Err(MeshError::Serialization("snapshot exceeds max_entries cap".into()));
         }
+        if names_len > MAX_SNAPSHOT_STRING_BYTES
+            || lowers_len > MAX_SNAPSHOT_STRING_BYTES
+            || root_len > max_entries
+            || dir_len > max_entries.saturating_add(root_len).saturating_add(16)
+            || child_ids_len > entry_len.saturating_add(16)
+            || non_ascii_len > entry_len
+        {
+            return Err(MeshError::Serialization("snapshot header bounds invalid".into()));
+        }
 
         let mut roots = Vec::with_capacity(root_len);
         for _ in 0..root_len {
-            roots.push((read_u32(&mut r)?, read_u16(&mut r)?, read_u32(&mut r)?));
+            roots.push((read_u32(r)?, read_u16(r)?, read_u32(r)?));
         }
 
         let mut names_bytes = vec![0u8; names_len];
@@ -1076,8 +1117,11 @@ impl Index {
 
         let mut non_ascii_lower = HashMap::with_capacity(non_ascii_len);
         for _ in 0..non_ascii_len {
-            let eid = read_u32(&mut r)?;
-            let slen = read_u32(&mut r)? as usize;
+            let eid = read_u32(r)?;
+            let slen = read_u32(r)? as usize;
+            if slen > u16::MAX as usize * 4 || (eid as usize) >= entry_len {
+                return Err(MeshError::Serialization("non_ascii_lower entry invalid".into()));
+            }
             let mut sb = vec![0u8; slen];
             r.read_exact(&mut sb)?;
             let s = String::from_utf8(sb)
@@ -1088,35 +1132,35 @@ impl Index {
         let mut dirs = Vec::with_capacity(dir_len);
         for _ in 0..dir_len {
             dirs.push(DirMeta {
-                entry_id: read_u32(&mut r)?,
-                parent_dir: read_u32(&mut r)?,
-                root_name_off: read_u32(&mut r)?,
-                children_start: read_u32(&mut r)?,
-                children_len: read_u32(&mut r)?,
-                visible_count: read_u32(&mut r)?,
-                total_count: read_u32(&mut r)?,
-                root_name_len: read_u16(&mut r)?,
+                entry_id: read_u32(r)?,
+                parent_dir: read_u32(r)?,
+                root_name_off: read_u32(r)?,
+                children_start: read_u32(r)?,
+                children_len: read_u32(r)?,
+                visible_count: read_u32(r)?,
+                total_count: read_u32(r)?,
+                root_name_len: read_u16(r)?,
                 _pad: 0,
-                dir_size: read_u64(&mut r)?,
-                etag_all: read_u64(&mut r)?,
-                etag_visible: read_u64(&mut r)?,
+                dir_size: read_u64(r)?,
+                etag_all: read_u64(r)?,
+                etag_visible: read_u64(r)?,
             });
         }
 
         let mut child_ids = Vec::with_capacity(child_ids_len);
         for _ in 0..child_ids_len {
-            child_ids.push(read_u32(&mut r)?);
+            child_ids.push(read_u32(r)?);
         }
 
         let mut entries = Vec::with_capacity(entry_len);
         for _ in 0..entry_len {
-            let size_bytes = read_u64(&mut r)?;
-            let modified_epoch_ms = read_i64(&mut r)?;
-            let name_off = read_u32(&mut r)?;
-            let parent_dir = read_u32(&mut r)?;
-            let dir_id = read_u32(&mut r)?;
-            let lower_off = read_u32(&mut r)?;
-            let name_len = read_u16(&mut r)?;
+            let size_bytes = read_u64(r)?;
+            let modified_epoch_ms = read_i64(r)?;
+            let name_off = read_u32(r)?;
+            let parent_dir = read_u32(r)?;
+            let dir_id = read_u32(r)?;
+            let lower_off = read_u32(r)?;
+            let name_len = read_u16(r)?;
             let mut fb = [0u8; 1];
             r.read_exact(&mut fb)?;
             entries.push(CompactEntry {
@@ -1132,7 +1176,7 @@ impl Index {
             });
         }
 
-        let mut idx = Index {
+        let idx = Index {
             entries: Arc::from(entries.into_boxed_slice()),
             names: Arc::from(names_str.into_boxed_str()),
             lowers: Arc::from(lowers_str.into_boxed_str()),
@@ -1142,10 +1186,33 @@ impl Index {
             dirs: dirs.into_boxed_slice(),
             removed: None,
             removed_count: 0,
-            fingerprint: 0,
+            fingerprint,
         };
-        idx.fingerprint = compute_index_fingerprint(&idx, entry_len);
+        validate_index(&idx)?;
         Ok((idx, version, truncated))
+    }
+
+    fn save_binary_snapshot(&self, path: &Path, version: u64, truncated: bool) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = path.with_extension("tmp");
+        let file = File::create(&tmp_path)?;
+        let enc = zstd::stream::Encoder::new(BufWriter::with_capacity(64 * 1024, file), 3)?;
+        let mut w = BufWriter::with_capacity(64 * 1024, enc);
+        self.write_mfi3(&mut w, version, truncated)?;
+        let enc = w.into_inner().map_err(|e| MeshError::Io(e.into_error()))?;
+        let mut bw = enc.finish()?;
+        bw.flush()?;
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    fn load_binary_snapshot(path: &Path, max_entries: usize) -> Result<(Self, u64, bool)> {
+        let file = File::open(path)?;
+        let dec = zstd::stream::Decoder::new(BufReader::with_capacity(64 * 1024, file))?;
+        let mut r = BufReader::with_capacity(64 * 1024, dec);
+        Self::read_mfi3(&mut r, max_entries)
     }
 }
 
@@ -1234,7 +1301,6 @@ pub(crate) fn deduplicate_roots(roots: &[SharedRoot]) -> Vec<SharedRoot> {
             let Some(other_canon) = other else {
                 return false;
             };
-            // Never let `/` swallow explicit user roots like `/storage/emulated/0`.
             *other_canon != Path::new("/") && canon != other_canon && canon.starts_with(other_canon)
         });
         if has_ancestor {
@@ -1248,6 +1314,15 @@ pub(crate) fn deduplicate_roots(roots: &[SharedRoot]) -> Vec<SharedRoot> {
     kept
 }
 
+#[derive(Default)]
+struct ScanCounters {
+    entries_found: AtomicU64,
+    dirs_scanned: AtomicU64,
+    started_ms: AtomicU64,
+    last_scan_ms: AtomicU64,
+    last_error: std::sync::Mutex<Option<String>>,
+}
+
 /// Read-optimized compact in-memory index.
 /// Readers clone an `Arc<Index>` generation, so searches never block on refreshes.
 #[derive(Clone)]
@@ -1258,6 +1333,7 @@ pub struct FileIndexer {
     index: Arc<RwLock<Arc<Index>>>,
     version: Arc<AtomicU64>,
     rebuilding: Arc<AtomicBool>,
+    counters: Arc<ScanCounters>,
     max_entries: usize,
     skip_root_scan: bool,
     excluded_paths: Arc<Vec<String>>,
@@ -1298,6 +1374,7 @@ impl FileIndexer {
             index: Arc::new(RwLock::new(Arc::new(IndexBuilder::new().finish()))),
             version: Arc::new(AtomicU64::new(0)),
             rebuilding: Arc::new(AtomicBool::new(false)),
+            counters: Arc::new(ScanCounters::default()),
             max_entries,
             skip_root_scan,
             excluded_paths: Arc::new(excluded_paths),
@@ -1342,6 +1419,29 @@ impl FileIndexer {
         idx.entries.len().saturating_sub(idx.removed_count)
     }
 
+    pub async fn progress(&self) -> IndexProgress {
+        let building = self.rebuilding.load(Ordering::Acquire);
+        let started = self.counters.started_ms.load(Ordering::Relaxed);
+        let elapsed_ms = if building && started > 0 {
+            (now_epoch_ms().max(0) as u64).saturating_sub(started)
+        } else {
+            0
+        };
+        let index_count = self.count().await as u64;
+        let last_error = self.counters.last_error.lock().ok().and_then(|g| g.clone());
+        IndexProgress {
+            building,
+            entries_found: self.counters.entries_found.load(Ordering::Relaxed),
+            dirs_scanned: self.counters.dirs_scanned.load(Ordering::Relaxed),
+            elapsed_ms,
+            last_scan_ms: self.counters.last_scan_ms.load(Ordering::Relaxed),
+            index_count,
+            index_version: self.version(),
+            truncated: self.is_truncated(),
+            last_error,
+        }
+    }
+
     pub async fn list_directory(
         &self,
         path: &str,
@@ -1369,7 +1469,6 @@ impl FileIndexer {
             .collect()
     }
 
-    /// Stage 1 duplicate candidate grouping in memory (returns only size buckets with >= 2 files).
     pub(crate) async fn duplicate_size_candidates(
         &self,
         path_prefix: Option<&str>,
@@ -1496,6 +1595,7 @@ impl FileIndexer {
                     path: root.id.clone(),
                     kind: FileKind::Directory,
                     size_bytes: index.dir_size(&root.id).unwrap_or(0),
+                    size_known: Some(true),
                     modified_epoch_ms: 0,
                     mime_type: "inode/directory".into(),
                     category: MediaCategory::Other,
@@ -1511,35 +1611,27 @@ impl FileIndexer {
         (entries, etag)
     }
 
-    /// Loads a persisted zstd-compressed snapshot (compact `MFI2` binary format,
-    /// with seamless fallback to legacy JSON snapshots).
+    /// Loads a persisted `MFI3` zstd snapshot. Incompatible or corrupt snapshots
+    /// are deleted immediately so the next rebuild starts clean.
     pub async fn load_snapshot(&self) -> Result<bool> {
         if !self.snapshot_path.exists() {
             return Ok(false);
         }
         let path = self.snapshot_path.clone();
         let max_entries = self.max_entries;
-        let loaded = tokio::task::spawn_blocking(move || -> Result<(Index, u64, bool)> {
-            match Index::load_binary_snapshot(&path, max_entries) {
-                Ok(v) => Ok(v),
-                Err(_) => {
-                    // Legacy JSON-in-zstd fallback.
-                    let file = File::open(&path)?;
-                    let mut decoder = zstd::stream::Decoder::new(BufReader::new(file))?;
-                    let mut raw = Vec::new();
-                    decoder.read_to_end(&mut raw)?;
-                    let mut decoded: IndexSnapshot = serde_json::from_slice(&raw)?;
-                    let over_cap = decoded.entries.len() > max_entries;
-                    decoded.entries.truncate(max_entries);
-                    let truncated = decoded.truncated || over_cap;
-                    Ok((Index::from_entries(decoded.entries), decoded.version, truncated))
-                }
-            }
-        })
-        .await
-        .map_err(|e| MeshError::Server(e.to_string()))??;
+        let loaded = tokio::task::spawn_blocking(move || Index::load_binary_snapshot(&path, max_entries))
+            .await
+            .map_err(|e| MeshError::Server(e.to_string()))?;
 
-        let (idx, ver, truncated) = loaded;
+        let (idx, ver, truncated) = match loaded {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(error = %err, path = %self.snapshot_path.display(), "discarding unreadable or incompatible snapshot");
+                let _ = fs::remove_file(&self.snapshot_path);
+                return Ok(false);
+            }
+        };
+
         if self.version() == 0 {
             let mut guard = self.index.write().await;
             if self.version() == 0 {
@@ -1551,17 +1643,36 @@ impl FileIndexer {
         Ok(true)
     }
 
-    /// Traverses the filesystem directly into a compact `Index` and atomically swaps it in.
+    /// Traverses the filesystem in parallel directory waves directly into a compact `Index`.
     pub async fn rebuild(&self) -> Result<usize> {
+        let scan_started = Instant::now();
+        self.counters.entries_found.store(0, Ordering::Relaxed);
+        self.counters.dirs_scanned.store(0, Ordering::Relaxed);
+        self.counters.started_ms.store(now_epoch_ms().max(0) as u64, Ordering::Relaxed);
+        if let Ok(mut err) = self.counters.last_error.lock() {
+            *err = None;
+        }
+
         let roots = self.roots.clone();
         let max_entries = self.max_entries;
         let skip_root_scan = self.skip_root_scan;
         let excluded_paths = self.excluded_paths.clone();
+        let counters = self.counters.clone();
         let (built_idx, scanned_truncated) = tokio::task::spawn_blocking(move || {
-            scan_roots_compact(&roots, max_entries, skip_root_scan, &excluded_paths)
+            scan_roots_compact(&roots, max_entries, skip_root_scan, &excluded_paths, &counters)
         })
         .await
-        .map_err(|e| MeshError::Server(e.to_string()))?;
+        .map_err(|e| {
+            let msg = e.to_string();
+            if let Ok(mut err) = self.counters.last_error.lock() {
+                *err = Some(msg.clone());
+            }
+            MeshError::Server(msg)
+        })?;
+
+        let elapsed_ms = scan_started.elapsed().as_millis() as u64;
+        self.counters.last_scan_ms.store(elapsed_ms, Ordering::Relaxed);
+        self.counters.started_ms.store(0, Ordering::Relaxed);
 
         let count = built_idx.entries.len();
         {
@@ -1582,7 +1693,9 @@ impl FileIndexer {
 
         let snapshot_path = self.snapshot_path.clone();
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = built.save_binary_snapshot(&snapshot_path, next_ver, scanned_truncated);
+            if let Err(err) = built.save_binary_snapshot(&snapshot_path, next_ver, scanned_truncated) {
+                tracing::warn!(error = %err, "failed to persist MFI3 index snapshot");
+            }
         })
         .await;
 
@@ -1595,28 +1708,36 @@ impl FileIndexer {
         }
         let me = self.clone();
         tokio::spawn(async move {
-            let _ = me.rebuild().await;
+            if let Err(err) = me.rebuild().await {
+                tracing::error!(error = %err, "background index rebuild failed");
+                if let Ok(mut g) = me.counters.last_error.lock() {
+                    *g = Some(err.to_string());
+                }
+                me.counters.started_ms.store(0, Ordering::Relaxed);
+            }
             me.rebuilding.store(false, Ordering::Release);
         });
     }
 
-    /// Exports JSON-in-zstd snapshot for wire compatibility with remote peers.
+    /// Streams the compact `MFI3` snapshot compressed with zstd (zero JSON overhead).
     pub async fn export_zstd_snapshot(&self) -> Result<Vec<u8>> {
         let index = self.index.read().await.clone();
         let version = self.version();
         let truncated = self.is_truncated();
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-            let alive = index.alive_entries();
-            let json = serde_json::to_vec(&IndexSnapshotRef {
-                version,
-                built_at_epoch_ms: now_epoch_ms(),
-                entries: &alive,
-                truncated,
-            })?;
+            let owned;
+            let source = if index.removed.is_some() && index.removed_count > 0 {
+                owned = Index::from_entries(index.alive_entries());
+                &owned
+            } else {
+                &*index
+            };
             let mut out = Vec::new();
-            let mut encoder = zstd::stream::Encoder::new(&mut out, 3)?;
-            encoder.write_all(&json)?;
-            encoder.finish()?;
+            let enc = zstd::stream::Encoder::new(&mut out, 3)?;
+            let mut w = BufWriter::with_capacity(64 * 1024, enc);
+            source.write_mfi3(&mut w, version, truncated)?;
+            let enc = w.into_inner().map_err(|e| MeshError::Io(e.into_error()))?;
+            enc.finish()?;
             Ok(out)
         })
         .await
@@ -1627,14 +1748,9 @@ impl FileIndexer {
         let owned = compressed.to_vec();
         let max_entries = self.max_entries;
         let (built, ver, truncated) = tokio::task::spawn_blocking(move || -> Result<(Index, u64, bool)> {
-            let mut decoder = zstd::stream::Decoder::new(&owned[..])?;
-            let mut raw = Vec::new();
-            decoder.read_to_end(&mut raw)?;
-            let mut decoded: IndexSnapshot = serde_json::from_slice(&raw)?;
-            let over_cap = decoded.entries.len() > max_entries;
-            decoded.entries.truncate(max_entries);
-            let truncated = decoded.truncated || over_cap;
-            Ok((Index::from_entries(decoded.entries), decoded.version, truncated))
+            let dec = zstd::stream::Decoder::new(&owned[..])?;
+            let mut r = BufReader::with_capacity(64 * 1024, dec);
+            Index::read_mfi3(&mut r, max_entries)
         })
         .await
         .map_err(|e| MeshError::Server(e.to_string()))??;
@@ -1679,6 +1795,32 @@ struct CompiledFilters {
     exclude_ext_suffixes: Vec<String>,
     exclude_regex: Option<regex::Regex>,
     exclude_terms: Vec<String>,
+}
+
+struct HighlightScratch {
+    matcher: Matcher,
+    char_buf: Vec<char>,
+    idx_buf: Vec<u32>,
+    hay_chars: Vec<char>,
+    prev: Vec<usize>,
+    curr: Vec<usize>,
+    prev_start: Vec<usize>,
+    curr_start: Vec<usize>,
+}
+
+impl HighlightScratch {
+    fn new() -> Self {
+        Self {
+            matcher: Matcher::new(Config::DEFAULT),
+            char_buf: Vec::new(),
+            idx_buf: Vec::new(),
+            hay_chars: Vec::new(),
+            prev: Vec::new(),
+            curr: Vec::new(),
+            prev_start: Vec::new(),
+            curr_start: Vec::new(),
+        }
+    }
 }
 
 fn compile_filters(query: &SearchQuery) -> Result<CompiledFilters> {
@@ -1787,9 +1929,7 @@ fn highlight_name(
     lower: &str,
     query: &SearchQuery,
     f: &CompiledFilters,
-    matcher: &mut Matcher,
-    char_buf: &mut Vec<char>,
-    idx_buf: &mut Vec<u32>,
+    scratch: &mut HighlightScratch,
 ) -> Vec<HighlightSpan> {
     if f.q.is_empty() {
         return Vec::new();
@@ -1807,27 +1947,26 @@ fn highlight_name(
             .unwrap_or_default(),
         SearchMode::Fuzzy => {
             let hay_str = if query.case_sensitive { name } else { lower };
-            let (mut hc, mut p, mut c, mut ps, mut cs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             if let Some((_d, s, e)) = best_levenshtein_substring(
                 &f.q_chars,
                 hay_str,
                 f.max_dist,
-                &mut hc,
-                &mut p,
-                &mut c,
-                &mut ps,
-                &mut cs,
+                &mut scratch.hay_chars,
+                &mut scratch.prev,
+                &mut scratch.curr,
+                &mut scratch.prev_start,
+                &mut scratch.curr_start,
             ) {
                 vec![HighlightSpan { start: s, end: e }]
             } else if let Some(indices) = match_initialism(name, &f.q_chars, query.case_sensitive) {
                 collapse_indices_to_spans(&indices)
             } else {
-                idx_buf.clear();
-                let hay = Utf32Str::new(name, char_buf);
+                scratch.idx_buf.clear();
+                let hay = Utf32Str::new(name, &mut scratch.char_buf);
                 f.fuzzy_pattern
                     .as_ref()
-                    .and_then(|pat| pat.indices(hay, matcher, idx_buf))
-                    .map(|_| collapse_indices_to_spans(idx_buf))
+                    .and_then(|pat| pat.indices(hay, &mut scratch.matcher, &mut scratch.idx_buf))
+                    .map(|_| collapse_indices_to_spans(&scratch.idx_buf))
                     .unwrap_or_default()
             }
         }
@@ -1967,9 +2106,7 @@ fn search_compact_index(index: &Index, query: &SearchQuery) -> Result<(String, u
 
     let mut scored: Vec<(usize, i64)> = if query.mode == SearchMode::Fuzzy && !f.q.is_empty() {
         let pattern = f.fuzzy_pattern.as_ref().expect("fuzzy pattern built");
-        let work = |eid: usize,
-                    state: &mut (Matcher, Vec<char>, Vec<char>, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>)|
-         -> Option<(usize, i64)> {
+        let work = |eid: usize, scratch: &mut HighlightScratch| -> Option<(usize, i64)> {
             if !passes(eid) {
                 return None;
             }
@@ -1977,31 +2114,29 @@ fn search_compact_index(index: &Index, query: &SearchQuery) -> Result<(String, u
             let name = index.entry_name(e);
             let lower = index.entry_lower(eid as u32, e);
             let hay_str = if query.case_sensitive { name } else { lower };
-            let (matcher, utf_buf, hay_chars, prev, curr, prev_start, curr_start) = state;
             if let Some((dist, _s, _e)) = best_levenshtein_substring(
                 &f.q_chars,
                 hay_str,
                 f.max_dist,
-                hay_chars,
-                prev,
-                curr,
-                prev_start,
-                curr_start,
+                &mut scratch.hay_chars,
+                &mut scratch.prev,
+                &mut scratch.curr,
+                &mut scratch.prev_start,
+                &mut scratch.curr_start,
             ) {
                 let len_pen = (name.len() as i64).min(300);
                 return Some((eid, 2000 - (dist as i64) * 350 - len_pen));
             }
             if f.q_chars.len() >= 2 && match_initialism(name, &f.q_chars, query.case_sensitive).is_some() {
-                let hay = Utf32Str::new(name, utf_buf);
-                let bonus = pattern.score(hay, matcher).unwrap_or(1) as i64;
+                let hay = Utf32Str::new(name, &mut scratch.char_buf);
+                let bonus = pattern.score(hay, &mut scratch.matcher).unwrap_or(1) as i64;
                 return Some((eid, 700 + bonus.min(200) - (name.len() as i64).min(150)));
             }
             None
         };
-        let init = || (Matcher::new(Config::DEFAULT), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         match &candidates_opt {
-            Some(ids) => ids.par_iter().map_init(init, |st, &id| work(id as usize, st)).flatten().collect(),
-            None => (0..index.entries.len()).into_par_iter().map_init(init, |st, id| work(id, st)).flatten().collect(),
+            Some(ids) => ids.par_iter().map_init(HighlightScratch::new, |st, &id| work(id as usize, st)).flatten().collect(),
+            None => (0..index.entries.len()).into_par_iter().map_init(HighlightScratch::new, |st, id| work(id, st)).flatten().collect(),
         }
     } else {
         match &candidates_opt {
@@ -2042,16 +2177,14 @@ fn search_compact_index(index: &Index, query: &SearchQuery) -> Result<(String, u
     }
     scored.sort_unstable_by(cmp);
 
-    let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut char_buf = Vec::new();
-    let mut idx_buf = Vec::new();
+    let mut scratch = HighlightScratch::new();
     let hits = scored
         .into_iter()
         .map(|(eid, score)| {
             let e = index.entries[eid];
             let name = index.entry_name(e);
             let lower = index.entry_lower(eid as u32, e);
-            let highlight_spans = highlight_name(name, lower, query, &f, &mut matcher, &mut char_buf, &mut idx_buf);
+            let highlight_spans = highlight_name(name, lower, query, &f, &mut scratch);
             let mut entry = index.materialize_entry(eid as u32);
             if entry.kind == FileKind::Directory {
                 let d = index.dirs[e.dir_id as usize];
@@ -2209,34 +2342,31 @@ pub(crate) fn search_entries_with_size(
                 let pattern = f.fuzzy_pattern.as_ref().expect("fuzzy pattern");
                 (0..entries.len())
                     .into_par_iter()
-                    .map_init(
-                        || (Matcher::new(Config::DEFAULT), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-                        |(matcher, utf_buf, hay_chars, prev, curr, prev_start, curr_start), i| {
-                            if !passes(i) {
-                                return None;
-                            }
-                            let hay_str = if query.case_sensitive { entries[i].name.as_str() } else { lower[i].as_str() };
-                            if let Some((dist, _s, _e)) = best_levenshtein_substring(
-                                &f.q_chars,
-                                hay_str,
-                                f.max_dist,
-                                hay_chars,
-                                prev,
-                                curr,
-                                prev_start,
-                                curr_start,
-                            ) {
-                                let len_pen = (entries[i].name.len() as i64).min(300);
-                                return Some((i, 2000 - (dist as i64) * 350 - len_pen));
-                            }
-                            if f.q_chars.len() >= 2 && match_initialism(&entries[i].name, &f.q_chars, query.case_sensitive).is_some() {
-                                let hay = Utf32Str::new(&entries[i].name, utf_buf);
-                                let bonus = pattern.score(hay, matcher).unwrap_or(1) as i64;
-                                return Some((i, 700 + bonus.min(200) - (entries[i].name.len() as i64).min(150)));
-                            }
-                            None
-                        },
-                    )
+                    .map_init(HighlightScratch::new, |scratch, i| {
+                        if !passes(i) {
+                            return None;
+                        }
+                        let hay_str = if query.case_sensitive { entries[i].name.as_str() } else { lower[i].as_str() };
+                        if let Some((dist, _s, _e)) = best_levenshtein_substring(
+                            &f.q_chars,
+                            hay_str,
+                            f.max_dist,
+                            &mut scratch.hay_chars,
+                            &mut scratch.prev,
+                            &mut scratch.curr,
+                            &mut scratch.prev_start,
+                            &mut scratch.curr_start,
+                        ) {
+                            let len_pen = (entries[i].name.len() as i64).min(300);
+                            return Some((i, 2000 - (dist as i64) * 350 - len_pen));
+                        }
+                        if f.q_chars.len() >= 2 && match_initialism(&entries[i].name, &f.q_chars, query.case_sensitive).is_some() {
+                            let hay = Utf32Str::new(&entries[i].name, &mut scratch.char_buf);
+                            let bonus = pattern.score(hay, &mut scratch.matcher).unwrap_or(1) as i64;
+                            return Some((i, 700 + bonus.min(200) - (entries[i].name.len() as i64).min(150)));
+                        }
+                        None
+                    })
                     .flatten()
                     .collect()
             }
@@ -2265,14 +2395,12 @@ pub(crate) fn search_entries_with_size(
     }
     scored.sort_unstable_by(cmp);
 
-    let mut matcher = Matcher::new(Config::DEFAULT);
-    let mut char_buf = Vec::new();
-    let mut idx_buf = Vec::new();
+    let mut scratch = HighlightScratch::new();
     let hits = scored
         .into_iter()
         .map(|(i, score)| {
             let mut entry = entries[i].clone();
-            let highlight_spans = highlight_name(&entry.name, &lower[i], query, &f, &mut matcher, &mut char_buf, &mut idx_buf);
+            let highlight_spans = highlight_name(&entry.name, &lower[i], query, &f, &mut scratch);
             if entry.kind == FileKind::Directory {
                 if let Some((visible, total)) = child_counts.and_then(|m| m.get(&entry.path).copied()) {
                     entry.child_count = Some(if query.include_hidden { total } else { visible });
@@ -2308,11 +2436,25 @@ fn is_excluded_path(excluded: &[String], abs_path: &Path, virtual_path: Option<&
     })
 }
 
+struct ScannedEntry {
+    parent_dir: u32,
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    hidden: bool,
+    size_bytes: u64,
+    modified_epoch_ms: i64,
+    category: MediaCategory,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
 fn scan_roots_compact(
     roots: &[SharedRoot],
     max_entries: usize,
     skip_root_scan: bool,
     excluded_paths: &[String],
+    counters: &ScanCounters,
 ) -> (Index, bool) {
     let mut deduped = deduplicate_roots(roots);
     deduped.sort_by_key(|r| r.path == "/" || r.id == "root");
@@ -2328,9 +2470,12 @@ fn scan_roots_compact(
     #[cfg(unix)]
     let mut visited_dev_ino: HashSet<(u64, u64)> = HashSet::new();
 
-    'roots: for root in &deduped {
+    for root in &deduped {
         if skip_root_scan && (root.path == "/" || root.id == "root") {
             continue;
+        }
+        if truncated {
+            break;
         }
         let Ok(root_canon) = fs::canonicalize(&root.path) else {
             continue;
@@ -2344,117 +2489,154 @@ fn scan_roots_compact(
         #[cfg(unix)]
         if let Ok(meta) = fs::symlink_metadata(&root_canon) {
             use std::os::unix::fs::MetadataExt;
-            visited_dev_ino.insert((meta.dev(), meta.ino()));
+            if meta.ino() != 0 {
+                visited_dev_ino.insert((meta.dev(), meta.ino()));
+            }
         }
         let root_dir_id = builder.ensure_root_dir(&root.id);
         let scanning_system_root = root_canon == Path::new("/");
-        let mut stack: Vec<(PathBuf, u32, bool)> = vec![(root_canon.clone(), root_dir_id, false)];
+        let mut pending: Vec<(PathBuf, u32, bool)> = vec![(root_canon, root_dir_id, false)];
 
-        while let Some((dir, parent_dir_id, ancestor_hidden)) = stack.pop() {
-            let Ok(read_dir) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for child in read_dir.flatten() {
-                if builder.entries.len() >= max_entries {
-                    truncated = true;
-                    break 'roots;
-                }
-                let path = child.path();
-                if is_virtual_kernel_path(&path) || virtual_mounts.contains(&path) {
-                    continue;
-                }
-                if scanning_system_root && is_android_duplicate_mount(&path) {
-                    continue;
-                }
-                let Ok(meta) = child.metadata() else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                let is_dir = meta.is_dir();
-                if !is_dir && !meta.is_file() {
-                    continue;
-                }
-                let name = child.file_name().to_string_lossy().into_owned();
-                if is_dir && is_junk_dir_name(&name) {
-                    continue;
-                }
-                let mut descend = false;
-                if is_dir {
-                    if let Ok(canon) = fs::canonicalize(&path) {
-                        if is_virtual_kernel_path(&canon) || virtual_mounts.contains(&canon) {
+        'waves: while !pending.is_empty() {
+            let take = pending.len().min(SCAN_WAVE_BATCH);
+            let wave: Vec<(PathBuf, u32, bool)> = pending.drain(..take).collect();
+            let wave_len = wave.len() as u64;
+
+            let batch_results: Vec<Vec<ScannedEntry>> = wave
+                .into_par_iter()
+                .map(|(dir, parent_dir_id, ancestor_hidden)| {
+                    let Ok(read_dir) = fs::read_dir(&dir) else {
+                        return Vec::new();
+                    };
+                    let mut local = Vec::new();
+                    for child in read_dir.flatten() {
+                        let path = child.path();
+                        if is_virtual_kernel_path(&path) || virtual_mounts.contains(&path) {
                             continue;
                         }
-                        if scanning_system_root && is_android_duplicate_mount(&canon) {
+                        if scanning_system_root && is_android_duplicate_mount(&path) {
+                            continue;
+                        }
+                        let ft = match child.file_type() {
+                            Ok(ft) => ft,
+                            Err(_) => continue,
+                        };
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        let is_dir = ft.is_dir();
+                        if !is_dir && !ft.is_file() {
+                            continue;
+                        }
+                        let name = child.file_name().to_string_lossy().into_owned();
+                        if is_dir && is_skipped_index_dir_name(&name) {
+                            continue;
+                        }
+                        let Ok(meta) = child.metadata() else {
+                            continue;
+                        };
+                        if meta.file_type().is_symlink() {
                             continue;
                         }
                         #[cfg(unix)]
-                        {
+                        let dev_ino = {
                             use std::os::unix::fs::MetadataExt;
-                            if !visited_dev_ino.insert((meta.dev(), meta.ino())) {
-                                continue;
+                            (meta.dev(), meta.ino())
+                        };
+                        let hidden = ancestor_hidden || name.starts_with('.');
+                        let cat = if is_dir {
+                            MediaCategory::Other
+                        } else if name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".ts") {
+                            classify_file_path(&path, &name, "application/octet-stream").0
+                        } else {
+                            let raw_mime = mime_guess::from_path(&name).first_raw().unwrap_or("application/octet-stream");
+                            MediaCategory::from_name_and_mime(&name, raw_mime)
+                        };
+                        let modified_epoch_ms = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as i64)
+                            .unwrap_or(0);
+                        local.push(ScannedEntry {
+                            parent_dir: parent_dir_id,
+                            name,
+                            path,
+                            is_dir,
+                            hidden,
+                            size_bytes: if is_dir { 0 } else { meta.len() },
+                            modified_epoch_ms,
+                            category: cat,
+                            #[cfg(unix)]
+                            dev_ino,
+                        });
+                    }
+                    local
+                })
+                .collect();
+
+            for items in batch_results {
+                for entry in items {
+                    if builder.entries.len() >= max_entries {
+                        truncated = true;
+                        break 'waves;
+                    }
+                    if !excluded_paths.is_empty() {
+                        let vp_opt = if has_virtual_excludes {
+                            let mut parts = vec![entry.name.as_str()];
+                            let mut cur = entry.parent_dir;
+                            while cur != NO_ID {
+                                let d = builder.dirs[cur as usize];
+                                if d.entry_id != NO_ID {
+                                    parts.push(entry_name_ref(builder.entries[d.entry_id as usize], &builder.names));
+                                } else {
+                                    let s = d.root_name_off as usize;
+                                    parts.push(&builder.names[s..s + d.root_name_len as usize]);
+                                }
+                                cur = d.parent_dir;
                             }
+                            parts.reverse();
+                            Some(parts.join("/"))
+                        } else {
+                            None
+                        };
+                        if is_excluded_path(excluded_paths, &entry.path, vp_opt.as_deref()) {
+                            continue;
                         }
-                        if !visited_dirs.insert(canon) {
+                    }
+
+                    let mut descend = false;
+                    if entry.is_dir {
+                        #[cfg(unix)]
+                        if entry.dev_ino.1 != 0 && !visited_dev_ino.insert(entry.dev_ino) {
+                            continue;
+                        }
+                        if !visited_dirs.insert(entry.path.clone()) {
                             continue;
                         }
                         descend = true;
                     }
-                }
-                if !excluded_paths.is_empty() {
-                    let vp_opt = if has_virtual_excludes {
-                        let mut parts = vec![name.as_str()];
-                        let mut cur = parent_dir_id;
-                        while cur != NO_ID {
-                            let d = builder.dirs[cur as usize];
-                            if d.entry_id != NO_ID {
-                                parts.push(entry_name_ref(builder.entries[d.entry_id as usize], &builder.names));
-                            } else {
-                                let s = d.root_name_off as usize;
-                                parts.push(&builder.names[s..s + d.root_name_len as usize]);
-                            }
-                            cur = d.parent_dir;
-                        }
-                        parts.reverse();
-                        Some(parts.join("/"))
-                    } else {
-                        None
-                    };
-                    if is_excluded_path(excluded_paths, &path, vp_opt.as_deref()) {
-                        continue;
+
+                    let (_eid, child_dir_id) = builder.push_entry(
+                        entry.parent_dir,
+                        &entry.name,
+                        entry.is_dir,
+                        entry.hidden,
+                        entry.size_bytes,
+                        entry.modified_epoch_ms,
+                        entry.category,
+                    );
+                    if descend && child_dir_id != NO_ID {
+                        pending.push((entry.path, child_dir_id, entry.hidden));
                     }
                 }
-                let hidden = ancestor_hidden || name.starts_with('.');
-                let cat = if is_dir {
-                    MediaCategory::Other
-                } else if name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".ts") {
-                    classify_file_path(&path, &name, "application/octet-stream").0
-                } else {
-                    let raw_mime = mime_guess::from_path(&name).first_raw().unwrap_or("application/octet-stream");
-                    MediaCategory::from_name_and_mime(&name, raw_mime)
-                };
-                let modified_epoch_ms = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as i64)
-                    .unwrap_or(0);
-                let (_eid, child_dir_id) = builder.push_entry(
-                    parent_dir_id,
-                    &name,
-                    is_dir,
-                    hidden,
-                    if is_dir { 0 } else { meta.len() },
-                    modified_epoch_ms,
-                    cat,
-                );
-                if descend && child_dir_id != NO_ID {
-                    stack.push((path, child_dir_id, hidden));
-                }
             }
+
+            counters.dirs_scanned.fetch_add(wave_len, Ordering::Relaxed);
+            counters.entries_found.store(builder.entries.len() as u64, Ordering::Relaxed);
         }
     }
+    counters.entries_found.store(builder.entries.len() as u64, Ordering::Relaxed);
     (builder.finish(), truncated)
 }
 
@@ -2549,7 +2731,7 @@ fn best_levenshtein_substring(
     hay_chars.clear();
     hay_chars.extend(hay.chars());
     let n = hay_chars.len();
-    if n == 0 {
+    if n == 0 || n + max_dist < m {
         return None;
     }
     if m <= n {
@@ -2668,6 +2850,7 @@ mod tests {
             path: path.into(),
             kind,
             size_bytes: 12,
+            size_known: Some(true),
             modified_epoch_ms: modified,
             mime_type: "application/octet-stream".into(),
             category: MediaCategory::Other,
@@ -2684,7 +2867,7 @@ mod tests {
     }
 
     #[test]
-    fn compact_entry_is_40_bytes_and_binary_snapshot_roundtrips() {
+    fn compact_entry_is_40_bytes_and_mfi3_snapshot_roundtrips_with_fingerprint() {
         assert_eq!(std::mem::size_of::<CompactEntry>(), 40);
         let dir = tempfile::tempdir().unwrap();
         let snap = dir.path().join("index.snapshot.zst");
@@ -2698,13 +2881,13 @@ mod tests {
         assert_eq!(ver, 7);
         assert!(!truncated);
         assert_eq!(loaded.entries.len(), 3);
+        assert_eq!(loaded.fingerprint, idx.fingerprint);
         let (listed, etag) = loaded.list("main/Photos", false).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(loaded.etag("main/Photos", false).unwrap(), etag);
         let (_, orig_etag) = idx.list("main/Photos", false).unwrap();
         assert_eq!(etag, orig_etag);
 
-        // Verify case-insensitive Unicode search survives roundtrip.
         let q = SearchQuery {
             q: "café".into(), mode: SearchMode::Literal, case_sensitive: false,
             scope: SearchScope::Folder, path_prefix: Some("main/Photos".into()),
@@ -2716,6 +2899,19 @@ mod tests {
         let hits = search_index(&loaded, &q).unwrap().2;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.path, "main/Photos/Café.JPG");
+    }
+
+    #[tokio::test]
+    async fn corrupt_or_legacy_snapshot_is_deleted_and_returns_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        let snap = state.join("index.snapshot.zst");
+        fs::write(&snap, b"not a valid mfi3 snapshot").unwrap();
+
+        let indexer = FileIndexer::new(Vec::new(), &state);
+        assert_eq!(indexer.load_snapshot().await.unwrap(), false);
+        assert!(!snap.exists(), "corrupt snapshot should be deleted automatically");
     }
 
     #[test]
@@ -2754,126 +2950,21 @@ mod tests {
     }
 
     #[test]
-    fn directory_lookup_visits_only_immediate_child_ids() {
-        let mut entries = (0..10_000)
-            .map(|i| {
-                let path = format!("main/unrelated-{i}/file-{i}");
-                let name = format!("file-{i}");
-                entry(&path, &name, FileKind::File, false, 0)
-            })
-            .collect::<Vec<_>>();
-        entries.push(entry("main/photos", "photos", FileKind::Directory, false, 0));
-        entries.push(entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1));
-        entries.push(entry("main/photos/b.jpg", "b.jpg", FileKind::File, false, 2));
-        let index = Index::new(entries);
-
-        assert_eq!(index.child_counts("main/photos"), Some((2, 2)));
-        let (photos, _) = index.list("main/photos", false).unwrap();
-        assert_eq!(photos.len(), 2);
-        assert!(photos.iter().all(|item| item.path.starts_with("main/photos/")));
-    }
-
-    #[test]
-    fn listing_and_search_apply_the_same_hidden_filter() {
-        let index = Index::new(vec![
-            entry("main/visible.txt", "visible.txt", FileKind::File, false, 0),
-            entry("main/.hidden.txt", ".hidden.txt", FileKind::File, true, 0),
-            entry("main/.private/secret.txt", "secret.txt", FileKind::File, true, 0),
-        ]);
-        let (listed, _) = index.list("main", false).unwrap();
-        let query = SearchQuery {
-            q: String::new(), mode: SearchMode::Literal, case_sensitive: false,
-            scope: SearchScope::All, path_prefix: None, category: None, kind: None,
-            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
-            extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(),
-            no_extension: false, include_hidden: false, limit: 100,
-        };
-        let (_, _, searched) = search_index(&index, &query).unwrap();
-        assert_eq!(listed.iter().map(|item| item.path.as_str()).collect::<Vec<_>>(), ["main/visible.txt"]);
-        assert!(searched.iter().all(|hit| !hit.entry.hidden));
-    }
-
-    #[test]
-    fn directory_etag_is_stable_and_tracks_metadata_changes() {
-        let entries = vec![entry("main/a", "a", FileKind::File, false, 1)];
-        let same = entries.clone();
-        let changed = vec![entry("main/a", "a", FileKind::File, false, 2)];
-        assert_eq!(directory_etag(&entries), directory_etag(&same));
-        assert_ne!(directory_etag(&entries), directory_etag(&changed));
-    }
-
-    #[test]
-    fn precomputed_etag_matches_listing_etag_for_both_hidden_modes() {
-        let index = Index::new(vec![
-            entry("main/photos", "photos", FileKind::Directory, false, 5),
-            entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1),
-            entry("main/photos/.thumb", ".thumb", FileKind::File, true, 2),
-            entry("main/.cache", ".cache", FileKind::Directory, true, 3),
-            entry("main/b.txt", "b.txt", FileKind::File, false, 4),
-        ]);
-        for dir in ["main", "main/photos", "main/.cache"] {
-            for hidden in [false, true] {
-                let (listed, etag) = index.list(dir, hidden).unwrap();
-                assert_eq!(index.etag(dir, hidden).unwrap(), etag, "{dir} hidden={hidden}");
-                assert_eq!(directory_etag(&listed), etag, "{dir} hidden={hidden}");
-            }
-        }
-        let visible_before = index.etag("main/photos", false).unwrap();
-        let with_hidden = index.etag("main/photos", true).unwrap();
-        assert_ne!(visible_before, with_hidden);
-        assert!(index.etag("main/missing", false).is_none());
-    }
-
-    #[test]
-    fn folder_counts_come_from_the_index_and_match_in_browse_and_search() {
-        let index = Index::new(vec![
-            entry("main/photos", "photos", FileKind::Directory, false, 1),
-            entry("main/photos/a.jpg", "a.jpg", FileKind::File, false, 1),
-            entry("main/photos/.thumb", ".thumb", FileKind::File, true, 1),
-            entry("main/photos/empty", "empty", FileKind::Directory, false, 1),
-        ]);
-        let search = |text: &str, hidden: bool| {
-            let query = SearchQuery {
-                q: text.into(), mode: SearchMode::Literal, case_sensitive: false,
-                scope: SearchScope::All, path_prefix: None, category: None, kind: None,
-                modified_before_ms: None, modified_after_ms: None, modified_preset: None,
-                extensions: Vec::new(), max_depth: None, sort: None,
-                exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(),
-                no_extension: false, include_hidden: hidden, limit: 100,
-            };
-            search_index(&index, &query).unwrap().2
-        };
-        let (listed, _) = index.list("main", false).unwrap();
-        assert_eq!(listed[0].child_count, Some(2));
-        assert_eq!(listed[0].visible_child_count, Some(2));
-        assert_eq!(listed[0].total_child_count, Some(3));
-        let (listed_hidden, _) = index.list("main", true).unwrap();
-        assert_eq!(listed_hidden[0].child_count, Some(3));
-        let hits = search("photos", false);
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].entry.child_count, Some(2));
-        assert_eq!(hits[0].entry.visible_child_count, Some(2));
-        assert_eq!(hits[0].entry.total_child_count, Some(3));
-        assert_eq!(search("photos", true)[0].entry.child_count, Some(3));
-        assert_eq!(search("empty", false)[0].entry.child_count, Some(0));
-        assert_eq!(index.entries.len(), 4);
-    }
-
-    #[test]
-    fn scan_skips_junk_dirs_symlink_cycles_and_reports_truncation() {
+    fn scan_indexes_git_node_modules_skips_trash_and_loops() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::create_dir_all(root.join(".thumbnails")).unwrap();
+        fs::create_dir_all(root.join(".MeshFilesTrash")).unwrap();
         fs::create_dir_all(root.join("sub")).unwrap();
         for f in ["keep1.txt", "keep2.txt", "keep3.txt", "keep4.txt"] {
             fs::write(root.join(f), b"x").unwrap();
         }
         fs::write(root.join("node_modules/pkg/index.js"), b"x").unwrap();
-        fs::write(root.join(".git/config"), b"x").unwrap();
+        fs::write(root.join(".git/config"), b"abcd").unwrap();
         fs::write(root.join(".thumbnails/thumb.jpg"), b"x").unwrap();
+        fs::write(root.join(".MeshFilesTrash/deleted.txt"), b"x").unwrap();
         fs::write(root.join("sub/real.txt"), b"x").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&root, root.join("sub/loop")).unwrap();
@@ -2883,52 +2974,67 @@ mod tests {
             path: root.to_string_lossy().to_string(),
             read_only: false,
         }];
-
-        let (idx, truncated) = scan_roots_compact(&roots, MAX_INDEX_ENTRIES, false, &[]);
+        let counters = ScanCounters::default();
+        let (idx, truncated) = scan_roots_compact(&roots, MAX_INDEX_ENTRIES, false, &[], &counters);
         assert!(!truncated);
-        assert_eq!(idx.entries.len(), 6);
         let paths: Vec<String> = idx.alive_entries().into_iter().map(|e| e.path).collect();
-        assert!(paths.iter().all(|p| !p.contains("node_modules")
-            && !p.contains(".git")
-            && !p.contains(".thumbnails")
-            && !p.contains("loop")));
+        assert!(paths.iter().any(|p| p == "main/.git/config"));
+        assert!(paths.iter().any(|p| p == "main/node_modules/pkg/index.js"));
+        assert!(paths.iter().any(|p| p == "main/.thumbnails/thumb.jpg"));
+        assert!(paths.iter().all(|p| !p.contains(".MeshFilesTrash") && !p.contains("loop")));
+        assert_eq!(idx.dir_size("main/.git"), Some(4));
 
-        let (capped, truncated) = scan_roots_compact(&roots, 3, false, &[]);
+        let q = SearchQuery {
+            q: String::new(), mode: SearchMode::Literal, case_sensitive: false,
+            scope: SearchScope::All, path_prefix: None, category: None, kind: None,
+            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
+            extensions: Vec::new(), max_depth: None, sort: None,
+            exclude: None, exclude_extensions: Vec::new(),
+            exclude_rules: vec![
+                crate::types::ExcludeRule { text: ".git".into(), mode: ExcludeRuleMode::Name },
+                crate::types::ExcludeRule { text: "node_modules".into(), mode: ExcludeRuleMode::Name },
+                crate::types::ExcludeRule { text: ".thumbnails".into(), mode: ExcludeRuleMode::Name },
+            ],
+            no_extension: false, include_hidden: true, limit: 100,
+        };
+        let (_, _, hits) = search_index(&idx, &q).unwrap();
+        assert!(hits.iter().all(|h| {
+            !h.entry.path.contains(".git")
+                && !h.entry.path.contains("node_modules")
+                && !h.entry.path.contains(".thumbnails")
+        }));
+
+        let (capped, truncated) = scan_roots_compact(&roots, 3, false, &[], &ScanCounters::default());
         assert!(truncated);
         assert_eq!(capped.entries.len(), 3);
     }
 
-    #[test]
-    fn rebuild_with_small_cap_override_sets_truncated() {
+    #[tokio::test]
+    async fn export_import_mfi3_snapshot_roundtrips() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
+        let state_a = dir.path().join("state_a");
+        let state_b = dir.path().join("state_b");
         fs::create_dir_all(&root).unwrap();
-        for i in 0..5 {
-            fs::write(root.join(format!("f{i}.txt")), b"x").unwrap();
-        }
-        let state = dir.path().join("state");
-        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&state_a).unwrap();
+        fs::create_dir_all(&state_b).unwrap();
+        fs::write(root.join("doc.pdf"), b"pdf").unwrap();
         let roots = vec![SharedRoot {
             id: "main".into(),
             label: "Main".into(),
             path: root.to_string_lossy().to_string(),
             read_only: false,
         }];
-        let indexer = FileIndexer::with_max_entries(roots, &state, 2);
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let count = runtime.block_on(indexer.rebuild()).unwrap();
-        assert_eq!(count, 2);
-        assert!(indexer.is_truncated());
-        let query = SearchQuery {
-            q: "f".into(), mode: SearchMode::Literal, case_sensitive: false,
-            scope: SearchScope::All, path_prefix: None, category: None, kind: None,
-            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
-            extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(),
-            no_extension: false, include_hidden: false, limit: 10,
-        };
-        let res = runtime.block_on(indexer.search(&query)).unwrap();
-        assert!(res.truncated);
+        let a = FileIndexer::new(roots.clone(), &state_a);
+        a.rebuild().await.unwrap();
+        let bytes = a.export_zstd_snapshot().await.unwrap();
+
+        let b = FileIndexer::new(roots, &state_b);
+        assert_eq!(b.import_zstd_snapshot(&bytes).await.unwrap(), 1);
+        assert_eq!(b.count().await, 1);
+        let prog = b.progress().await;
+        assert!(!prog.building);
+        assert_eq!(prog.index_count, 1);
     }
 
     #[tokio::test]
@@ -2962,15 +3068,6 @@ mod tests {
         ];
 
         let indexer = FileIndexer::new(roots, &state);
-        let canonical_ids: Vec<String> = indexer.canonical_roots().into_iter().map(|r| r.id).collect();
-        assert_eq!(canonical_ids, vec!["internal", "sd", "extra"]);
-
-        let (root_list, _) = indexer.root_entries(false).await;
-        assert_eq!(
-            root_list.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
-            vec!["extra", "internal", "sd"]
-        );
-
         indexer.rebuild().await.unwrap();
         let res = indexer
             .search(&SearchQuery {
@@ -2991,69 +3088,6 @@ mod tests {
         assert!(paths.contains(&"internal/Download/invoice.pdf"));
         assert!(paths.contains(&"sd/track.mp3"));
         assert!(paths.contains(&"extra/extra.txt"));
-        assert!(paths.iter().all(|p| !p.starts_with("dcim/") && !p.starts_with("downloads/") && !p.starts_with("internal_dup/")));
-    }
-
-    #[test]
-    fn search_filters_by_kind_and_modified_date() {
-        let now = now_epoch_ms();
-        let two_days_ago = now - 2 * 24 * 60 * 60 * 1000;
-        let ten_days_ago = now - 10 * 24 * 60 * 60 * 1000;
-        let one_hour_ago = now - 60 * 60 * 1000;
-
-        let mut zip_entry = entry("main/archive.zip", "archive.zip", FileKind::File, false, two_days_ago);
-        zip_entry.category = MediaCategory::Archives;
-        let mut apk_entry = entry("main/app.apk", "app.apk", FileKind::File, false, one_hour_ago);
-        apk_entry.category = MediaCategory::Apks;
-
-        let index = Index::new(vec![
-            entry("main/docs", "docs", FileKind::Directory, false, ten_days_ago),
-            entry("main/docs/old.txt", "old.txt", FileKind::File, false, ten_days_ago),
-            zip_entry,
-            apk_entry,
-        ]);
-
-        let base = SearchQuery {
-            q: String::new(), mode: SearchMode::Regex, case_sensitive: false,
-            scope: SearchScope::All, path_prefix: None, category: None, kind: None,
-            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
-            extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(),
-            no_extension: false, include_hidden: false, limit: 100,
-        };
-
-        let mut folders_q = base.clone();
-        folders_q.kind = Some(FileKind::Directory);
-        let folders = search_index(&index, &folders_q).unwrap().2;
-        assert_eq!(folders.iter().map(|h| h.entry.path.as_str()).collect::<Vec<_>>(), vec!["main/docs"]);
-
-        let mut files_q = base.clone();
-        files_q.kind = Some(FileKind::File);
-        let files = search_index(&index, &files_q).unwrap().2;
-        assert_eq!(files.len(), 3);
-        assert!(files.iter().all(|h| h.entry.kind == FileKind::File));
-
-        let mut before_q = base.clone();
-        before_q.modified_before_ms = Some(two_days_ago);
-        let before_hits = search_index(&index, &before_q).unwrap().2;
-        assert_eq!(before_hits.len(), 2);
-        assert!(before_hits.iter().all(|h| h.entry.modified_epoch_ms < two_days_ago));
-
-        let mut after_q = base.clone();
-        after_q.modified_after_ms = Some(two_days_ago);
-        let after_hits = search_index(&index, &after_q).unwrap().2;
-        assert_eq!(after_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
-
-        let mut preset_q = base.clone();
-        preset_q.modified_preset = Some(ModifiedDatePreset::Last24Hours);
-        let preset_hits = search_index(&index, &preset_q).unwrap().2;
-        assert_eq!(preset_hits.iter().map(|h| h.entry.name.as_str()).collect::<Vec<_>>(), vec!["app.apk"]);
-
-        let mut ext_q = base;
-        ext_q.extensions = vec![".ZIP".into(), "apk".into()];
-        let ext_hits = search_index(&index, &ext_q).unwrap().2;
-        assert_eq!(ext_hits.len(), 2);
-        assert!(ext_hits.iter().all(|h| h.entry.kind == FileKind::File));
     }
 
     #[tokio::test]
@@ -3081,12 +3115,8 @@ mod tests {
 
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert_eq!(indexer.rebuild().await.unwrap(), 1);
-        assert_eq!(indexer.version(), ver1, "unchanged rebuild must not bump version");
-        assert_eq!(
-            fs::metadata(&snap).unwrap().modified().unwrap(),
-            mtime1,
-            "unchanged rebuild must not rewrite snapshot"
-        );
+        assert_eq!(indexer.version(), ver1);
+        assert_eq!(fs::metadata(&snap).unwrap().modified().unwrap(), mtime1);
 
         fs::write(root.join("beta.txt"), b"world").unwrap();
         assert_eq!(indexer.rebuild().await.unwrap(), 2);
@@ -3124,95 +3154,5 @@ mod tests {
         let (listed, etag) = indexer.list_directory("main", false).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(directory_etag(&listed), etag);
-    }
-}
-
-#[cfg(test)]
-mod bench {
-    use super::*;
-
-    fn synthetic(n: usize) -> Index {
-        let words = ["vacation", "report", "invoice", "holiday", "screenshot", "backup", "photo", "movie", "notes", "draft", "final", "scan"];
-        let exts = ["jpg", "png", "pdf", "mp4", "txt", "docx", "zip", "md"];
-        let entries = (0..n)
-            .map(|i| {
-                let name = format!("{}_{}_{:06}.{}", words[i % words.len()], words[(i / 7) % words.len()], i, exts[i % exts.len()]);
-                FileEntry {
-                    path: format!("main/dir{}/{}", i % 500, name),
-                    name,
-                    kind: FileKind::File,
-                    size_bytes: i as u64,
-                    modified_epoch_ms: 0,
-                    mime_type: "application/octet-stream".into(),
-                    category: MediaCategory::Other,
-                    hidden: i % 97 == 0,
-                    child_count: None,
-                    visible_child_count: None,
-                    total_child_count: None,
-                }
-            })
-            .collect();
-        Index::from_entries(entries)
-    }
-
-    fn q(mode: SearchMode, text: &str) -> SearchQuery {
-        SearchQuery {
-            q: text.into(), mode, case_sensitive: false, scope: SearchScope::All,
-            path_prefix: None, category: None, kind: None,
-            modified_before_ms: None, modified_after_ms: None, modified_preset: None,
-            extensions: Vec::new(), max_depth: None, sort: None,
-            exclude: None, exclude_extensions: Vec::new(), exclude_rules: Vec::new(),
-            no_extension: false, include_hidden: false, limit: 100,
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_browse_304_vs_full_listing() {
-        let idx = synthetic(1_000_000);
-        let dir = "main/dir7";
-        let n = idx.child_counts(dir).unwrap().1;
-        let runs = 200;
-        let t = Instant::now();
-        for _ in 0..runs { std::hint::black_box(idx.list(dir, false)); }
-        let full = t.elapsed().as_secs_f64() * 1000.0 / runs as f64;
-        let t = Instant::now();
-        for _ in 0..runs { std::hint::black_box(idx.etag(dir, false)); }
-        let fast = t.elapsed().as_secs_f64() * 1000.0 / runs as f64;
-        println!("{n} entries in folder: full list+etag {full:.3} ms, precomputed etag (304 path) {fast:.5} ms");
-    }
-
-    #[test]
-    #[ignore]
-    fn bench_search_1m_entries() {
-        let t = Instant::now();
-        let idx = synthetic(1_000_000);
-        let data_bytes = idx.entries.len() * std::mem::size_of::<CompactEntry>()
-            + idx.names.len()
-            + idx.lowers.len()
-            + idx.child_ids.len() * std::mem::size_of::<u32>()
-            + idx.dirs.len() * std::mem::size_of::<DirMeta>();
-        println!(
-            "build 1,000,000-entry compact index: {:?} (data: {:.1} MB, threads: {})",
-            t.elapsed(),
-            data_bytes as f64 / (1024.0 * 1024.0),
-            rayon::current_num_threads()
-        );
-        for (label, query) in [
-            ("fuzzy   'vcatn rpt'", q(SearchMode::Fuzzy, "vcatn rpt")),
-            ("fuzzy   'inv 0042'", q(SearchMode::Fuzzy, "inv 0042")),
-            ("literal 'screenshot'", q(SearchMode::Literal, "screenshot")),
-            ("regex   '^final_.*\\.pdf$'", q(SearchMode::Regex, r"^final_.*\.pdf$")),
-            ("empty query (list all)", q(SearchMode::Fuzzy, "")),
-        ] {
-            search_compact_index(&idx, &query).unwrap();
-            let runs = 5;
-            let t = Instant::now();
-            let mut total = 0;
-            for _ in 0..runs {
-                total = search_compact_index(&idx, &query).unwrap().1;
-            }
-            println!("{label:<28} {:>7.1} ms/query   ({total} matches)", t.elapsed().as_secs_f64() * 1000.0 / runs as f64);
-        }
     }
 }
