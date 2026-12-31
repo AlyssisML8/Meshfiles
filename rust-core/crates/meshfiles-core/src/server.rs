@@ -471,7 +471,7 @@ async fn thumb_handler(
     }
     let cache_dir = Path::new(&state.config.state_dir).join("thumbnails");
     let cache_path = cache_dir.join(format!("{key_hash:016x}.webp"));
-    let bytes = if let Ok(bytes) = fs::read(&cache_path) {
+    let bytes = if let Ok(bytes) = tokio::fs::read(&cache_path).await {
         bytes
     } else {
         let source = fs_path.clone();
@@ -491,10 +491,17 @@ async fn thumb_handler(
         let Ok(Ok(bytes)) = generated else {
             return api_err(StatusCode::UNPROCESSABLE_ENTITY, "thumbnail_error", "thumbnail could not be generated");
         };
-        let _ = fs::create_dir_all(&cache_dir);
-        let tmp = cache_path.with_extension("tmp");
-        let _ = fs::write(&tmp, &bytes).and_then(|_| fs::rename(&tmp, &cache_path));
-        trim_thumbnail_cache(&cache_dir, 48 * 1024 * 1024);
+        let bytes_for_disk = bytes.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static THUMB_WRITES: AtomicU64 = AtomicU64::new(0);
+            let _ = fs::create_dir_all(&cache_dir);
+            let tmp = cache_path.with_extension("tmp");
+            let _ = fs::write(&tmp, &bytes_for_disk).and_then(|_| fs::rename(&tmp, &cache_path));
+            if THUMB_WRITES.fetch_add(1, Ordering::Relaxed) % 32 == 0 {
+                trim_thumbnail_cache(&cache_dir, 48 * 1024 * 1024);
+            }
+        });
         bytes
     };
     let mut resp = Response::new(Body::from(bytes));

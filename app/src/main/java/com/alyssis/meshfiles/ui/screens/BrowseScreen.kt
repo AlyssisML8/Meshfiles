@@ -730,22 +730,26 @@ fun BrowseScreen(
                                 cacheTier = tier,
                                 selected = selected,
                                 highlighted = !selected && highlightedKey == item.key,
-                                thumbnailUrl = when {
-                                    item.isDirectory -> ""
-                                    state.isInArchive && item.category == MediaCategory.Videos -> ""
-                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
-                                    item.category == MediaCategory.Videos ||
-                                        item.category == MediaCategory.Audio ||
-                                        (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
-                                        resolveMediaUrl(item)
-                                    else -> ""
-                                },
-                                thumbnailHeaders = if (!item.isDirectory && (
-                                        item.category == MediaCategory.Images ||
+                                thumbnailUrl = remember(item.key, item.modifiedEpochMs, state.isInArchive) {
+                                    when {
+                                        item.isDirectory -> ""
+                                        state.isInArchive && item.category == MediaCategory.Videos -> ""
+                                        item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                         item.category == MediaCategory.Videos ||
-                                        item.category == MediaCategory.Audio
-                                    )
-                                ) resolveAuthHeaders(item) else emptyMap(),
+                                            item.category == MediaCategory.Audio ||
+                                            (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
+                                            resolveMediaUrl(item)
+                                        else -> ""
+                                    }
+                                },
+                                thumbnailHeaders = remember(item.nodeId, item.isDirectory, item.category) {
+                                    if (!item.isDirectory && (
+                                            item.category == MediaCategory.Images ||
+                                            item.category == MediaCategory.Videos ||
+                                            item.category == MediaCategory.Audio
+                                        )
+                                    ) resolveAuthHeaders(item) else emptyMap()
+                                },
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory && !state.isInArchive) onOpenFolder(item.nodeId, item.path)
@@ -834,22 +838,26 @@ fun BrowseScreen(
                                 highlighted = !selected && highlightedKey == item.key,
                                 compact = compactDensity,
                                 sortField = state.sortField,
-                                thumbnailUrl = when {
-                                    item.isDirectory -> ""
-                                    state.isInArchive && item.category == MediaCategory.Videos -> ""
-                                    item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
-                                    item.category == MediaCategory.Videos ||
-                                        item.category == MediaCategory.Audio ||
-                                        (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
-                                        resolveMediaUrl(item)
-                                    else -> ""
-                                },
-                                thumbnailHeaders = if (!item.isDirectory && (
-                                        item.category == MediaCategory.Images ||
+                                thumbnailUrl = remember(item.key, item.modifiedEpochMs, state.isInArchive) {
+                                    when {
+                                        item.isDirectory -> ""
+                                        state.isInArchive && item.category == MediaCategory.Videos -> ""
+                                        item.category == MediaCategory.Images -> resolveThumbnailUrl(item)
                                         item.category == MediaCategory.Videos ||
-                                        item.category == MediaCategory.Audio
-                                    )
-                                ) resolveAuthHeaders(item) else emptyMap(),
+                                            item.category == MediaCategory.Audio ||
+                                            (item.isLocal && (item.name.endsWith(".pdf", ignoreCase = true) || item.name.endsWith(".apk", ignoreCase = true))) ->
+                                            resolveMediaUrl(item)
+                                        else -> ""
+                                    }
+                                },
+                                thumbnailHeaders = remember(item.nodeId, item.isDirectory, item.category) {
+                                    if (!item.isDirectory && (
+                                            item.category == MediaCategory.Images ||
+                                            item.category == MediaCategory.Videos ||
+                                            item.category == MediaCategory.Audio
+                                        )
+                                    ) resolveAuthHeaders(item) else emptyMap()
+                                },
                                 onClick = {
                                     if (state.isSelecting) onToggleSelect(item)
                                     else if (item.isDirectory && !state.isInArchive) onOpenFolder(item.nodeId, item.path)

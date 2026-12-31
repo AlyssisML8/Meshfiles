@@ -641,6 +641,7 @@ impl Index {
         }
     }
 
+    #[allow(dead_code)]
     fn reconstruct_dir_path(&self, dir_id: u32) -> String {
         let mut parts: Vec<&str> = Vec::with_capacity(8);
         let mut cur = dir_id;
@@ -903,6 +904,7 @@ impl Index {
         Some((u64::from(d.visible_count), u64::from(d.total_count)))
     }
 
+    #[allow(dead_code)]
     fn child_count(&self, path: &str, include_hidden: bool) -> u64 {
         let Some((vis, tot)) = self.child_counts(path) else { return 0 };
         if include_hidden { tot } else { vis }
@@ -1991,7 +1993,7 @@ fn search_compact_index(index: &Index, query: &SearchQuery) -> Result<(String, u
                 let len_pen = (name.len() as i64).min(300);
                 return Some((eid, 2000 - (dist as i64) * 350 - len_pen));
             }
-            if f.q_chars.len() >= 2 && match_initialism(name, &f.q_chars, query.case_sensitive).is_some() {
+            if f.q_chars.len() >= 2 && matches_initialism(name, &f.q_chars, query.case_sensitive) {
                 let hay = Utf32Str::new(name, utf_buf);
                 let bonus = pattern.score(hay, matcher).unwrap_or(1) as i64;
                 return Some((eid, 700 + bonus.min(200) - (name.len() as i64).min(150)));
@@ -2229,7 +2231,7 @@ pub(crate) fn search_entries_with_size(
                                 let len_pen = (entries[i].name.len() as i64).min(300);
                                 return Some((i, 2000 - (dist as i64) * 350 - len_pen));
                             }
-                            if f.q_chars.len() >= 2 && match_initialism(&entries[i].name, &f.q_chars, query.case_sensitive).is_some() {
+                            if f.q_chars.len() >= 2 && matches_initialism(&entries[i].name, &f.q_chars, query.case_sensitive) {
                                 let hay = Utf32Str::new(&entries[i].name, utf_buf);
                                 let bonus = pattern.score(hay, matcher).unwrap_or(1) as i64;
                                 return Some((i, 700 + bonus.min(200) - (entries[i].name.len() as i64).min(150)));
@@ -2359,6 +2361,22 @@ fn scan_roots_compact(
                     truncated = true;
                     break 'roots;
                 }
+                // Use d_type first (zero syscalls on Linux/Android) to skip symlinks & special files.
+                let Ok(ft) = child.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let is_dir = ft.is_dir();
+                if !is_dir && !ft.is_file() {
+                    continue;
+                }
+                let name_os = child.file_name();
+                let name = name_os.to_string_lossy();
+                if is_dir && is_junk_dir_name(&name) {
+                    continue;
+                }
                 let path = child.path();
                 if is_virtual_kernel_path(&path) || virtual_mounts.contains(&path) {
                     continue;
@@ -2369,42 +2387,28 @@ fn scan_roots_compact(
                 let Ok(meta) = child.metadata() else {
                     continue;
                 };
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                let is_dir = meta.is_dir();
-                if !is_dir && !meta.is_file() {
-                    continue;
-                }
-                let name = child.file_name().to_string_lossy().into_owned();
-                if is_dir && is_junk_dir_name(&name) {
-                    continue;
-                }
                 let mut descend = false;
                 if is_dir {
-                    if let Ok(canon) = fs::canonicalize(&path) {
-                        if is_virtual_kernel_path(&canon) || virtual_mounts.contains(&canon) {
+                    // Since root_canon is canonical and symlinks are skipped, `path` is already
+                    // canonical; deduplicating by (dev, ino) prevents bind-mount cycles with 0 extra syscalls.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        if !visited_dev_ino.insert((meta.dev(), meta.ino())) {
                             continue;
                         }
-                        if scanning_system_root && is_android_duplicate_mount(&canon) {
-                            continue;
-                        }
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::MetadataExt;
-                            if !visited_dev_ino.insert((meta.dev(), meta.ino())) {
-                                continue;
-                            }
-                        }
-                        if !visited_dirs.insert(canon) {
-                            continue;
-                        }
-                        descend = true;
                     }
+                    #[cfg(not(unix))]
+                    {
+                        if !visited_dirs.insert(path.clone()) {
+                            continue;
+                        }
+                    }
+                    descend = true;
                 }
                 if !excluded_paths.is_empty() {
                     let vp_opt = if has_virtual_excludes {
-                        let mut parts = vec![name.as_str()];
+                        let mut parts = vec![name.as_ref()];
                         let mut cur = parent_dir_id;
                         while cur != NO_ID {
                             let d = builder.dirs[cur as usize];
@@ -2431,8 +2435,7 @@ fn scan_roots_compact(
                 } else if name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".ts") {
                     classify_file_path(&path, &name, "application/octet-stream").0
                 } else {
-                    let raw_mime = mime_guess::from_path(&name).first_raw().unwrap_or("application/octet-stream");
-                    MediaCategory::from_name_and_mime(&name, raw_mime)
+                    MediaCategory::from_name_and_mime(&name, "")
                 };
                 let modified_epoch_ms = meta
                     .modified()
@@ -2546,12 +2549,100 @@ fn best_levenshtein_substring(
     if m == 0 {
         return Some((0, 0, 0));
     }
+    if hay.is_empty() {
+        return None;
+    }
+
+    // Fast ASCII path: zero Vec<char> copy, 64-bit char-presence pre-filter, byte-level DP.
+    if hay.is_ascii() && q.iter().all(|c| c.is_ascii()) {
+        let hb = hay.as_bytes();
+        let n = hb.len();
+        let mut hay_mask = 0u64;
+        for &b in hb {
+            hay_mask |= 1u64 << (b & 63);
+        }
+        let mut missing = 0usize;
+        for &qc in q {
+            if (hay_mask & (1u64 << ((qc as u8) & 63))) == 0 {
+                missing += 1;
+                if missing > max_dist {
+                    return None;
+                }
+            }
+        }
+        if m <= n && missing == 0 {
+            let first = q[0] as u8;
+            let mut s = 0usize;
+            while s + m <= n {
+                if hb[s] == first && hb[s..s + m].iter().zip(q.iter()).all(|(&b, &qc)| b == qc as u8) {
+                    return Some((0, s, s + m));
+                }
+                s += 1;
+            }
+        }
+        if max_dist == 0 {
+            return None;
+        }
+
+        prev.clear();
+        prev.resize(n + 1, 0);
+        curr.clear();
+        curr.resize(n + 1, 0);
+        prev_start.clear();
+        prev_start.extend(0..=n);
+        curr_start.clear();
+        curr_start.resize(n + 1, 0);
+
+        for i in 1..=m {
+            curr[0] = i;
+            curr_start[0] = 0;
+            let qi = q[i - 1] as u8;
+            let mut row_min = curr[0];
+            for j in 1..=n {
+                let cost = usize::from(qi != hb[j - 1]);
+                let sub = prev[j - 1] + cost;
+                let del = prev[j] + 1;
+                let ins = curr[j - 1] + 1;
+                if sub <= del && sub <= ins {
+                    curr[j] = sub;
+                    curr_start[j] = prev_start[j - 1];
+                } else if del <= ins {
+                    curr[j] = del;
+                    curr_start[j] = prev_start[j];
+                } else {
+                    curr[j] = ins;
+                    curr_start[j] = curr_start[j - 1];
+                }
+                if curr[j] < row_min {
+                    row_min = curr[j];
+                }
+            }
+            std::mem::swap(prev, curr);
+            std::mem::swap(prev_start, curr_start);
+            if row_min > max_dist {
+                return None;
+            }
+        }
+
+        let mut best_dist = max_dist + 1;
+        let mut best_span = (0usize, 0usize);
+        for j in 1..=n {
+            let d = prev[j];
+            if d < best_dist {
+                best_dist = d;
+                best_span = (prev_start[j], j);
+            }
+        }
+        return if best_dist <= max_dist && best_span.1 > best_span.0 {
+            Some((best_dist, best_span.0, best_span.1))
+        } else {
+            None
+        };
+    }
+
     hay_chars.clear();
     hay_chars.extend(hay.chars());
     let n = hay_chars.len();
-    if n == 0 {
-        return None;
-    }
     if m <= n {
         for s in 0..=(n - m) {
             if &hay_chars[s..s + m] == q {
@@ -2619,36 +2710,55 @@ fn best_levenshtein_substring(
     }
 }
 
-fn match_initialism(name: &str, q: &[char], case_sensitive: bool) -> Option<Vec<u32>> {
-    let chars: Vec<char> = name.chars().collect();
-    let mut initials: Vec<(usize, char)> = Vec::new();
-    for (idx, &ch) in chars.iter().enumerate() {
-        let is_start = idx == 0
-            || matches!(chars[idx - 1], '_' | '-' | '.' | ' ' | '/')
-            || (ch.is_uppercase() && chars[idx - 1].is_lowercase());
+/// Zero-allocation initialism check for the hot search loop.
+fn matches_initialism(name: &str, q: &[char], case_sensitive: bool) -> bool {
+    if q.is_empty() {
+        return false;
+    }
+    let mut qi = 0usize;
+    let mut prev_ch: Option<char> = None;
+    for ch in name.chars() {
+        let is_start = match prev_ch {
+            None => true,
+            Some(p) => matches!(p, '_' | '-' | '.' | ' ' | '/') || (ch.is_uppercase() && p.is_lowercase()),
+        };
+        prev_ch = Some(ch);
         if is_start && ch.is_alphanumeric() {
             let norm = if case_sensitive { ch } else { ch.to_lowercase().next().unwrap_or(ch) };
-            initials.push((idx, norm));
+            if norm == q[qi] {
+                qi += 1;
+                if qi == q.len() {
+                    return true;
+                }
+            }
         }
+    }
+    false
+}
+
+fn match_initialism(name: &str, q: &[char], case_sensitive: bool) -> Option<Vec<u32>> {
+    if q.is_empty() {
+        return None;
     }
     let mut matched = Vec::with_capacity(q.len());
-    let mut pos = 0usize;
-    for &qc in q {
-        let mut found = false;
-        while pos < initials.len() {
-            if initials[pos].1 == qc {
-                matched.push(initials[pos].0 as u32);
-                pos += 1;
-                found = true;
-                break;
+    let mut prev_ch: Option<char> = None;
+    for (idx, ch) in name.chars().enumerate() {
+        let is_start = match prev_ch {
+            None => true,
+            Some(p) => matches!(p, '_' | '-' | '.' | ' ' | '/') || (ch.is_uppercase() && p.is_lowercase()),
+        };
+        prev_ch = Some(ch);
+        if is_start && ch.is_alphanumeric() {
+            let norm = if case_sensitive { ch } else { ch.to_lowercase().next().unwrap_or(ch) };
+            if norm == q[matched.len()] {
+                matched.push(idx as u32);
+                if matched.len() == q.len() {
+                    return Some(matched);
+                }
             }
-            pos += 1;
-        }
-        if !found {
-            return None;
         }
     }
-    if matched.is_empty() { None } else { Some(matched) }
+    None
 }
 
 fn now_epoch_ms() -> i64 {

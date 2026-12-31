@@ -21,53 +21,77 @@ pub enum MediaCategory {
 }
 
 impl MediaCategory {
+    /// Zero-allocation classification by extension first, then MIME fallback.
     pub fn from_name_and_mime(name: &str, mime: &str) -> Self {
-        if mime.starts_with("image/") { return MediaCategory::Images; }
-        if mime.starts_with("video/") { return MediaCategory::Videos; }
-        if mime.starts_with("audio/") { return MediaCategory::Audio; }
-        if mime == "application/vnd.android.package-archive" { return MediaCategory::Apks; }
-        let lower = name.to_ascii_lowercase();
-        for ext in [".apk", ".xapk", ".apks", ".aab"] {
-            if lower.ends_with(ext) { return MediaCategory::Apks; }
+        if !mime.is_empty() {
+            if mime.starts_with("image/") { return MediaCategory::Images; }
+            if mime.starts_with("video/") { return MediaCategory::Videos; }
+            if mime.starts_with("audio/") { return MediaCategory::Audio; }
+            if mime == "application/vnd.android.package-archive" { return MediaCategory::Apks; }
         }
-        for ext in [".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".wma", ".alac", ".aiff", ".mid", ".midi", ".weba"] {
-            if lower.ends_with(ext) { return MediaCategory::Audio; }
+
+        if let Some((_, raw_ext)) = name.rsplit_once('.') {
+            if !raw_ext.is_empty() && raw_ext.len() <= 16 && raw_ext.is_ascii() {
+                let mut buf = [0u8; 16];
+                for (dst, &src) in buf.iter_mut().zip(raw_ext.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                let ext = std::str::from_utf8(&buf[..raw_ext.len()]).unwrap_or("");
+                match ext {
+                    "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "ico"
+                    | "heic" | "heif" | "avif" | "tif" | "tiff" | "dng" | "raw" | "jxl" => {
+                        return MediaCategory::Images;
+                    }
+                    "mp4" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "flv" | "m4v"
+                    | "3gp" | "mpeg" | "mpg" | "m2ts" | "mts" | "vob" | "ogv" => {
+                        return MediaCategory::Videos;
+                    }
+                    "apk" | "xapk" | "apks" | "aab" => return MediaCategory::Apks,
+                    "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma"
+                    | "alac" | "aiff" | "mid" | "midi" | "weba" => return MediaCategory::Audio,
+                    "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" | "zst"
+                    | "iso" | "jar" => return MediaCategory::Archives,
+                    "rs" | "kt" | "kts" | "java" | "py" | "js" | "jsx" | "ts" | "tsx"
+                    | "mjs" | "cjs" | "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "cs"
+                    | "go" | "rb" | "php" | "swift" | "dart" | "sh" | "bash" | "zsh"
+                    | "fish" | "ps1" | "sql" | "html" | "htm" | "css" | "scss" | "sass"
+                    | "less" | "vue" | "svelte" | "yaml" | "yml" | "json" | "toml"
+                    | "xml" | "gradle" | "cmake" | "mk" | "lua" | "r" | "scala" | "pl"
+                    | "ex" | "exs" | "erl" | "hs" | "clj" | "zig" | "nim" | "proto"
+                    | "graphql" | "tf" | "ini" | "conf" | "env" | "properties"
+                    | "dockerfile" => return MediaCategory::Code,
+                    "pdf" | "txt" | "md" | "markdown" | "rst" | "org" | "doc" | "docx"
+                    | "xls" | "xlsx" | "csv" | "tsv" | "ppt" | "pptx" | "rtf" | "odt"
+                    | "ods" | "odp" | "epub" | "log" => return MediaCategory::Docs,
+                    _ => {}
+                }
+            }
         }
-        if matches!(
-            mime,
-            "application/zip" | "application/x-7z-compressed" | "application/x-rar-compressed"
-                | "application/x-tar" | "application/gzip" | "application/zstd"
-        ) {
-            return MediaCategory::Archives;
-        }
-        for ext in [".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst", ".iso", ".jar"] {
-            if lower.ends_with(ext) { return MediaCategory::Archives; }
-        }
-        if matches!(
-            mime,
-            "application/javascript" | "application/typescript" | "application/x-sh"
-                | "application/x-python" | "application/json" | "application/xml"
-        ) || mime.starts_with("text/x-")
-            || matches!(lower.as_str(), "makefile" | "dockerfile" | "cmakelists.txt" | ".gitignore")
+
+        if name.eq_ignore_ascii_case("makefile")
+            || name.eq_ignore_ascii_case("dockerfile")
+            || name.eq_ignore_ascii_case("cmakelists.txt")
+            || name.eq_ignore_ascii_case(".gitignore")
         {
             return MediaCategory::Code;
         }
-        for ext in [
-            ".rs", ".kt", ".kts", ".java", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
-            ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".cs", ".go", ".rb", ".php", ".swift",
-            ".dart", ".sh", ".bash", ".zsh", ".fish", ".ps1", ".sql", ".html", ".htm", ".css",
-            ".scss", ".sass", ".less", ".vue", ".svelte", ".yaml", ".yml", ".json", ".toml",
-            ".xml", ".gradle", ".cmake", ".mk", ".lua", ".r", ".scala", ".pl", ".ex", ".exs",
-            ".erl", ".hs", ".clj", ".zig", ".nim", ".proto", ".graphql", ".tf", ".ini", ".conf",
-            ".env", ".properties", ".dockerfile",
-        ] {
-            if lower.ends_with(ext) { return MediaCategory::Code; }
-        }
-        for ext in [
-            ".pdf", ".txt", ".md", ".markdown", ".rst", ".org", ".doc", ".docx", ".xls", ".xlsx",
-            ".csv", ".tsv", ".ppt", ".pptx", ".rtf", ".odt", ".ods", ".odp", ".epub", ".log",
-        ] {
-            if lower.ends_with(ext) { return MediaCategory::Docs; }
+
+        if !mime.is_empty() {
+            if matches!(
+                mime,
+                "application/zip" | "application/x-7z-compressed" | "application/x-rar-compressed"
+                    | "application/x-tar" | "application/gzip" | "application/zstd"
+            ) {
+                return MediaCategory::Archives;
+            }
+            if matches!(
+                mime,
+                "application/javascript" | "application/typescript" | "application/x-sh"
+                    | "application/x-python" | "application/json" | "application/xml"
+            ) || mime.starts_with("text/x-")
+            {
+                return MediaCategory::Code;
+            }
         }
         MediaCategory::Other
     }

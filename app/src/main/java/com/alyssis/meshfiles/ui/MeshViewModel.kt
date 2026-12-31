@@ -66,6 +66,8 @@ import com.alyssis.meshfiles.di.AppContainer
 import com.alyssis.meshfiles.ui.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -119,6 +121,7 @@ data class BrowseUiState(
     }
 }
 
+@Immutable
 data class SearchUiState(
     val open: Boolean = false,
     val query: String = "",
@@ -786,53 +789,63 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private suspend fun loadHomeInsightsOnce() {
-        val local = nodeById("local") ?: return
-        val includeHidden = settings.value.showHiddenFiles
-        val stats = mutableMapOf<HomeCategory, CategoryStat>()
-        for (cat in HomeCategory.entries) {
-            val res = container.searchEngine.search(
+    private suspend fun loadHomeInsightsOnce() = coroutineScope {
+        val local = nodeById("local") ?: return@coroutineScope
+        val st = settings.value
+        val includeHidden = st.showHiddenFiles
+        val maxAgeDays = st.recentMaxAgeDays.coerceIn(1, 365)
+        val excludedPaths = st.recentExcludedPaths.map { it.trim('/') }.filter { it.isNotEmpty() }
+
+        val catJobs = HomeCategory.entries.map { cat ->
+            cat to async {
+                container.searchEngine.search(
+                    SearchRequest(
+                        query = "",
+                        mode = SearchMode.LITERAL,
+                        scope = SearchScope.DEVICE,
+                        nodeId = local.id,
+                        entryFilter = cat.entryFilter,
+                        includeHidden = includeHidden,
+                        limit = 1,
+                    ),
+                    local,
+                    "",
+                )
+            }
+        }
+        val recentJob = async {
+            container.searchEngine.search(
                 SearchRequest(
                     query = "",
                     mode = SearchMode.LITERAL,
                     scope = SearchScope.DEVICE,
                     nodeId = local.id,
-                    entryFilter = cat.entryFilter,
+                    entryFilter = SearchEntryFilter.FILES,
+                    extensions = st.recentIncludedExtensions,
+                    excludeExtensions = st.recentExcludedExtensions,
+                    modifiedFilter = SearchModifiedFilter.RELATIVE,
+                    dateDirection = com.alyssis.meshfiles.data.contracts.DateFilterDirection.LAST,
+                    dateAmount = maxAgeDays,
+                    dateUnit = com.alyssis.meshfiles.data.contracts.DateFilterUnit.DAYS,
+                    sort = "modified_desc",
                     includeHidden = includeHidden,
-                    limit = 1,
+                    limit = if (excludedPaths.isEmpty()) 20 else 80,
                 ),
                 local,
                 "",
             )
+        }
+
+        val stats = mutableMapOf<HomeCategory, CategoryStat>()
+        for ((cat, job) in catJobs) {
+            val res = job.await()
             if (res.error == null) {
                 stats[cat] = CategoryStat(count = res.totalMatches, sizeBytes = res.totalSizeBytes)
             }
         }
         _categoryStats.value = stats
 
-        val st = settings.value
-        val maxAgeDays = st.recentMaxAgeDays.coerceIn(1, 365)
-        val excludedPaths = st.recentExcludedPaths.map { it.trim('/') }.filter { it.isNotEmpty() }
-        val recentRes = container.searchEngine.search(
-            SearchRequest(
-                query = "",
-                mode = SearchMode.LITERAL,
-                scope = SearchScope.DEVICE,
-                nodeId = local.id,
-                entryFilter = SearchEntryFilter.FILES,
-                extensions = st.recentIncludedExtensions,
-                excludeExtensions = st.recentExcludedExtensions,
-                modifiedFilter = SearchModifiedFilter.RELATIVE,
-                dateDirection = com.alyssis.meshfiles.data.contracts.DateFilterDirection.LAST,
-                dateAmount = maxAgeDays,
-                dateUnit = com.alyssis.meshfiles.data.contracts.DateFilterUnit.DAYS,
-                sort = "modified_desc",
-                includeHidden = includeHidden,
-                limit = if (excludedPaths.isEmpty()) 20 else 80,
-            ),
-            local,
-            "",
-        )
+        val recentRes = recentJob.await()
         if (recentRes.error == null) {
             _recentFiles.value = recentRes.hits
                 .map { it.item }
@@ -840,7 +853,6 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     !item.isDirectory &&
                         excludedPaths.none { ex -> item.path == ex || item.path.startsWith("$ex/") }
                 }
-                .sortedByDescending { it.modifiedEpochMs }
                 .take(10)
         }
     }
@@ -3163,13 +3175,14 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun applySort(items: List<FileItem>, field: SortField, asc: Boolean): List<FileItem> {
-        val cmp = when (field) {
-            SortField.NAME -> compareBy<FileItem> { it.name.lowercase() }
+        val fieldCmp: Comparator<FileItem> = when (field) {
+            SortField.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortField.MODIFIED -> compareBy { it.modifiedEpochMs }
-            SortField.SIZE -> compareBy<FileItem> { it.sizeBytes }
+            SortField.SIZE -> compareBy { it.sizeBytes }
         }
-        val ordered = if (asc) items.sortedWith(cmp) else items.sortedWith(cmp.reversed())
-        return ordered.sortedByDescending { it.isDirectory }
+        val dirFirst = compareByDescending<FileItem> { it.isDirectory }
+            .then(if (asc) fieldCmp else fieldCmp.reversed())
+        return items.sortedWith(dirFirst)
     }
 
     override fun onCleared() {

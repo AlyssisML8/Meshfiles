@@ -93,13 +93,17 @@ class RealNodeDiscoveryEngine(
     override suspend fun refreshAll() = withContext(Dispatchers.IO) {
         val local = buildLocalNode()
         val currentPeers = prefs.loadPeers()
-        val updated = currentPeers.map { peer ->
-            val probe = httpClient.health(peer.address, peer.port, peer.authToken)
-            probe.map { live ->
-                live.copy(id = peer.id, alias = peer.alias, isRooted = peer.isRooted || live.isRooted)
-            }.getOrElse {
-                peer.copy(isOnline = false, latencyMs = null)
-            }
+        val updated = coroutineScope {
+            currentPeers.map { peer ->
+                async {
+                    val probe = httpClient.health(peer.address, peer.port, peer.authToken)
+                    probe.map { live ->
+                        live.copy(id = peer.id, alias = peer.alias, isRooted = peer.isRooted || live.isRooted)
+                    }.getOrElse {
+                        peer.copy(isOnline = false, latencyMs = null)
+                    }
+                }
+            }.map { it.await() }
         }
         _nodes.value = listOf(local) + updated
     }
@@ -775,27 +779,31 @@ class RealSearchEngine(
         }
 
         val cappedLimit = request.limit.coerceIn(1, 10_000)
-        val orderedHits = when (request.sort) {
-            "modified_desc" -> combined.sortedWith(
-                compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
-                    .thenBy { it.item.name.lowercase() },
-            )
-            "modified_asc" -> combined.sortedWith(
-                compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
-                    .thenBy { it.item.name.lowercase() },
-            )
-            "size_desc" -> combined.sortedWith(
-                compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
-                    .thenBy { it.item.name.lowercase() },
-            )
-            "size_asc" -> combined.sortedWith(
-                compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
-                    .thenBy { it.item.name.lowercase() },
-            )
-            "name_asc" -> combined.sortedBy { it.item.name.lowercase() }
-            "name_desc" -> combined.sortedByDescending { it.item.name.lowercase() }
-            else -> combined.sortedByDescending { it.score }
-        }.take(cappedLimit)
+        val orderedHits = if (targets.size <= 1) {
+            if (combined.size > cappedLimit) combined.take(cappedLimit) else combined
+        } else {
+            when (request.sort) {
+                "modified_desc" -> combined.sortedWith(
+                    compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.item.name },
+                )
+                "modified_asc" -> combined.sortedWith(
+                    compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.modifiedEpochMs }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.item.name },
+                )
+                "size_desc" -> combined.sortedWith(
+                    compareByDescending<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.item.name },
+                )
+                "size_asc" -> combined.sortedWith(
+                    compareBy<com.alyssis.meshfiles.data.contracts.SearchHitItem> { it.item.sizeBytes }
+                        .thenBy(String.CASE_INSENSITIVE_ORDER) { it.item.name },
+                )
+                "name_asc" -> combined.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.item.name })
+                "name_desc" -> combined.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.item.name })
+                else -> combined.sortedByDescending { it.score }
+            }.take(cappedLimit)
+        }
 
         SearchResultState(
             query = request.query,

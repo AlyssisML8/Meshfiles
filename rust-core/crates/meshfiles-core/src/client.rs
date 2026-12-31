@@ -16,6 +16,7 @@ impl MeshHttpClient {
     pub fn new() -> Result<Self> {
         let http = Client::builder()
             .pool_max_idle_per_host(8)
+            .tcp_nodelay(true)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30))
             .build()?;

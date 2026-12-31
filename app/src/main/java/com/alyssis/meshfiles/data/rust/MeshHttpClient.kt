@@ -72,13 +72,14 @@ class MeshHttpClient {
 
     fun health(address: String, port: Int, token: String): Result<MeshNode> = runCatching {
         val baseUrl = MeshNode.baseUrlFor(address, port)
-        val latency = ping(baseUrl)
+        val t0 = System.nanoTime()
         val req = Request.Builder()
             .url("$baseUrl/health")
             .header("X-MeshFiles-Token", token)
             .get()
             .build()
         okHttp.newCall(req).execute().use { resp ->
+            val latency = (System.nanoTime() - t0) / 1_000_000L
             if (resp.code == 401) error("Unauthorized: check auth token")
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
             val o = JSONObject(resp.body?.string().orEmpty())

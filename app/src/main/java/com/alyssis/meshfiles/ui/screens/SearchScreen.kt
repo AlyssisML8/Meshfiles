@@ -480,11 +480,21 @@ fun SearchScreen(
                     if (!sortByDate) {
                         state.result.hits.map { SearchListRow.HitRow(it) }
                     } else {
-                        val out = mutableListOf<SearchListRow>()
+                        val out = ArrayList<SearchListRow>(state.result.hits.size + 8)
                         var prevBucket: String? = null
                         val nowMs = System.currentTimeMillis()
+                        val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
+                        val currentYear = calNow.get(Calendar.YEAR)
+                        val startOfToday = Calendar.getInstance().apply {
+                            timeInMillis = nowMs
+                            set(Calendar.HOUR_OF_DAY, 0)
+                            set(Calendar.MINUTE, 0)
+                            set(Calendar.SECOND, 0)
+                            set(Calendar.MILLISECOND, 0)
+                        }.timeInMillis
+                        val calItem = Calendar.getInstance()
                         for (hit in state.result.hits) {
-                            val bucket = dateSectionBucket(context, hit.item.modifiedEpochMs, nowMs)
+                            val bucket = dateSectionBucket(context, hit.item.modifiedEpochMs, nowMs, startOfToday, currentYear, calItem)
                             if (bucket != prevBucket) {
                                 out.add(SearchListRow.DateHeader(bucket, "hdr_${out.size}_$bucket"))
                                 prevBucket = bucket
@@ -1465,18 +1475,15 @@ private fun EndAnchoredPathText(
     }
 }
 
-private fun dateSectionBucket(context: android.content.Context, epochMs: Long, nowMs: Long): String {
+private fun dateSectionBucket(
+    context: android.content.Context,
+    epochMs: Long,
+    nowMs: Long,
+    startOfToday: Long,
+    currentYear: Int,
+    calItem: Calendar,
+): String {
     if (epochMs <= 0L) return context.getString(R.string.mf_date_unknown)
-    val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
-    val calItem = Calendar.getInstance().apply { timeInMillis = epochMs }
-
-    val startOfToday = Calendar.getInstance().apply {
-        timeInMillis = nowMs
-        set(Calendar.HOUR_OF_DAY, 0)
-        set(Calendar.MINUTE, 0)
-        set(Calendar.SECOND, 0)
-        set(Calendar.MILLISECOND, 0)
-    }.timeInMillis
     val dayMs = 24L * 60L * 60L * 1000L
 
     return when {
@@ -1486,8 +1493,12 @@ private fun dateSectionBucket(context: android.content.Context, epochMs: Long, n
         epochMs >= startOfToday - dayMs -> context.getString(R.string.mf_date_yesterday)
         epochMs >= startOfToday - 7L * dayMs -> context.getString(R.string.mf_mod_7d)
         epochMs >= startOfToday - 30L * dayMs -> context.getString(R.string.mf_mod_30d)
-        calItem.get(Calendar.YEAR) == calNow.get(Calendar.YEAR) -> context.getString(R.string.mf_date_earlier_year)
-        else -> calItem.get(Calendar.YEAR).toString()
+        else -> {
+            calItem.timeInMillis = epochMs
+            val itemYear = calItem.get(Calendar.YEAR)
+            if (itemYear == currentYear) context.getString(R.string.mf_date_earlier_year)
+            else itemYear.toString()
+        }
     }
 }
 

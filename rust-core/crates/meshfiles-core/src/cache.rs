@@ -89,8 +89,6 @@ impl TwoTierCache {
         }
         rec.last_access_ms = now_ms();
         let pinned = rec.pinned;
-        drop(guard);
-        let _ = self.save_manifest().await;
         Some((path, pinned))
     }
 
@@ -250,11 +248,19 @@ impl TwoTierCache {
     }
 
     async fn save_manifest(&self) -> Result<()> {
-        let guard = self.manifest.read().await;
-        let json = serde_json::to_vec_pretty(&*guard)?;
-        let tmp = self.manifest_path.with_extension("tmp");
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, &self.manifest_path)?;
+        let json = {
+            let guard = self.manifest.read().await;
+            serde_json::to_vec(&*guard)?
+        };
+        let manifest_path = self.manifest_path.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let tmp = manifest_path.with_extension("tmp");
+            fs::write(&tmp, json)?;
+            fs::rename(&tmp, &manifest_path)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| crate::error::MeshError::Server(e.to_string()))??;
         Ok(())
     }
 }
