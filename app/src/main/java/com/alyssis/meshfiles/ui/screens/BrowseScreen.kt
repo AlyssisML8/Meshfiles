@@ -241,8 +241,14 @@ fun BrowseScreen(
                     }
                 }
                 val singleSelected = selectedItems.singleOrNull()
+                val excludedItems = remember(state.excludedSelectionKeys, state.excludedItemsByKey, state.entries) {
+                    state.excludedSelectionKeys.mapNotNull { key ->
+                        state.excludedItemsByKey[key] ?: state.entries.firstOrNull { it.key == key }
+                    }
+                }
                 SelectionTopAppBar(
                     selectedItems = selectedItems,
+                    excludedItems = excludedItems,
                     selectedCount = state.selectedKeys.size,
                     onClearSelection = onClearSelection,
                     onSelectAll = onSelectAll,

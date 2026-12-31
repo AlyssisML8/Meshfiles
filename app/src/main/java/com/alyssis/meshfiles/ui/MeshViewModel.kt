@@ -99,6 +99,8 @@ data class BrowseUiState(
     val selectedItemsByKey: Map<String, FileItem> = emptyMap(),
     /** Descendant keys deselected while inside an ancestor selected folder. */
     val excludedSelectionKeys: Set<String> = emptySet(),
+    /** Excluded FileItems remembered across subfolders so header size subtracts them accurately. */
+    val excludedItemsByKey: Map<String, FileItem> = emptyMap(),
     val pendingScrollToKey: String? = null,
 ) {
     val isSelecting: Boolean get() = selectedKeys.isNotEmpty()
@@ -908,6 +910,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             it.copy(
                 selectedKeys = if (keepSelection) it.selectedKeys else emptySet(),
                 selectedItemsByKey = if (keepSelection) it.selectedItemsByKey else emptyMap(),
+                excludedSelectionKeys = if (keepSelection) it.excludedSelectionKeys else emptySet(),
+                excludedItemsByKey = if (keepSelection) it.excludedItemsByKey else emptyMap(),
                 archivePath = null,
                 archiveInnerPath = "",
             )
@@ -920,6 +924,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             it.copy(
                 selectedKeys = emptySet(),
                 selectedItemsByKey = emptyMap(),
+                excludedSelectionKeys = emptySet(),
+                excludedItemsByKey = emptyMap(),
                 archivePath = null,
                 archiveInnerPath = "",
             )
@@ -941,6 +947,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 archiveInnerPath = cleanInner,
                 selectedKeys = if (sameArchive) it.selectedKeys else emptySet(),
                 selectedItemsByKey = if (sameArchive) it.selectedItemsByKey else emptyMap(),
+                excludedSelectionKeys = if (sameArchive) it.excludedSelectionKeys else emptySet(),
+                excludedItemsByKey = if (sameArchive) it.excludedItemsByKey else emptyMap(),
                 isLoading = true,
                 error = null,
             )
@@ -1433,12 +1441,30 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 anc.isDirectory && anc.nodeId == item.nodeId && item.path.startsWith("${anc.path}/")
             }
             if (hasSelectedAncestor) {
-                val nextEx = if (item.key in b.excludedSelectionKeys) {
+                val removingEx = item.key in b.excludedSelectionKeys
+                val nextEx = if (removingEx) {
                     b.excludedSelectionKeys - item.key
                 } else {
                     b.excludedSelectionKeys + item.key
                 }
-                return@update b.copy(excludedSelectionKeys = nextEx)
+                val nextExItems = if (removingEx) {
+                    b.excludedItemsByKey - item.key
+                } else {
+                    // Absorbing descendants of a newly excluded folder keeps subtraction clean.
+                    val pruned = if (item.isDirectory) {
+                        b.excludedItemsByKey.filterNot { (k, _) ->
+                            k.startsWith("${item.nodeId}::${item.path}/")
+                        }
+                    } else b.excludedItemsByKey
+                    pruned + (item.key to item)
+                }
+                val nextExKeys = if (!removingEx && item.isDirectory) {
+                    nextEx.filterNot { ex -> ex.startsWith("${item.nodeId}::${item.path}/") }.toSet()
+                } else nextEx
+                return@update b.copy(
+                    excludedSelectionKeys = nextExKeys,
+                    excludedItemsByKey = nextExItems,
+                )
             }
 
             val removing = b.selectedKeys.contains(item.key)
@@ -1446,10 +1472,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 val nextEx = b.excludedSelectionKeys.filterNot { ex ->
                     ex.startsWith("${item.nodeId}::${item.path}/")
                 }.toSet()
+                val nextExItems = b.excludedItemsByKey.filterKeys { it in nextEx }
                 b.copy(
                     selectedKeys = b.selectedKeys - item.key,
                     selectedItemsByKey = b.selectedItemsByKey - item.key,
                     excludedSelectionKeys = nextEx,
+                    excludedItemsByKey = nextExItems,
                 )
             } else {
                 // Selecting a folder absorbs any previously selected descendants inside it.
@@ -1464,10 +1492,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                         ex == item.key || ex.startsWith("${item.nodeId}::${item.path}/")
                     }.toSet()
                 } else b.excludedSelectionKeys
+                val nextExItems = b.excludedItemsByKey.filterKeys { it in nextEx }
                 b.copy(
                     selectedKeys = (b.selectedKeys - absorbedKeys) + item.key,
                     selectedItemsByKey = (b.selectedItemsByKey - absorbedKeys) + (item.key to item),
                     excludedSelectionKeys = nextEx,
+                    excludedItemsByKey = nextExItems,
                 )
             }
         }
@@ -1480,6 +1510,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 selectedKeys = b.selectedKeys + currentKeys,
                 selectedItemsByKey = b.selectedItemsByKey + b.entries.associateBy { it.key },
                 excludedSelectionKeys = b.excludedSelectionKeys - currentKeys,
+                excludedItemsByKey = b.excludedItemsByKey - currentKeys,
             )
         }
     }
@@ -1490,6 +1521,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 selectedKeys = emptySet(),
                 selectedItemsByKey = emptyMap(),
                 excludedSelectionKeys = emptySet(),
+                excludedItemsByKey = emptyMap(),
             )
         }
     }
@@ -1507,6 +1539,8 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             it.copy(
                 selectedKeys = emptySet(),
                 selectedItemsByKey = emptyMap(),
+                excludedSelectionKeys = emptySet(),
+                excludedItemsByKey = emptyMap(),
                 archivePath = null,
                 archiveInnerPath = "",
                 pendingScrollToKey = item.key,

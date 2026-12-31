@@ -398,6 +398,7 @@ fun isExplorableArchiveName(name: String): Boolean {
 @Composable
 fun SelectionTopAppBar(
     selectedItems: List<FileItem>,
+    excludedItems: List<FileItem> = emptyList(),
     selectedCount: Int = selectedItems.size,
     onClearSelection: () -> Unit,
     onSelectAll: () -> Unit,
@@ -405,28 +406,36 @@ fun SelectionTopAppBar(
     onDelete: (() -> Unit)? = null,
     menuItems: @Composable (dismiss: () -> Unit) -> Unit = {},
 ) {
-    val effectiveItems = remember(selectedItems) {
-        val dirs = selectedItems.filter { it.isDirectory }
-        selectedItems.filterNot { item ->
-            dirs.any { dir ->
+    val (effectiveItems, excludedBytes, excludedCount) = remember(selectedItems, excludedItems) {
+        val selectedDirs = selectedItems.filter { it.isDirectory }
+        val effective = selectedItems.filterNot { item ->
+            selectedDirs.any { dir ->
                 dir !== item &&
                     dir.nodeId == item.nodeId &&
                     item.path.startsWith("${dir.path}/")
             }
         }
+        val activeDirs = effective.filter { it.isDirectory }
+        val exDirs = excludedItems.filter { it.isDirectory }
+        val effectiveExcluded = excludedItems.filter { ex ->
+            activeDirs.any { dir -> dir.nodeId == ex.nodeId && ex.path.startsWith("${dir.path}/") } &&
+                exDirs.none { ed -> ed !== ex && ed.nodeId == ex.nodeId && ex.path.startsWith("${ed.path}/") }
+        }
+        Triple(effective, effectiveExcluded.sumOf { it.sizeBytes }, effectiveExcluded.size)
     }
     val selectedFolders = effectiveItems.count { it.isDirectory }
     val selectedFiles = effectiveItems.size - selectedFolders
-    val totalBytes = effectiveItems.sumOf { it.sizeBytes }
+    val totalBytes = (effectiveItems.sumOf { it.sizeBytes } - excludedBytes).coerceAtLeast(0L)
     val folderWord = stringResource(if (selectedFolders == 1) R.string.mf_folder_singular else R.string.mf_folder_plural)
     val fileWord = if (selectedFiles == 1) "file" else "files"
+    val exSuffix = if (excludedCount > 0) " ($excludedCount excluded)" else ""
     val subtitle = when {
         selectedFolders > 0 && selectedFiles > 0 ->
-            "${FormatUtils.formatBytes(totalBytes)} · $selectedFiles $fileWord, $selectedFolders $folderWord"
-        selectedFolders > 0 && totalBytes > 0L ->
-            "${FormatUtils.formatBytes(totalBytes)} · $selectedFolders $folderWord"
+            "${FormatUtils.formatBytes(totalBytes)} · $selectedFiles $fileWord, $selectedFolders $folderWord$exSuffix"
+        selectedFolders > 0 && (totalBytes > 0L || excludedBytes > 0L) ->
+            "${FormatUtils.formatBytes(totalBytes)} · $selectedFolders $folderWord$exSuffix"
         selectedFolders > 0 ->
-            "$selectedFolders $folderWord"
+            "$selectedFolders $folderWord$exSuffix"
         else ->
             FormatUtils.formatBytes(totalBytes)
     }
