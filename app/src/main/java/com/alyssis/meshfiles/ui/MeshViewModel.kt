@@ -195,7 +195,6 @@ data class CategoryUiState(
 }
 
 @Immutable
-@Immutable
 data class DuplicateGroup(
     val hash: String,
     val sizeBytes: Long,
@@ -218,6 +217,7 @@ data class DuplicatesUiState(
     val error: String? = null,
 )
 
+@Immutable
 data class CompressConflict(
     val nodeId: String,
     val items: List<FileItem>,

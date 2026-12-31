@@ -311,13 +311,13 @@ fun SettingsScreen(
                     val internalLabel = stringResource(R.string.mf_internal_storage)
                     val recentPresets = remember {
                         listOf(
-                            stringResource(R.string.mf_images) to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
-                            stringResource(R.string.mf_videos) to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
-                            stringResource(R.string.mf_audio) to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
-                            stringResource(R.string.mf_docs) to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
-                            stringResource(R.string.mf_code) to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
-                            stringResource(R.string.mf_archives) to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
-                            stringResource(R.string.mf_apks) to listOf("apk", "xapk", "apks", "aab"),
+                            R.string.mf_images to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
+                            R.string.mf_videos to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
+                            R.string.mf_audio to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
+                            R.string.mf_docs to listOf("pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "epub"),
+                            R.string.mf_code to listOf("rs", "kt", "kts", "java", "py", "js", "ts", "tsx", "json", "toml", "yaml", "yml", "sh"),
+                            R.string.mf_archives to listOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"),
+                            R.string.mf_apks to listOf("apk", "xapk", "apks", "aab"),
                         )
                     }
                     var includeDraft by remember { mutableStateOf("") }
@@ -354,7 +354,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            recentPresets.forEach { (label, exts) ->
+                            recentPresets.forEach { (labelRes, exts) ->
                                 val allActive = exts.all { it in settings.recentIncludedExtensions }
                                 FilterChip(
                                     selected = allActive,
@@ -366,7 +366,7 @@ fun SettingsScreen(
                                         }
                                         onSetRecentIncludedExtensions(next)
                                     },
-                                    label = { Text(label) },
+                                    label = { Text(stringResource(labelRes)) },
                                 )
                             }
                         }

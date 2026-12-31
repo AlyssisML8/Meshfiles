@@ -147,6 +147,7 @@ fun GalleryViewerScreen(
     val isLocal = node?.isLocal == true || activeItem?.isLocal == true
     val isHudVisible = if (isVideoActive) videoControlsVisible else showHud
 
+    val context = LocalContext.current
     val view = LocalView.current
     val activity = remember(view) { view.context.findActivity() }
     DisposableEffect(activity, view) {

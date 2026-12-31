@@ -125,7 +125,7 @@ private fun dateUnitLabel(unit: DateFilterUnit): String = stringResource(
     },
 )
 
-private val EXT_PRESETS: List<Pair<String, List<String>>> = listOf(
+private val EXT_PRESETS: List<Pair<Int, List<String>>> = listOf(
     R.string.mf_images to listOf("jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "dng", "svg"),
     R.string.mf_videos to listOf("mp4", "mkv", "webm", "mov", "avi", "3gp", "m4v", "ts"),
     R.string.mf_audio to listOf("mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"),
