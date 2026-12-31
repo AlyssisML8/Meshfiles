@@ -102,6 +102,7 @@ import com.alyssis.meshfiles.data.contracts.DateFilterUnit
 import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HighlightRange
+import com.alyssis.meshfiles.data.contracts.IndexProgressUi
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.data.contracts.SearchEntryFilter
 import com.alyssis.meshfiles.data.contracts.SearchHitItem
@@ -183,6 +184,8 @@ fun SearchScreen(
     onShowMessage: (String) -> Unit,
     onGoToPath: (FileItem) -> Unit,
     onOpenResult: (FileItem, List<FileItem>) -> Unit,
+    indexProgress: IndexProgressUi = IndexProgressUi(),
+    onReindexLocal: () -> Unit = {},
 ) {
     BackHandler {
         if (state.isSelecting) onClearSelection() else onClose()
@@ -377,6 +380,14 @@ fun SearchScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            if (indexProgress.building || indexProgress.lastError != null || indexProgress.truncated) {
+                IndexProgressBanner(
+                    progress = indexProgress,
+                    onReindex = onReindexLocal,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+
             if (state.hasSearchCriteria) {
                 Row(
                     modifier = Modifier

@@ -173,6 +173,7 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
     val trashSelectedKeys by vm.trashSelectedKeys.collectAsStateWithLifecycle()
     val removableVolumes by vm.removableVolumes.collectAsStateWithLifecycle()
     val categoryStats by vm.categoryStats.collectAsStateWithLifecycle()
+    val indexProgress by vm.indexProgress.collectAsStateWithLifecycle()
     val rootChecking by vm.rootChecking.collectAsStateWithLifecycle()
     val rootDeniedDialog by vm.rootDeniedDialog.collectAsStateWithLifecycle()
     val recentFiles by vm.recentFiles.collectAsStateWithLifecycle()
@@ -232,6 +233,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                             removableVolumes = removableVolumes,
                             categoryStats = categoryStats,
                             recentFiles = recentFiles,
+                            indexProgress = indexProgress,
+                            onReindexLocal = vm::rebuildLocalIndexNow,
                             shortcuts = shortcuts,
                             resolveThumbnailUrl = vm::resolveThumbnailUrl,
                             resolveMediaUrl = vm::resolveMediaUrl,
@@ -386,6 +389,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
             SearchScreen(
                 state = searchState,
                 slotStates = slotStates,
+                indexProgress = indexProgress,
+                onReindexLocal = vm::rebuildLocalIndexNow,
                 recentExtensions = settings.recentSearchExtensions,
                 rootLabels = rootLabels,
                 rootPaths = rootPaths,
@@ -506,6 +511,8 @@ private fun MeshFilesRoot(vm: MeshViewModel) {
                 onSetRecentMaxAgeDays = vm::setRecentMaxAgeDays,
                 onSetDefaultSearchMode = vm::setDefaultSearchMode,
                 onSetDefaultSearchCaseSensitive = vm::setDefaultSearchCaseSensitive,
+                onSetDefaultSearchExclusions = vm::setDefaultSearchExclusions,
+                onResetDefaultSearchExclusions = vm::resetDefaultSearchExclusions,
                 onSetCompactSearchFilters = vm::setCompactSearchFilters,
                 onSetRootBrowsing = vm::setRootBrowsing,
                 onSetKeepCpuAwake = vm::setKeepCpuAwake,

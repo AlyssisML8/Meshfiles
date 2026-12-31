@@ -22,7 +22,9 @@ import com.alyssis.meshfiles.data.contracts.DateFilterDirection
 import com.alyssis.meshfiles.data.contracts.DateFilterUnit
 import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.FileItem
+import com.alyssis.meshfiles.data.contracts.DEFAULT_SEARCH_EXCLUSIONS
 import com.alyssis.meshfiles.data.contracts.HomeCategory
+import com.alyssis.meshfiles.data.contracts.IndexProgressUi
 import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.data.contracts.PinnedFolder
@@ -62,6 +64,7 @@ import com.alyssis.meshfiles.data.pairing.ReverseDnsResolver
 import com.alyssis.meshfiles.data.rust.RemovableStorageDetector
 import com.alyssis.meshfiles.data.rust.RemovableVolume
 import com.alyssis.meshfiles.data.rust.TailscaleAddress
+import com.alyssis.meshfiles.service.ShizukuConnector
 import com.alyssis.meshfiles.di.AppContainer
 import com.alyssis.meshfiles.ui.util.FormatUtils
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +143,7 @@ data class SearchUiState(
     val excludeQuery: String = "",
     val excludeExtensionFilter: String = "",
     val excludeRules: List<ExcludeRule> = emptyList(),
+    val defaultExcludeRules: List<ExcludeRule> = emptyList(),
     val maxDepth: Int? = null,
     val sort: SearchSort = SearchSort.RELEVANCE,
     val result: SearchResultState = SearchResultState(),
@@ -157,7 +161,7 @@ data class SearchUiState(
             noExtension ||
             excludeQuery.isNotBlank() ||
             excludeExtensionFilter.isNotBlank() ||
-            excludeRules.isNotEmpty()
+            excludeRules.any { it !in defaultExcludeRules }
 
     val activeFilterCount: Int
         get() {
@@ -169,7 +173,7 @@ data class SearchUiState(
             if (noExtension) count++
             if (excludeQuery.isNotBlank()) count++
             if (excludeExtensionFilter.isNotBlank()) count++
-            if (excludeRules.isNotEmpty()) count++
+            if (excludeRules.any { it !in defaultExcludeRules }) count++
             if (maxDepth != null) count++
             return count
         }
@@ -291,6 +295,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     private val _categoryStats = MutableStateFlow<Map<HomeCategory, CategoryStat>>(emptyMap())
     val categoryStats: StateFlow<Map<HomeCategory, CategoryStat>> = _categoryStats.asStateFlow()
 
+    private val _indexProgress = MutableStateFlow(IndexProgressUi())
+    val indexProgress: StateFlow<IndexProgressUi> = _indexProgress.asStateFlow()
+
     private val _rootChecking = MutableStateFlow(false)
     val rootChecking: StateFlow<Boolean> = _rootChecking.asStateFlow()
 
@@ -402,6 +409,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalPairingUi())
 
     private var homeInsightsJob: Job? = null
+    private var indexPollJob: Job? = null
     private var searchJob: Job? = null
     private var searchFollowUpJob: Job? = null
     private var lastAutoRebuildMs: Long = 0L
@@ -425,8 +433,49 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 container.searchEngine.rebuildLocalIndex()
             }
             container.nodeDiscovery.refreshAll()
+            pollIndexProgress()
             refreshHomeInsights(waitForIndex = true)
             loadDirectory("local", "")
+        }
+    }
+
+    fun rebuildLocalIndexNow() {
+        lastAutoRebuildMs = SystemClock.elapsedRealtime()
+        viewModelScope.launch {
+            container.searchEngine.rebuildLocalIndex()
+            pollIndexProgress()
+        }
+    }
+
+    private fun pollIndexProgress() {
+        indexPollJob?.cancel()
+        indexPollJob = viewModelScope.launch {
+            var wasBuilding = false
+            repeat(240) { step ->
+                val prog = withContext(Dispatchers.IO) {
+                    container.rustLocalServer.indexProgress()
+                }
+                _indexProgress.value = prog
+                if (prog.building) {
+                    wasBuilding = true
+                } else {
+                    if (wasBuilding) {
+                        loadHomeInsightsOnce()
+                        if (_search.value.open && _search.value.hasSearchCriteria) {
+                            runSearch()
+                        }
+                        val b = _browse.value
+                        if (b.activeNodeId == "local" && b.archivePath == null &&
+                            b.entries.any { it.isDirectory && !it.sizeKnown }
+                        ) {
+                            invalidateCacheFor("local")
+                            loadDirectory("local", b.currentPath)
+                        }
+                    }
+                    return@launch
+                }
+                delay(if (step < 40) 250L else 500L)
+            }
         }
     }
 
@@ -790,6 +839,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         val local = nodeById("local") ?: return
         val includeHidden = settings.value.showHiddenFiles
         val stats = mutableMapOf<HomeCategory, CategoryStat>()
+        val defaultEx = settings.value.defaultSearchExclusions
         for (cat in HomeCategory.entries) {
             val res = container.searchEngine.search(
                 SearchRequest(
@@ -798,6 +848,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     scope = SearchScope.DEVICE,
                     nodeId = local.id,
                     entryFilter = cat.entryFilter,
+                    excludeRules = defaultEx,
                     includeHidden = includeHidden,
                     limit = 1,
                 ),
@@ -822,6 +873,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 entryFilter = SearchEntryFilter.FILES,
                 extensions = st.recentIncludedExtensions,
                 excludeExtensions = st.recentExcludedExtensions,
+                excludeRules = defaultEx,
                 modifiedFilter = SearchModifiedFilter.RELATIVE,
                 dateDirection = com.alyssis.meshfiles.data.contracts.DateFilterDirection.LAST,
                 dateAmount = maxAgeDays,
@@ -955,6 +1007,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                     scope = SearchScope.DEVICE,
                     nodeId = local.id,
                     entryFilter = current.category.entryFilter,
+                    excludeRules = settings.value.defaultSearchExclusions,
                     sort = sortParam,
                     limit = reqLimit,
                     includeHidden = settings.value.showHiddenFiles,
@@ -1001,6 +1054,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         if (now - lastAutoRebuildMs < minIntervalMs) return false
         lastAutoRebuildMs = now
         container.searchEngine.rebuildLocalIndex()
+        pollIndexProgress()
         return true
     }
 
@@ -1171,8 +1225,10 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             invalidateCacheFor(node.id)
             if (node.isLocal) {
+                ShizukuConnector.clearSizeCache()
                 lastAutoRebuildMs = SystemClock.elapsedRealtime()
                 container.searchEngine.rebuildLocalIndex()
+                pollIndexProgress()
             } else {
                 container.searchEngine.triggerRemoteIndexRebuild(node)
             }
@@ -1182,6 +1238,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private var folderCountJob: Job? = null
+    private var folderSizeJob: Job? = null
 
     private suspend fun loadDirectory(nodeId: String, path: String, forceRefresh: Boolean = false) {
         folderCountJob?.cancel()
@@ -1239,6 +1296,12 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             if (node.isLocal && clean != "root" && !clean.startsWith("root/")) {
                 fillLocalFolderCounts(node, cacheKey, requestId, merged, includeHidden)
             }
+            if (node.isLocal && (clean == "internal/Android" ||
+                    clean.startsWith("internal/Android/data") ||
+                    clean.startsWith("internal/Android/obb"))
+            ) {
+                fillLocalFolderSizes(node, cacheKey, requestId, merged)
+            }
         }.onFailure { err ->
             _browse.update { state ->
                 if (requestId != directoryRequestId) return@update state
@@ -1295,6 +1358,38 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             }
             if (BuildConfig.DEBUG) {
                 Log.d("MeshFilesBrowse", "folder counts filled $filled in ${(System.nanoTime() - started) / 1_000_000} ms path=${cacheKey.substringAfter("::")}")
+            }
+        }
+    }
+
+    /** Fills unknown Shizuku directory sizes (`Android/data` & `Android/obb`) asynchronously. */
+    private fun fillLocalFolderSizes(
+        node: MeshNode,
+        cacheKey: String,
+        requestId: Long,
+        entries: List<FileItem>,
+    ) {
+        val pending = entries.filter { it.isDirectory && !it.sizeKnown }
+        if (pending.isEmpty()) return
+        folderSizeJob?.cancel()
+        folderSizeJob = viewModelScope.launch {
+            val sizes = container.storageEngine.fillFolderSizes(node, pending)
+            if (sizes.isEmpty() || requestId != directoryRequestId) return@launch
+            fun List<FileItem>.withSizes() =
+                map { e -> sizes[e.key]?.let { e.copy(sizeBytes = it, sizeKnown = true) } ?: e }
+            _browse.update { s ->
+                if (requestId != directoryRequestId) s
+                else {
+                    val updated = s.entries.withSizes()
+                    s.copy(
+                        entries = if (s.sortField == SortField.SIZE) {
+                            applySort(updated, s.sortField, s.sortAscending)
+                        } else updated,
+                    )
+                }
+            }
+            synchronized(directoryCache) {
+                directoryCache[cacheKey]?.let { directoryCache[cacheKey] = it.withSizes() }
             }
         }
     }
@@ -2121,11 +2216,16 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
             entryFilter = presetEntryFilter,
             searchFolderOverride = null,
             locationLabel = computeSearchLocationLabel(defaultScope),
+            excludeRules = st.defaultSearchExclusions,
+            defaultExcludeRules = st.defaultSearchExclusions,
         )
         runSearch()
         viewModelScope.launch {
             val cur = _browse.value.currentPath
             val isRoot = cur == "root" || cur.startsWith("root/")
+            val localCount = withContext(Dispatchers.IO) {
+                runCatching { container.rustLocalServer.indexCount() }.getOrDefault(0uL)
+            }
             if (!isRoot) triggerThrottledLocalRebuild(2_000L)
             val peersToRefresh = when (defaultScope) {
                 SearchScope.ALL -> nodes.value.filter { !it.isLocal && it.isOnline }
@@ -2134,7 +2234,9 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 )
             }
             peersToRefresh.forEach { container.searchEngine.triggerRemoteIndexRebuild(it) }
-            if (peersToRefresh.isNotEmpty()) scheduleSearchFollowUpRefresh()
+            if (peersToRefresh.isNotEmpty() || (!isRoot && localCount == 0uL)) {
+                scheduleSearchFollowUpRefresh()
+            }
         }
     }
 
@@ -2323,7 +2425,7 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
                 noExtension = false,
                 excludeQuery = "",
                 excludeExtensionFilter = "",
-                excludeRules = emptyList(),
+                excludeRules = it.defaultExcludeRules,
                 maxDepth = null,
             )
         }
@@ -2955,6 +3057,16 @@ class MeshViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setDefaultSearchCaseSensitive(enabled: Boolean) {
         container.updateSettings { it.copy(defaultSearchCaseSensitive = enabled) }
+    }
+
+    fun setDefaultSearchExclusions(rules: List<ExcludeRule>) {
+        container.updateSettings { it.copy(defaultSearchExclusions = rules) }
+        refreshHomeInsights()
+    }
+
+    fun resetDefaultSearchExclusions() {
+        container.updateSettings { it.copy(defaultSearchExclusions = DEFAULT_SEARCH_EXCLUSIONS) }
+        refreshHomeInsights()
     }
 
     fun dismissRootDeniedDialog() {

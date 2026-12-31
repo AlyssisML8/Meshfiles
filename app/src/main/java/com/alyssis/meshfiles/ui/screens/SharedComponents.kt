@@ -75,6 +75,8 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
@@ -87,6 +89,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -117,6 +120,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HighlightRange
+import com.alyssis.meshfiles.data.contracts.IndexProgressUi
 import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.ui.theme.StatusOffline
@@ -425,7 +429,7 @@ fun SelectionTopAppBar(
     }
     val selectedFolders = effectiveItems.count { it.isDirectory }
     val selectedFiles = effectiveItems.size - selectedFolders
-    val totalBytes = (effectiveItems.sumOf { it.sizeBytes } - excludedBytes).coerceAtLeast(0L)
+    val totalBytes = (effectiveItems.filter { it.sizeKnown }.sumOf { it.sizeBytes } - excludedBytes).coerceAtLeast(0L)
     val folderWord = stringResource(if (selectedFolders == 1) R.string.mf_folder_singular else R.string.mf_folder_plural)
     val fileWord = stringResource(if (selectedFiles == 1) R.string.mf_file_singular else R.string.mf_file_plural)
     val exSuffix = if (excludedCount > 0) stringResource(R.string.mf_excluded_count_suffix, excludedCount) else ""
@@ -1199,4 +1203,87 @@ fun CompressZipDialog(
             }
         },
     )
+}
+
+
+@Composable
+fun IndexProgressBanner(
+    progress: IndexProgressUi,
+    onReindex: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!progress.building && progress.lastError == null && !progress.truncated) return
+    val isError = progress.lastError != null
+    val container = when {
+        isError -> MaterialTheme.colorScheme.errorContainer
+        progress.truncated -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.secondaryContainer
+    }
+    val content = when {
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        progress.truncated -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = container,
+        modifier = modifier.fillMaxWidth().testTag("index_progress_banner"),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (isError || progress.truncated) Icons.Rounded.Warning else Icons.Rounded.Refresh,
+                    contentDescription = null,
+                    tint = content,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            progress.building -> stringResource(R.string.mf_index_building)
+                            isError -> stringResource(R.string.mf_index_error, progress.lastError.orEmpty())
+                            else -> stringResource(R.string.mf_index_truncated, progress.indexCount)
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = content,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (progress.building) {
+                        val elapsed = FormatUtils.formatUptime(progress.elapsedMs / 1000L)
+                        Text(
+                            text = stringResource(
+                                if (progress.elapsedMs >= 1000L) R.string.mf_index_progress_meta_time else R.string.mf_index_progress_meta,
+                                progress.entriesFound,
+                                progress.dirsScanned,
+                                elapsed,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = content.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (!progress.building) {
+                    TextButton(onClick = onReindex) {
+                        Text(stringResource(R.string.mf_reindex), color = content)
+                    }
+                }
+            }
+            if (progress.building) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                )
+            }
+        }
+    }
 }

@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -32,10 +33,14 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material3.InputChip
 import androidx.compose.ui.text.input.ImeAction
+import com.alyssis.meshfiles.data.contracts.ExcludeMatch
+import com.alyssis.meshfiles.data.contracts.ExcludeRule
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Link
@@ -50,6 +55,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -163,6 +170,8 @@ fun SettingsScreen(
     onSetRecentMaxAgeDays: (Int) -> Unit = {},
     onSetDefaultSearchMode: (SearchMode) -> Unit,
     onSetDefaultSearchCaseSensitive: (Boolean) -> Unit = {},
+    onSetDefaultSearchExclusions: (List<ExcludeRule>) -> Unit = {},
+    onResetDefaultSearchExclusions: () -> Unit = {},
     onSetCompactSearchFilters: (Boolean) -> Unit = {},
     onSetRootBrowsing: (Boolean) -> Unit,
     onSetKeepCpuAwake: (Boolean) -> Unit,
@@ -524,6 +533,161 @@ fun SettingsScreen(
                         checked = settings.defaultSearchCaseSensitive,
                         onCheckedChange = onSetDefaultSearchCaseSensitive,
                     )
+                    SectionDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.mf_default_search_exclusions),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        TextButton(onClick = onResetDefaultSearchExclusions) {
+                            Text(stringResource(R.string.mf_reset))
+                        }
+                    }
+                    Text(
+                        stringResource(R.string.mf_default_search_exclusions_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                    var defaultExDraft by remember { mutableStateOf("") }
+                    var editingDefaultRule by remember { mutableStateOf<ExcludeRule?>(null) }
+                    fun commitDefaultRule() {
+                        val parts = defaultExDraft.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }
+                        var next = settings.defaultSearchExclusions
+                        for (raw in parts) {
+                            val isFolder = raw.endsWith("/")
+                            val clean = raw.trim('/')
+                            if (clean.isEmpty()) continue
+                            val match = when {
+                                isFolder -> ExcludeMatch.NAME
+                                clean.startsWith(".") && clean.length > 1 &&
+                                    !clean.equals(".git", ignoreCase = true) &&
+                                    !clean.equals(".thumbnails", ignoreCase = true) -> ExcludeMatch.EXTENSION
+                                else -> ExcludeMatch.NAME
+                            }
+                            if (next.none { it.text.equals(clean, ignoreCase = true) && it.match == match }) {
+                                next = next + ExcludeRule(clean, match)
+                            }
+                        }
+                        if (next != settings.defaultSearchExclusions) onSetDefaultSearchExclusions(next)
+                        defaultExDraft = ""
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (settings.defaultSearchExclusions.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                settings.defaultSearchExclusions.forEach { rule ->
+                                    Box {
+                                        InputChip(
+                                            selected = true,
+                                            onClick = { editingDefaultRule = rule },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (rule.match == ExcludeMatch.EXTENSION) {
+                                                        Icons.Rounded.Description
+                                                    } else {
+                                                        Icons.Rounded.Folder
+                                                    },
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            },
+                                            label = {
+                                                val suffix = when (rule.match) {
+                                                    ExcludeMatch.EXTENSION -> stringResource(R.string.mf_suffix_ext)
+                                                    ExcludeMatch.BOTH -> stringResource(R.string.mf_suffix_both)
+                                                    ExcludeMatch.NAME -> ""
+                                                }
+                                                Text("${rule.text}$suffix", maxLines = 1)
+                                            },
+                                            trailingIcon = {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = stringResource(R.string.mf_remove_item_cd, rule.text),
+                                                    modifier = Modifier
+                                                        .size(16.dp)
+                                                        .clickable {
+                                                            onSetDefaultSearchExclusions(settings.defaultSearchExclusions - rule)
+                                                        },
+                                                )
+                                            },
+                                        )
+                                        DropdownMenu(
+                                            expanded = editingDefaultRule == rule,
+                                            onDismissRequest = { editingDefaultRule = null },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.mf_exclude_mode_ext_fmt, rule.text)) },
+                                                onClick = {
+                                                    editingDefaultRule = null
+                                                    onSetDefaultSearchExclusions(
+                                                        settings.defaultSearchExclusions.map {
+                                                            if (it == rule) it.copy(match = ExcludeMatch.EXTENSION) else it
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.mf_exclude_mode_name_fmt, rule.text)) },
+                                                onClick = {
+                                                    editingDefaultRule = null
+                                                    onSetDefaultSearchExclusions(
+                                                        settings.defaultSearchExclusions.map {
+                                                            if (it == rule) it.copy(match = ExcludeMatch.NAME) else it
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.mf_exclude_mode_both)) },
+                                                onClick = {
+                                                    editingDefaultRule = null
+                                                    onSetDefaultSearchExclusions(
+                                                        settings.defaultSearchExclusions.map {
+                                                            if (it == rule) it.copy(match = ExcludeMatch.BOTH) else it
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = defaultExDraft,
+                            onValueChange = { raw ->
+                                if (raw.endsWith(" ") || raw.endsWith(",")) {
+                                    defaultExDraft = raw.dropLast(1)
+                                    commitDefaultRule()
+                                } else {
+                                    defaultExDraft = raw
+                                }
+                            },
+                            placeholder = { Text(stringResource(R.string.mf_exclude_hint)) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitDefaultRule() }),
+                            trailingIcon = {
+                                if (defaultExDraft.isNotBlank()) {
+                                    IconButton(onClick = { commitDefaultRule() }) {
+                                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.mf_add))
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     SectionDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp),

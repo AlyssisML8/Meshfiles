@@ -1136,7 +1136,7 @@ private fun FileListRow(
                 val subtitle: String? = if (item.isDirectory) {
                     when (sortField) {
                         SortField.NAME -> null
-                        SortField.SIZE -> FormatUtils.formatBytes(item.sizeBytes)
+                        SortField.SIZE -> if (item.sizeKnown) FormatUtils.formatBytes(item.sizeBytes) else "—"
                         SortField.MODIFIED -> FormatUtils.formatDateOrTime(item.modifiedEpochMs)
                     }
                 } else {

@@ -562,4 +562,12 @@
     <string name="mf_now_badge">NOW</string>
     <string name="mf_scope_short_device">Device</string>
     <string name="mf_scope_short_folder">Folder</string>
+    <string name="mf_default_search_exclusions">Default search exclusions</string>
+    <string name="mf_default_search_exclusions_desc">Folders and extensions stay indexed (so sizes remain accurate) but are hidden from search by default.</string>
+    <string name="mf_index_building">Indexing files…</string>
+    <string name="mf_index_progress_meta">%1$d items · %2$d folders</string>
+    <string name="mf_index_progress_meta_time">%1$d items · %2$d folders · %3$s</string>
+    <string name="mf_index_truncated">Index capped at %1$d items</string>
+    <string name="mf_index_error">Index error: %1$s</string>
+    <string name="mf_reindex">Re-index</string>
 </resources>

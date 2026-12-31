@@ -80,6 +80,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.alyssis.meshfiles.data.contracts.CategoryStat
 import com.alyssis.meshfiles.data.contracts.FileItem
 import com.alyssis.meshfiles.data.contracts.HomeCategory
+import com.alyssis.meshfiles.data.contracts.IndexProgressUi
 import com.alyssis.meshfiles.data.contracts.MediaCategory
 import com.alyssis.meshfiles.data.contracts.MeshNode
 import com.alyssis.meshfiles.data.contracts.PinnedShortcut
@@ -114,6 +115,8 @@ fun HomeScreen(
     onOpenDuplicates: () -> Unit = {},
     onOpenShortcut: (PinnedShortcut) -> Unit,
     onOpenRecentFile: (FileItem) -> Unit,
+    indexProgress: IndexProgressUi = IndexProgressUi(),
+    onReindexLocal: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -203,6 +206,15 @@ fun HomeScreen(
                             ) { Text(stringResource(R.string.mf_grant)) }
                         }
                     }
+                }
+            }
+
+            if (indexProgress.building || indexProgress.lastError != null || indexProgress.truncated) {
+                item {
+                    IndexProgressBanner(
+                        progress = indexProgress,
+                        onReindex = onReindexLocal,
+                    )
                 }
             }
 

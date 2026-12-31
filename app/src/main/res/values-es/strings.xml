@@ -557,4 +557,12 @@
     <string name="mf_now_badge">AHORA</string>
     <string name="mf_scope_short_device">Dispositivo</string>
     <string name="mf_scope_short_folder">Carpeta</string>
+    <string name="mf_default_search_exclusions">Exclusiones predeterminadas de búsqueda</string>
+    <string name="mf_default_search_exclusions_desc">Las carpetas y extensiones siguen indexadas (para mantener tamaños precisos), pero se ocultan de la búsqueda por defecto.</string>
+    <string name="mf_index_building">Indexando archivos…</string>
+    <string name="mf_index_progress_meta">%1$d elementos · %2$d carpetas</string>
+    <string name="mf_index_progress_meta_time">%1$d elementos · %2$d carpetas · %3$s</string>
+    <string name="mf_index_truncated">Índice limitado a %1$d elementos</string>
+    <string name="mf_index_error">Error de índice: %1$s</string>
+    <string name="mf_reindex">Reindexar</string>
 </resources>
